@@ -11,4 +11,5 @@
 //! | L2 queries | `db` | `salsa` database; one tracked query per derived fact |
 
 pub mod db;
+pub mod semantics;
 pub mod syntax;

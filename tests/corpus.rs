@@ -20,6 +20,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use bestowen::semantics::module_index;
 use bestowen::syntax::{parse_str, SyntaxKind};
 
 fn roots() -> Vec<PathBuf> {
@@ -121,6 +122,8 @@ fn parses_the_corpus_without_losing_a_byte() {
     let mut error_nodes = 0usize;
     let mut diagnostics = 0usize;
     let mut shape_mismatches: Vec<String> = Vec::new();
+    let mut index_mismatches: Vec<String> = Vec::new();
+    let mut modules_indexed = 0usize;
     let mut modules = 0usize;
     let mut defs = 0usize;
 
@@ -196,6 +199,32 @@ fn parses_the_corpus_without_losing_a_byte() {
             .sum();
         let src_modules = src.lines().filter(|l| declares_module(l)).count();
         let src_defs = src.lines().filter(|l| declares_def(l)).count();
+
+        // L3 must agree with the tree it derives from, and with the source
+        // text it claims to describe. Comparing the semantic layer only to
+        // itself would prove it is self-consistent and possibly wrong.
+        let index = module_index(&parse.syntax, &src);
+        // `defstruct` is a `Def` node in the tree but deliberately not a
+        // function in the index, so it is added back here. Counting it as a
+        // zero-arity function would put a struct in `references` for `%Foo{}`.
+        let defstruct_nodes: usize = index.modules.iter().map(|m| m.struct_declarations).sum();
+        let indexed_defs: usize =
+            index.defs().map(|d| d.clauses as usize).sum::<usize>() + defstruct_nodes;
+        if indexed_defs != tree_defs {
+            index_mismatches.push(format!(
+                "{}: ModuleIndex holds {indexed_defs} def clauses, the tree has {tree_defs}",
+                path.display()
+            ));
+        }
+        let indexed_modules = index.modules.len();
+        if indexed_modules != src_modules {
+            index_mismatches.push(format!(
+                "{}: ModuleIndex holds {indexed_modules} modules, the source declares {src_modules}",
+                path.display()
+            ));
+        }
+        modules_indexed += indexed_modules;
+
         let expected_defs = src_defs.saturating_sub(defs_in_quote);
         modules += tree_modules;
         defs += tree_defs;
@@ -225,6 +254,7 @@ fn parses_the_corpus_without_losing_a_byte() {
     eprintln!("  error nodes:        {error_nodes}");
     eprintln!("  diagnostics:        {diagnostics}");
     eprintln!("  Module nodes:       {modules}");
+    eprintln!("  modules indexed:    {modules_indexed}");
     eprintln!("  Def nodes:          {defs}");
     eprintln!("  shape mismatches:   {}", shape_mismatches.len());
 
@@ -251,6 +281,10 @@ fn parses_the_corpus_without_losing_a_byte() {
         diagnostics, 0,
         "valid code produced {diagnostics} diagnostic(s); an editor would show \
          these to the user as errors in files that are fine"
+    );
+    assert!(
+        index_mismatches.is_empty(),
+        "the semantic layer disagrees with the tree or the source: {index_mismatches:?}"
     );
     assert!(
         shape_mismatches.is_empty(),

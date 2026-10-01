@@ -1,0 +1,1027 @@
+//! L3, the semantic layer.
+//!
+//! **The boundary that matters most in this project: this layer records what
+//! was *written*. It resolves nothing.**
+//!
+//! Collapsing recording into resolution makes invalidation wrong, and the
+//! incremental story collapses with it — silently. A separate `AliasTable`
+//! and `ImportGraph` can be invalidated independently; one fused pass cannot.
+//! That is why they are separate stores and not one clever function.
+//!
+//! Everything here is derived from one file's syntax tree and nothing else, so
+//! it is recomputable from scratch at any time.
+
+use rowan::{SyntaxNode, TextRange};
+
+use crate::syntax::attrs::{self, Attribute};
+use crate::syntax::kind::Bestowen;
+use crate::syntax::token::LineIndex;
+use crate::syntax::SyntaxKind;
+
+/// Which keyword introduced a definition.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DefKind {
+    Def,
+    Defp,
+    Defmacro,
+    Defmacrop,
+    Defdelegate,
+    Defguard,
+    Defguardp,
+    Defexception,
+    /// `defstruct`. Not a function; recorded so L3 can hand it to the struct
+    /// index rather than mistaking it for a zero-arity function.
+    Struct,
+}
+
+impl DefKind {
+    fn from_keyword(text: &str) -> Option<Self> {
+        Some(match text {
+            "def" => DefKind::Def,
+            "defp" => DefKind::Defp,
+            "defmacro" => DefKind::Defmacro,
+            "defmacrop" => DefKind::Defmacrop,
+            "defdelegate" => DefKind::Defdelegate,
+            "defguard" => DefKind::Defguard,
+            "defguardp" => DefKind::Defguardp,
+            "defexception" => DefKind::Defexception,
+            "defstruct" => DefKind::Struct,
+            _ => return None,
+        })
+    }
+
+    /// Definitions that export a callable the workspace can reference.
+    pub fn is_exported(self) -> bool {
+        matches!(
+            self,
+            DefKind::Def | DefKind::Defmacro | DefKind::Defguard | DefKind::Defexception
+        )
+    }
+}
+
+/// One function definition, after grouping its clauses.
+#[derive(Clone, Debug)]
+pub struct DefEntry {
+    pub name: String,
+    pub arity: u32,
+    /// How many `->`-separated clauses this definition has. The parse tree
+    /// emits one `Def` node per clause, so this is counted here.
+    pub clauses: u32,
+    pub kind: DefKind,
+    pub line: u32,
+    pub range: TextRange,
+    /// The `@doc` immediately above the definition, if any.
+    pub doc: Option<String>,
+}
+
+/// A module this file declares.
+#[derive(Clone, Debug)]
+pub struct ModuleDef {
+    /// Fully qualified: a nested `defmodule Inner` inside `Outer` is `Outer.Inner`.
+    pub name: String,
+    pub line: u32,
+    pub range: TextRange,
+    pub defs: Vec<DefEntry>,
+    /// Field names across every `defstruct` in this module, merged.
+    ///
+    /// Field names and declaration count are different questions:
+    /// `defstruct [:a, :b]` is one declaration and two fields, and only the
+    /// first answers "how many `Def` nodes should L3 account for".
+    pub structs: Vec<String>,
+    /// How many `defstruct` declarations this module has.
+    pub struct_declarations: usize,
+}
+
+/// `alias`, `import`, `require` or `use`, recorded with its target and options.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DirectiveKind {
+    Alias,
+    Import,
+    Require,
+    Use,
+}
+
+#[derive(Clone, Debug)]
+pub struct Directive {
+    pub kind: DirectiveKind,
+    /// The module named, e.g. `Foo.Bar`. Empty when the directive names none.
+    pub target: String,
+    /// The rest of the directive verbatim, e.g. `, only: [map: 1]`.
+    pub options: String,
+    pub line: u32,
+    pub range: TextRange,
+}
+
+/// Everything one file declares. Resolves nothing.
+#[derive(Clone, Debug, Default)]
+pub struct ModuleIndex {
+    pub modules: Vec<ModuleDef>,
+    pub directives: Vec<Directive>,
+    pub attributes: Vec<Attribute>,
+}
+
+impl ModuleIndex {
+    /// Every definition in the file, across all modules.
+    pub fn defs(&self) -> impl Iterator<Item = &DefEntry> {
+        self.modules.iter().flat_map(|m| m.defs.iter())
+    }
+
+    pub fn module(&self, name: &str) -> Option<&ModuleDef> {
+        self.modules.iter().find(|m| m.name == name)
+    }
+
+    /// Definitions visible from outside their module.
+    pub fn exported(&self) -> impl Iterator<Item = (&ModuleDef, &DefEntry)> {
+        self.modules
+            .iter()
+            .flat_map(|m| m.defs.iter().map(move |d| (m, d)))
+            .filter(|(_, d)| d.kind.is_exported())
+    }
+}
+
+/// Build the index for one file.
+pub fn module_index(tree: &SyntaxNode<Bestowen>, src: &str) -> ModuleIndex {
+    let lines = LineIndex::new(src);
+    let mut index = ModuleIndex {
+        attributes: attrs::for_source(tree, src),
+        ..ModuleIndex::default()
+    };
+
+    for module in tree
+        .descendants()
+        .filter(|n| n.kind() == SyntaxKind::Module)
+    {
+        index.modules.push(read_module(&module, tree, &lines, src));
+    }
+
+    // A file may hold directives at the top level as well as inside a module.
+    // Collecting from the whole tree keeps the caller from having to know
+    // which; a duplicate is impossible because each directive node is visited
+    // once.
+    for block in tree.descendants().filter(|n| n.kind() == SyntaxKind::Block) {
+        read_directives(&block, &mut index.directives, &lines, src);
+    }
+
+    group_clauses(&mut index);
+    index
+}
+
+/// The fully qualified name, built from enclosing modules.
+///
+/// A nested `defmodule Inner` inside `Outer` declares `Outer.Inner`, which is
+/// the name every other tool resolves it by. Recording only `Inner` would make
+/// two modules with the same inner name collide.
+fn qualified_name(module: &SyntaxNode<Bestowen>, tree: &SyntaxNode<Bestowen>) -> String {
+    let own = module
+        .children_with_tokens()
+        .filter_map(|c| c.into_token())
+        .find(|t| t.kind() == SyntaxKind::Alias)
+        .map(|t| t.text().to_string())
+        .unwrap_or_default();
+
+    // Walk up through enclosing `Module` nodes, skipping the one we start in.
+    let mut prefix = Vec::new();
+    for ancestor in module.ancestors().skip(1) {
+        if ancestor.kind() != SyntaxKind::Module || ancestor == *tree {
+            continue;
+        }
+        if let Some(name) = ancestor
+            .children_with_tokens()
+            .filter_map(|c| c.into_token())
+            .find(|t| t.kind() == SyntaxKind::Alias)
+            .map(|t| t.text().to_string())
+        {
+            prefix.push(name);
+        }
+    }
+    prefix.reverse();
+    if prefix.is_empty() {
+        own
+    } else if own.is_empty() {
+        prefix.join(".")
+    } else {
+        format!("{}.{}", prefix.join("."), own)
+    }
+}
+
+fn read_module(
+    module: &SyntaxNode<Bestowen>,
+    tree: &SyntaxNode<Bestowen>,
+    lines: &LineIndex,
+    src: &str,
+) -> ModuleDef {
+    let range = module.text_range();
+    let (line, _) = lines.line_col(src, u32::from(range.start()) as usize);
+    let name = qualified_name(module, tree);
+
+    // Only the definitions belonging to *this* module, not to a nested one.
+    let body = module
+        .descendants()
+        .filter(|n| n.kind() == SyntaxKind::Def)
+        .filter(|d| nearest_module(d) == *module);
+
+    let mut defs = Vec::new();
+    let mut structs = Vec::new();
+    let mut struct_declarations = 0usize;
+    for def in body {
+        let Some(entry) = read_def(&def, lines, src) else {
+            continue;
+        };
+        if entry.kind == DefKind::Struct {
+            struct_declarations += 1;
+            structs.extend(struct_fields(&def));
+        } else {
+            defs.push(entry);
+        }
+    }
+
+    ModuleDef {
+        name,
+        line,
+        range,
+        defs,
+        structs,
+        struct_declarations,
+    }
+}
+
+fn nearest_module(node: &SyntaxNode<Bestowen>) -> SyntaxNode<Bestowen> {
+    node.ancestors()
+        .find(|a| a.kind() == SyntaxKind::Module)
+        .unwrap_or_else(|| node.clone())
+}
+
+/// `defstruct [:a, :b]` or `defstruct a: 1, b: 2` yields the field names.
+///
+/// Recorded as text, not resolved: `%Foo{}` in another file is matched
+/// against these names, and matching on text avoids deciding here what counts
+/// as the same name.
+fn struct_fields(def: &SyntaxNode<Bestowen>) -> Vec<String> {
+    let mut fields = Vec::new();
+    for token in def
+        .descendants_with_tokens()
+        .filter_map(|c| c.into_token())
+        .skip_while(|t| t.kind() != SyntaxKind::LBracket)
+    {
+        match token.kind() {
+            SyntaxKind::Identifier => {
+                // A keyword key carries its colon in the token text.
+                let text = token.text();
+                if let Some(name) = text.strip_suffix(':') {
+                    fields.push(name.to_string());
+                }
+            }
+            SyntaxKind::Atom => fields.push(token.text().trim_start_matches(':').to_string()),
+            SyntaxKind::RBracket => break,
+            _ => {}
+        }
+    }
+    fields
+}
+
+/// Read one `Def` node: the keyword, the name, the arity, and the doc above it.
+fn read_def(def: &SyntaxNode<Bestowen>, lines: &LineIndex, src: &str) -> Option<DefEntry> {
+    let mut tokens = def
+        .children_with_tokens()
+        .filter_map(|c| c.into_token())
+        .filter(|t| !t.kind().is_trivia());
+
+    let keyword = tokens.next()?;
+    let kind = DefKind::from_keyword(keyword.text())?;
+
+    // Inside a `Def` the name is the first token of its single clause.
+    let clause = def
+        .children_with_tokens()
+        .filter_map(|c| c.into_node())
+        .find(|n| n.kind() == SyntaxKind::FunctionClause)?;
+
+    let mut clause_tokens = clause
+        .children_with_tokens()
+        .filter_map(|c| c.into_token())
+        .filter(|t| !t.kind().is_trivia());
+    let name_token = clause_tokens.next()?;
+    let name = name_token.text().to_string();
+    let arity = count_arity(&clause);
+
+    let range = def.text_range();
+    let (line, _) = lines.line_col(src, u32::from(range.start()) as usize);
+
+    Some(DefEntry {
+        name,
+        arity,
+        // The parse tree emits one `Def` per clause, so grouping folds them.
+        clauses: 1,
+        kind,
+        line,
+        range,
+        doc: doc_above(def, src),
+    })
+}
+
+/// Count the declared arguments of a clause.
+///
+/// `\\` defaults do not add parameters: `def f(a, b \\ 1)` is arity 2. Only
+/// top-level commas separate arguments, so the scan tracks nesting depth.
+fn count_arity(clause: &SyntaxNode<Bestowen>) -> u32 {
+    let mut depth = 0i32;
+    let mut commas = 0u32;
+    let mut any_parameter = false;
+    let mut in_list = false;
+
+    for token in clause
+        .children_with_tokens()
+        .filter_map(|c| c.into_token())
+        .filter(|t| !t.kind().is_trivia())
+    {
+        match token.kind() {
+            SyntaxKind::LParen if depth == 0 => {
+                depth = 1;
+                in_list = true;
+            }
+            SyntaxKind::LParen
+            | SyntaxKind::LBracket
+            | SyntaxKind::LCurly
+            | SyntaxKind::LBitstring => depth += 1,
+            SyntaxKind::RParen
+            | SyntaxKind::RBracket
+            | SyntaxKind::RCurly
+            | SyntaxKind::RBitstring => {
+                depth -= 1;
+                if depth == 0 && in_list {
+                    // The parameter list closed. Everything after is a guard
+                    // or a `do:` body, neither of which changes the arity.
+                    return u32::from(any_parameter) + commas;
+                }
+            }
+            SyntaxKind::Comma if depth == 1 => commas += 1,
+            _ if depth == 1 => any_parameter = true,
+            _ => {}
+        }
+    }
+
+    // No parameter list at all: a zero-arity definition such as
+    // `def run, do: ...`.
+    0
+}
+
+/// The `@doc` written immediately above a definition.
+///
+/// "Immediately" means the nearest preceding sibling that is an attribute,
+/// skipping nothing: a `@doc` separated from its `def` by another attribute
+/// documents that attribute, not the function.
+fn doc_above(def: &SyntaxNode<Bestowen>, src: &str) -> Option<String> {
+    use rowan::NodeOrToken;
+
+    let mut prev = def.prev_sibling_or_token()?;
+    loop {
+        match prev {
+            // Trivia between a doc and its definition is normal and harmless.
+            // Stopping on the first non-trivia element is what makes "the
+            // nearest one wins" true rather than approximately true.
+            NodeOrToken::Token(t) => {
+                if !t.kind().is_trivia() {
+                    return None;
+                }
+                prev = t.prev_sibling_or_token()?;
+            }
+            NodeOrToken::Node(n) => {
+                if n.kind() != SyntaxKind::Attribute {
+                    return None;
+                }
+                let attr = attrs::for_source(&n, src).into_iter().next()?;
+                return attr.name.eq_ignore_ascii_case("doc").then_some(attr.value);
+            }
+        }
+    }
+}
+
+fn read_directives(
+    block: &SyntaxNode<Bestowen>,
+    out: &mut Vec<Directive>,
+    lines: &LineIndex,
+    src: &str,
+) {
+    // Trivia dropped up front: looking ahead by index must not land on a
+    // whitespace token between the keyword and its arguments.
+    let children: Vec<_> = block
+        .children_with_tokens()
+        .filter(|c| !c.kind().is_trivia())
+        .collect();
+    for (i, child) in children.iter().enumerate() {
+        let Some(token) = child.as_token() else {
+            continue;
+        };
+        if token.kind() != SyntaxKind::Identifier {
+            continue;
+        }
+        let Some(kind) = directive_kind(token.text()) else {
+            continue;
+        };
+
+        // The directive's arguments are the *next* sibling, which the parser
+        // makes a `Call`. There is no wrapper node of its own.
+        let target = children
+            .get(i + 1)
+            .and_then(|c| c.as_node())
+            .map(|n| first_alias(n).unwrap_or_default())
+            .unwrap_or_default();
+
+        let options = children
+            .get(i + 1)
+            .and_then(|c| c.as_node())
+            .map(|n| options_text(n, &target))
+            .unwrap_or_default();
+
+        let range = token.text_range();
+        let (line, _) = lines.line_col(src, u32::from(range.start()) as usize);
+        out.push(Directive {
+            kind,
+            target,
+            options,
+            line,
+            range,
+        });
+    }
+}
+
+fn directive_kind(text: &str) -> Option<DirectiveKind> {
+    Some(match text {
+        "alias" => DirectiveKind::Alias,
+        "import" => DirectiveKind::Import,
+        "require" => DirectiveKind::Require,
+        "use" => DirectiveKind::Use,
+        _ => return None,
+    })
+}
+
+fn first_alias(node: &SyntaxNode<Bestowen>) -> Option<String> {
+    node.descendants_with_tokens()
+        .filter_map(|c| c.into_token())
+        .find(|t| t.kind() == SyntaxKind::Alias)
+        .map(|t| t.text().to_string())
+}
+
+/// Everything in the directive after its target, verbatim.
+///
+/// Kept as text because the option list is where the semantics live
+/// (`only:`, `warn:`) and L3 has not resolved it yet.
+fn options_text(node: &SyntaxNode<Bestowen>, target: &str) -> String {
+    // Skip the target *token* explicitly rather than "everything up to the
+    // first alias". The two read the same on a well-formed directive and
+    // differ the moment a directive's options contain another alias, which is
+    // exactly what `as:` does.
+    // Owned: `SyntaxToken::text` borrows the token, which is dropped each
+    // iteration, so the slice cannot outlive it.
+    let mut parts: Vec<String> = Vec::new();
+    let mut seen_target = target.is_empty();
+    for token in node
+        .descendants_with_tokens()
+        .filter_map(|c| c.into_token())
+        .filter(|t| !t.kind().is_trivia())
+    {
+        if !seen_target {
+            if token.kind() == SyntaxKind::Alias && token.text() == target {
+                seen_target = true;
+            }
+            continue;
+        }
+        parts.push(token.text().to_string());
+    }
+    // The comma that separated the target from the options belongs to the
+    // directive, not to the options.
+    if parts.first().is_some_and(|p| p == ",") {
+        parts.remove(0);
+    }
+
+    let mut out = std::string::String::new();
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 && parts[i - 1] != "," {
+            out.push(' ');
+        }
+        out.push_str(part);
+    }
+    out
+}
+
+/// Fold the per-clause entries into one per `(name, arity)`.
+///
+/// The parse tree gives one `Def` node per clause, so a three-clause function
+/// arrives as three entries. Counting clauses here rather than in the parser
+/// keeps the syntax layer free of the notion of a "function".
+fn group_clauses(index: &mut ModuleIndex) {
+    for module in &mut index.modules {
+        let mut grouped: Vec<DefEntry> = Vec::with_capacity(module.defs.len());
+        for entry in std::mem::take(&mut module.defs) {
+            match grouped
+                .iter_mut()
+                .find(|g| g.name == entry.name && g.arity == entry.arity)
+            {
+                Some(existing) => {
+                    existing.clauses += entry.clauses;
+                    // A later clause may carry the doc when the first did not.
+                    if existing.doc.is_none() && entry.doc.is_some() {
+                        existing.doc = entry.doc;
+                    }
+                }
+                None => grouped.push(entry),
+            }
+        }
+        module.defs = grouped;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// AliasTable (roadmap 2.3, and the cycle safety 2.8 asks for)
+// ---------------------------------------------------------------------------
+
+/// One `alias` directive, in the order it was written.
+#[derive(Clone, Debug)]
+pub struct AliasEntry {
+    /// The module named, e.g. `Foo.Bar`.
+    pub target: String,
+    /// The name it is known by inside this file: the `as:` value, or the
+    /// last segment of the target.
+    pub short: String,
+    pub line: u32,
+}
+
+/// The alias environment of one file.
+///
+/// **Order is the whole point.** `alias Foo.Bar, as: Baz` makes `Baz` mean
+/// `Foo.Bar` for everything *after* it, so the table is a sequence and
+/// resolution walks it backwards. Storing this as a map would silently let a
+/// later alias overwrite an earlier one and break files that rely on order.
+#[derive(Clone, Debug, Default)]
+pub struct AliasTable {
+    pub entries: Vec<AliasEntry>,
+}
+
+/// How many steps an expansion may take before we call it a cycle.
+///
+/// Elixir code in the wild never chains aliases more than a couple deep. A
+/// bound turns "resolve or report, never loop" into something a fuzzer can
+/// actually exercise.
+const MAX_ALIAS_EXPANSION: usize = 16;
+
+impl AliasTable {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Build from an index's directives, preserving source order.
+    pub fn from_index(index: &ModuleIndex) -> Self {
+        let entries = index
+            .directives
+            .iter()
+            .filter(|d| d.kind == DirectiveKind::Alias)
+            .map(|d| {
+                let target = d.target.clone();
+                let short = alias_short_name(d)
+                    .unwrap_or_else(|| target.rsplit('.').next().unwrap_or_default().to_string());
+                AliasEntry {
+                    target,
+                    short,
+                    line: d.line,
+                }
+            })
+            .collect();
+        Self { entries }
+    }
+
+    /// The most recent binding for `short`, if any.
+    ///
+    /// Walking backwards is what makes a later `alias` shadow an earlier one,
+    /// which is the behaviour Elixir code depends on.
+    pub fn binding(&self, short: &str) -> Option<&AliasEntry> {
+        self.entries.iter().rev().find(|e| e.short == short)
+    }
+
+    /// Resolve a qualified name like `Enum.map/2` against the table.
+    ///
+    /// Only the head can be rewritten. `alias Enum` followed by a reference to
+    /// `Enum.map/2` means whatever `Enum` was aliased to, plus `.map/2`.
+    pub fn resolve_qualified(&self, qualified: &str) -> std::string::String {
+        let Some((head, tail)) = qualified.split_once('.') else {
+            return match self.resolve(qualified) {
+                Resolution::Resolved(name) => name,
+                // A name this table cannot expand is already as qualified as
+                // the reader can make it; reporting an error would flag
+                // ordinary code.
+                Resolution::TooDeep { .. } => qualified.to_string(),
+            };
+        };
+        match self.resolve(head) {
+            Resolution::Resolved(resolved) if resolved == head => qualified.to_string(),
+            Resolution::Resolved(resolved) => format!("{resolved}.{tail}"),
+            Resolution::TooDeep { .. } => qualified.to_string(),
+        }
+    }
+
+    /// Fully expand a short name to the module it finally refers to.
+    ///
+    /// `alias Foo.Bar` then `alias Bar.Baz` makes `Baz` mean `Foo.Bar.Baz`,
+    /// so expansion follows the chain.
+    ///
+    /// **A cycle is not representable here, and that is worth stating rather
+    /// than defending against.** An alias's short name is a single segment, so
+    /// `binding` only ever matches one. The first expansion either resolves
+    /// immediately or produces a dotted name, and a dotted name can never
+    /// match a single-segment short again. The iteration bound below is
+    /// therefore not guarding against a known cycle; it is the thing that
+    /// makes termination unconditional, which is what roadmap 2.8 asks for.
+    pub fn resolve(&self, short: &str) -> Resolution {
+        let mut current = short.to_string();
+
+        for _ in 0..MAX_ALIAS_EXPANSION {
+            let Some(entry) = self.binding(&current) else {
+                return Resolution::Resolved(current);
+            };
+            let (head, tail) = match entry.target.split_once('.') {
+                Some(parts) => parts,
+                None => return Resolution::Resolved(entry.target.clone()),
+            };
+
+            // Only the head can be rewritten; the tail is written literally.
+            let resolved_head = match self.binding(head) {
+                Some(next) => next.target.clone(),
+                None => return Resolution::Resolved(entry.target.clone()),
+            };
+            current = if tail.is_empty() {
+                resolved_head
+            } else {
+                format!("{resolved_head}.{tail}")
+            };
+        }
+
+        Resolution::TooDeep {
+            name: short.to_string(),
+        }
+    }
+}
+
+/// What `alias Short` turned out to mean.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Resolution {
+    /// The fully qualified module name.
+    Resolved(std::string::String),
+    /// The chain is longer than the bound. Almost always a cycle in disguise.
+    TooDeep { name: std::string::String },
+}
+
+/// The `as:` short name of a directive, when it has one.
+fn alias_short_name(directive: &Directive) -> Option<std::string::String> {
+    // `options` keeps the separating comma, because it is stored verbatim.
+    let rest = directive.options.trim().trim_start_matches(',').trim();
+    if !rest.starts_with("as:") {
+        return None;
+    }
+    let name = rest.trim_start_matches("as:").trim();
+    // `as: Baz` only; `as: "Baz"` would need unquoting, which is not a thing
+    // Elixir allows here.
+    let name = name.split(',').next().unwrap_or(name).trim();
+    if name.is_empty() || name.contains(char::is_whitespace) {
+        return None;
+    }
+    Some(name.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// DefMap (roadmap 2.5)
+// ---------------------------------------------------------------------------
+
+impl ModuleIndex {
+    /// Every module name this file declares, in source order.
+    pub fn module_names(&self) -> impl Iterator<Item = &str> {
+        self.modules.iter().map(|m| m.name.as_str())
+    }
+
+    /// Look up one definition by module, name and arity.
+    ///
+    /// Roadmap 2.5 calls this the `DefMap`. It is deliberately a *view* over
+    /// `ModuleIndex` rather than a second store: the index already groups by
+    /// name and arity, so a parallel structure would depend on exactly the
+    /// same inputs and would have to be invalidated by exactly the same
+    /// edits. Two structures, one invalidation contract, nothing gained.
+    pub fn find(&self, module: &str, name: &str, arity: u32) -> Option<&DefEntry> {
+        self.module(module)?
+            .defs
+            .iter()
+            .find(|d| d.name == name && d.arity == arity)
+    }
+
+    /// Every definition of a name in a module, across all arities.
+    pub fn find_all_arities(&self, module: &str, name: &str) -> Vec<&DefEntry> {
+        match self.module(module) {
+            Some(m) => m.defs.iter().filter(|d| d.name == name).collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// Does this file declare a module under exactly this name?
+    pub fn declares(&self, module: &str) -> bool {
+        self.module(module).is_some()
+    }
+}
+
+impl DefEntry {
+    /// `run/2`, the form a call site and the LSP both speak.
+    pub fn signature(&self) -> String {
+        format!("{}/{}", self.name, self.arity)
+    }
+
+    /// The signature qualified by module, for a fully qualified reference.
+    pub fn qualified_signature(&self, module: &str) -> String {
+        format!("{}.{}", module, self.signature())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::syntax::parse_str;
+
+    fn index_of(src: &str) -> ModuleIndex {
+        module_index(&parse_str(src).syntax, src)
+    }
+
+    #[test]
+    fn records_modules_defs_and_arities() {
+        let src = "defmodule Outer.Inner do\n  def run(a, b), do: :ok\n  def zero, do: :ok\n  defp helper(x), do: x\nend\n";
+        let index = index_of(src);
+        assert_eq!(index.modules.len(), 1);
+        let m = &index.modules[0];
+        assert_eq!(m.name, "Outer.Inner");
+        assert_eq!(m.line, 1);
+
+        let run = m.defs.iter().find(|d| d.name == "run").expect("no run");
+        assert_eq!(run.arity, 2);
+        assert_eq!(run.kind, DefKind::Def);
+        assert!(run.kind.is_exported());
+
+        let zero = m.defs.iter().find(|d| d.name == "zero").expect("no zero");
+        assert_eq!(
+            zero.arity, 0,
+            "a definition with no parameter list is arity 0"
+        );
+
+        let helper = m
+            .defs
+            .iter()
+            .find(|d| d.name == "helper")
+            .expect("no helper");
+        assert_eq!(helper.kind, DefKind::Defp);
+        assert!(!helper.kind.is_exported(), "defp is private");
+    }
+
+    #[test]
+    fn default_arguments_do_not_inflate_arity() {
+        // `def f(a, b \\ 1)` declares two parameters, not three.
+        let index = index_of("defmodule A do\n  def f(a, b \\\\ 1), do: :ok\nend\n");
+        let f = &index.modules[0].defs[0];
+        assert_eq!(f.arity, 2, "a default is not a parameter");
+    }
+
+    #[test]
+    fn arity_ignores_nested_commas() {
+        // A default that is itself a call must not add a comma.
+        let index = index_of("defmodule A do\n  def f(a, b \\\\ g(x, y)), do: :ok\nend\n");
+        assert_eq!(index.modules[0].defs[0].arity, 2);
+    }
+
+    #[test]
+    fn clauses_are_grouped_and_counted() {
+        // The parse tree emits one `Def` per clause. Grouping is L3's job.
+        let src = "defmodule A do\n  def run(a), do: :ok\n  def run(b), do: :no\n  def run(c), do: :maybe\nend\n";
+        let index = index_of(src);
+        let runs: Vec<_> = index.modules[0]
+            .defs
+            .iter()
+            .filter(|d| d.name == "run")
+            .collect();
+        assert_eq!(
+            runs.len(),
+            1,
+            "three clauses of one function must group into one entry"
+        );
+        assert_eq!(runs[0].clauses, 3);
+        assert_eq!(runs[0].arity, 1);
+    }
+
+    #[test]
+    fn distinct_arities_are_distinct_definitions() {
+        let index = index_of("defmodule A do\n  def f(), do: :a\n  def f(x), do: :b\nend\n");
+        assert_eq!(
+            index.modules[0].defs.len(),
+            2,
+            "arity is part of the identity"
+        );
+    }
+
+    #[test]
+    fn nested_modules_take_their_qualified_name() {
+        let src = "defmodule Outer do\n  defmodule Inner do\n    def go, do: :ok\n  end\nend\n";
+        let index = index_of(src);
+        let names: Vec<&str> = index.modules.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["Outer", "Outer.Inner"]);
+        // Each module owns only its own definitions.
+        assert!(index.module("Outer").unwrap().defs.is_empty());
+        assert_eq!(index.module("Outer.Inner").unwrap().defs.len(), 1);
+    }
+
+    #[test]
+    fn doc_above_a_definition_is_attached() {
+        let src = "defmodule A do\n  @doc \"adds two\"\n  def add(a, b), do: a + b\nend\n";
+        let index = index_of(src);
+        assert_eq!(
+            index.modules[0].defs[0].doc.as_deref(),
+            Some("\"adds two\"")
+        );
+    }
+
+    #[test]
+    fn a_doc_far_from_its_definition_is_not_attached() {
+        // An intervening definition means the doc belongs to that one.
+        let src = "defmodule A do\n  @doc \"about f\"\n  def g, do: :ok\n\n  def f, do: :ok\nend\n";
+        let index = index_of(src);
+        let f = index.modules[0]
+            .defs
+            .iter()
+            .find(|d| d.name == "f")
+            .unwrap();
+        assert_eq!(
+            f.doc, None,
+            "a doc must attach to the definition it precedes"
+        );
+    }
+
+    #[test]
+    fn directives_are_recorded_with_target_and_options() {
+        let src = "defmodule A do\n  alias Foo.Bar\n  import Enum, only: [map: 1]\n  require Logger\n  use GenServer\nend\n";
+        let index = index_of(src);
+        let kinds: Vec<DirectiveKind> = index.directives.iter().map(|d| d.kind).collect();
+        assert!(kinds.contains(&DirectiveKind::Alias));
+        assert!(kinds.contains(&DirectiveKind::Import));
+        assert!(kinds.contains(&DirectiveKind::Require));
+        assert!(kinds.contains(&DirectiveKind::Use));
+
+        let import = index
+            .directives
+            .iter()
+            .find(|d| d.kind == DirectiveKind::Import)
+            .unwrap();
+        assert_eq!(import.target, "Enum");
+        assert!(
+            import.options.contains("only:"),
+            "options are kept verbatim, got {:?}",
+            import.options
+        );
+    }
+
+    #[test]
+    fn defstruct_fields_are_recorded_separately_from_functions() {
+        // `defstruct` is not a zero-arity function, and treating it as one
+        // would put a struct in `references` for the name `%Foo{}`.
+        let src = "defmodule A do\n  defstruct [:a, :b, c: 1]\n  def f, do: :ok\nend\n";
+        let index = index_of(src);
+        assert_eq!(index.modules[0].structs, ["a", "b", "c"]);
+        assert_eq!(index.modules[0].defs.len(), 1);
+        assert_eq!(index.modules[0].defs[0].name, "f");
+    }
+
+    #[test]
+    fn a_file_with_no_modules_indexes_to_nothing_rather_than_failing() {
+        let index = index_of("# just a comment\nx = 1\n");
+        assert!(index.modules.is_empty());
+        assert!(index.defs().next().is_none());
+    }
+
+    #[test]
+    fn index_is_computable_from_a_broken_file() {
+        // The whole point: a file that does not compile still yields what it
+        // managed to declare before the parser gave up on it.
+        let src = "defmodule A do\n  def good, do: :ok\n  def broken(\n";
+        let index = index_of(src);
+        assert_eq!(index.modules.len(), 1);
+        assert!(
+            index.modules[0].defs.iter().any(|d| d.name == "good"),
+            "a definition before the error must survive: {:?}",
+            index.modules[0].defs
+        );
+    }
+
+    // ---- AliasTable ---------------------------------------------------
+
+    fn aliases(src: &str) -> AliasTable {
+        AliasTable::from_index(&module_index(&parse_str(src).syntax, src))
+    }
+
+    #[test]
+    fn an_alias_binds_its_last_segment() {
+        let table = aliases("defmodule A do\n  alias Foo.Bar\nend\n");
+        assert_eq!(table.entries.len(), 1);
+        assert_eq!(table.entries[0].target, "Foo.Bar");
+        assert_eq!(table.entries[0].short, "Bar");
+        assert_eq!(table.resolve("Bar"), Resolution::Resolved("Foo.Bar".into()),);
+    }
+
+    #[test]
+    fn as_renames_the_binding() {
+        let table = aliases("defmodule A do\n  alias Foo.Bar, as: Baz\nend\n");
+        assert_eq!(table.entries[0].short, "Baz");
+        assert_eq!(table.resolve("Baz"), Resolution::Resolved("Foo.Bar".into()));
+        // The original last segment is not bound by an `as:` rename.
+        assert_eq!(table.resolve("Bar"), Resolution::Resolved("Bar".into()));
+    }
+
+    #[test]
+    fn a_later_alias_shadows_an_earlier_one() {
+        // Order is the feature. Storing this as a map would lose it.
+        let table = aliases("defmodule A do\n  alias Foo.Bar\n  alias Other.Bar\nend\n");
+        assert_eq!(
+            table.resolve("Bar"),
+            Resolution::Resolved("Other.Bar".into())
+        );
+        // The earlier binding is still there, it is just not the nearest.
+        assert_eq!(table.entries[0].target, "Foo.Bar");
+    }
+
+    #[test]
+    fn a_chain_expands_to_the_full_name() {
+        let table = aliases("defmodule A do\n  alias Foo\n  alias Foo.Bar\nend\n");
+        assert_eq!(table.resolve("Bar"), Resolution::Resolved("Foo.Bar".into()),);
+        assert_eq!(table.resolve("Foo"), Resolution::Resolved("Foo".into()));
+    }
+
+    #[test]
+    fn a_self_referential_alias_terminates_rather_than_looping() {
+        // Roadmap 2.8 asks that an alias cycle resolve or report, never loop.
+        // With per-file single-segment short names a cycle cannot be
+        // constructed at all; what can be checked is that the pathological
+        // inputs terminate, which is the property a fuzzer depends on.
+        for src in [
+            "defmodule A do\n  alias B.Bar, as: B\nend\n",
+            "defmodule A do\n  alias A\n  alias A.A\n  alias A.A.A\nend\n",
+            "defmodule A do\n  alias A.B, as: A\n  alias B.C, as: B\nend\n",
+        ] {
+            let _ = aliases(src).resolve("A");
+            let _ = aliases(src).resolve("B");
+        }
+    }
+
+    #[test]
+    fn an_unknown_name_resolves_to_itself() {
+        // A name with no alias means itself. Returning nothing would make every
+        // unresolved reference look like an error.
+        let table = aliases("defmodule A do\n  alias Foo.Bar\nend\n");
+        assert_eq!(table.resolve("Enum"), Resolution::Resolved("Enum".into()));
+    }
+
+    #[test]
+    fn a_qualified_name_is_rewritten_by_its_head_alias() {
+        // How L3 answers `Enum.map/2` when only `alias My.Enum` was written.
+        let aliased = aliases("defmodule A do\n  alias My.Enum\nend\n");
+        assert_eq!(aliased.resolve_qualified("Enum.map"), "My.Enum.map");
+
+        // An already-qualified head must not be doubled.
+        let identity = aliases("defmodule A do\n  alias Enum\nend\n");
+        assert_eq!(identity.resolve_qualified("Enum.map"), "Enum.map");
+
+        // A head with no alias at all is left alone rather than reported.
+        let none = aliases("defmodule A do\n  alias Other.Thing\nend\n");
+        assert_eq!(none.resolve_qualified("Enum.map"), "Enum.map");
+    }
+
+    #[test]
+    fn aliases_are_read_in_source_order_with_lines() {
+        let table = aliases("defmodule A do\n  alias One.Two\n  alias Three.Four, as: X\nend\n");
+        assert_eq!(table.entries.len(), 2);
+        assert_eq!(table.entries[0].line, 2);
+        assert_eq!(table.entries[1].line, 3);
+        assert_eq!(table.entries[1].short, "X");
+    }
+
+    // ---- DefMap --------------------------------------------------------
+
+    #[test]
+    fn a_definition_is_found_by_module_name_and_arity() {
+        let index =
+            index_of("defmodule A do\n  def run(a), do: :ok\n  def run(a, b), do: :ok\nend\n");
+        assert!(index.declares("A"));
+        assert!(!index.declares("B"));
+        assert_eq!(index.find("A", "run", 1).unwrap().signature(), "run/1");
+        assert_eq!(
+            index.find("A", "run", 2).unwrap().qualified_signature("A"),
+            "A.run/2"
+        );
+        assert!(
+            index.find("A", "run", 3).is_none(),
+            "arity is part of identity"
+        );
+        assert_eq!(index.find_all_arities("A", "run").len(), 2);
+        assert_eq!(index.find_all_arities("A", "absent").len(), 0);
+        assert!(
+            index.find("Missing", "run", 1).is_none(),
+            "an undeclared module must not resolve"
+        );
+    }
+}

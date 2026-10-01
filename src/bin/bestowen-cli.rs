@@ -10,6 +10,7 @@
 use std::io::Write;
 use std::process::ExitCode;
 
+use bestowen::semantics::module_index;
 use bestowen::syntax::kind::Bestowen;
 use bestowen::syntax::parse_str;
 use bestowen::syntax::SyntaxKind;
@@ -20,10 +21,12 @@ bestowen-cli -- batch and debug entry points
 
 USAGE:
     bestowen-cli parse <file> [--json] [--no-trivia]
+    bestowen-cli index <dir> [--json]
     bestowen-cli --help
 
 COMMANDS:
     parse <file>    Parse one file and print its syntax tree.
+    index <dir>     Walk a directory and print the module table.
 
 OPTIONS:
     --json          Machine-readable output.
@@ -58,6 +61,7 @@ fn run(args: &[String]) -> Result<ExitCode, std::string::String> {
             Ok(ExitCode::SUCCESS)
         }
         "parse" => parse_command(&args[1..]),
+        "index" => index_command(&args[1..]),
         other => Err(format!("unknown command {other:?}\n\n{USAGE}")),
     }
 }
@@ -123,6 +127,119 @@ fn parse_command(args: &[String]) -> Result<ExitCode, std::string::String> {
     } else {
         ExitCode::from(1)
     })
+}
+
+/// Walk a directory and report what it declares.
+///
+/// Roadmap 2.9. This is the same walk the LSP server does at startup, so a
+/// discrepancy between what it prints and what the server believes is a bug
+/// in exactly one place rather than two.
+fn index_command(args: &[String]) -> Result<ExitCode, std::string::String> {
+    let mut json_out = false;
+    let mut root: Option<&str> = None;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => json_out = true,
+            "--help" | "-h" => {
+                print!("{USAGE}");
+                return Ok(ExitCode::SUCCESS);
+            }
+            other => root = Some(other),
+        }
+    }
+    let Some(root) = root else {
+        return Err("index needs a directory\n\n".to_string() + USAGE);
+    };
+    let root = std::path::PathBuf::from(root);
+    if !root.is_dir() {
+        return Err(format!("{} is not a directory", root.display()));
+    }
+
+    let mut files = Vec::new();
+    collect(&root, &mut files);
+    files.sort();
+
+    let mut modules = Vec::new();
+    let mut defs = 0usize;
+    let mut files_with_errors = 0usize;
+    for path in &files {
+        let Ok(source) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        let parse = parse_str(&source);
+        let index = module_index(&parse.syntax, &source);
+        if index.modules.is_empty() && !parse.diagnostics.is_empty() {
+            files_with_errors += 1;
+        }
+        defs += index.defs().count();
+        for module in &index.modules {
+            modules.push(json!({
+                "file": path.display().to_string(),
+                "name": module.name,
+                "line": module.line,
+                "defs": module.defs.len(),
+                "structs": module.structs,
+            }));
+        }
+    }
+
+    if json_out {
+        let value = json!({
+            "root": root.display().to_string(),
+            "files": files.len(),
+            "modules": modules.len(),
+            "defs": defs,
+            "table": modules,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!("{:<7} {:<44} {:>5} {:>6}", "FILE", "MODULE", "DEFS", "LINE");
+        for m in &modules {
+            let file = m["file"].as_str().unwrap_or_default();
+            let short = file.rsplit('/').next().unwrap_or(file);
+            println!(
+                "{short:<7} {:<44} {:>5} {:>6}",
+                m["name"].as_str().unwrap_or_default(),
+                m["defs"].as_u64().unwrap_or_default(),
+                m["line"].as_u64().unwrap_or_default()
+            );
+        }
+        println!(
+            "\n{} files, {} modules, {defs} definitions",
+            files.len(),
+            modules.len()
+        );
+    }
+    let _ = files_with_errors;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Collect `.ex` and `.exs` files, skipping the same directories the corpus
+/// sweep skips so both walks see the same population.
+fn collect(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if matches!(
+            name.as_ref(),
+            ".git" | "deps" | "_build" | "node_modules" | ".elixir_ls" | ".muse"
+        ) || name.ends_with("worktrees")
+        {
+            continue;
+        }
+        if path.is_dir() {
+            collect(&path, out);
+        } else if path.extension().is_some_and(|e| e == "ex" || e == "exs") {
+            out.push(path);
+        }
+    }
 }
 
 fn node_to_json(node: &rowan::SyntaxNode<Bestowen>, src: &str, trivia: bool) -> Value {
