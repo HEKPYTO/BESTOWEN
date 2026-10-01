@@ -1,0 +1,1380 @@
+//! Hand-written Elixir lexer.
+//!
+//! Two invariants, both load-bearing:
+//!
+//! 1. **It always terminates.** Every call to `next_token` advances `pos` by
+//!    at least one byte, or returns `Eof`. `lex` asserts this. A lexer that
+//!    can spin is a hang in an editor, which is the one failure a language
+//!    server cannot survive.
+//! 2. **It always produces a token.** Unterminated strings, sigils, heredocs
+//!    and stray characters become an `Error` token spanning the bad text plus
+//!    a diagnostic. Nothing is dropped, so the tree stays lossless and the
+//!    message reaches the user.
+//!
+//! A quoted literal is lexed as **one** token whose span runs to the true
+//! closing delimiter. Interpolations are found by scanning, tracking brace
+//! depth and stepping over nested strings and sigils so that a `}` belonging
+//! to a struct literal inside a hole does not close the hole. Re-lexing the
+//! interior into nested nodes is the parser's job; keeping the outer scan
+//! here is what stops an unterminated literal from swallowing the rest of the
+//! file.
+
+use rowan::{TextRange, TextSize};
+
+use super::kind::SyntaxKind::{self, *};
+use super::token::{Diagnostic, Lexed, Token};
+
+pub fn lex(src: &str) -> Lexed<'_> {
+    let mut lexer = Lexer::new(src);
+    let mut tokens = Vec::with_capacity(src.len() / 4 + 8);
+    let mut offsets = Vec::with_capacity(src.len() / 4 + 9);
+    offsets.push(0);
+
+    loop {
+        let start = lexer.pos;
+        let kind = lexer.next_token();
+        debug_assert!(
+            kind == Eof || lexer.pos > start,
+            "lexer stalled at byte {start}; every token must consume input"
+        );
+        offsets.push(lexer.pos);
+        tokens.push(Token::new(kind, TextSize::from((lexer.pos - start) as u32)));
+        if kind == Eof {
+            break;
+        }
+    }
+
+    Lexed {
+        src,
+        tokens,
+        offsets,
+        diagnostics: lexer.diagnostics,
+    }
+}
+
+struct Lexer<'a> {
+    src: &'a str,
+    pos: usize,
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl<'a> Lexer<'a> {
+    fn new(src: &'a str) -> Self {
+        Lexer {
+            src,
+            pos: 0,
+            diagnostics: Vec::new(),
+        }
+    }
+
+    // ---- cursor primitives -------------------------------------------
+
+    #[inline]
+    fn rest(&self) -> &'a str {
+        &self.src[self.pos..]
+    }
+
+    #[inline]
+    fn peek(&self) -> Option<u8> {
+        self.rest().as_bytes().first().copied()
+    }
+
+    #[inline]
+    fn peek_at(&self, n: usize) -> Option<u8> {
+        self.rest().as_bytes().get(n).copied()
+    }
+
+    #[inline]
+    fn starts_with(&self, s: &str) -> bool {
+        self.rest().starts_with(s)
+    }
+
+    /// Advance one whole character and return its first byte.
+    ///
+    /// Whole *character*, not whole byte. A one-byte step through a
+    /// multi-byte character leaves `pos` mid-codepoint, and the very next
+    /// `peek` slices `src` at a non-boundary and panics. Real Elixir
+    /// comments contain em-dashes, so this is not hypothetical: the owner
+    /// corpus hit it on the first sweep.
+    #[inline]
+    fn bump(&mut self) -> Option<u8> {
+        let b = self.peek()?;
+        self.pos += if b < 0x80 {
+            1
+        } else {
+            self.rest().chars().next().map_or(1, char::len_utf8)
+        };
+        Some(b)
+    }
+
+    /// `bump` without the `#[must_use]` value, for statement-position calls.
+    #[inline]
+    fn bump_char(&mut self) {
+        let _ = self.bump();
+    }
+
+    fn error(&mut self, start: usize, message: impl Into<std::string::String>) {
+        self.diagnostics.push(Diagnostic::new(
+            TextRange::new(
+                TextSize::from(start as u32),
+                TextSize::from(self.pos as u32),
+            ),
+            message,
+        ));
+    }
+
+    // ---- token dispatch ----------------------------------------------
+
+    fn next_token(&mut self) -> SyntaxKind {
+        let start = self.pos;
+        let Some(b) = self.peek() else {
+            self.pos = self.src.len();
+            return Eof;
+        };
+
+        let kind = match b {
+            b' ' | b'\t' | b'\r' | b'\n' | 0x0b | 0x0c => {
+                self.skip_whitespace();
+                Whitespace
+            }
+            b'#' => self.lex_comment(),
+            b'"' => self.lex_quoted(b'"'),
+            b'\'' => self.lex_quoted(b'\''),
+            b'?' => self.lex_char(),
+            b':' => self.lex_atom(),
+            b'~' => self.lex_sigil(),
+            b'0'..=b'9' => self.lex_number(),
+            _ if is_ident_start(b) => self.lex_identifier(),
+            _ => self.lex_operator(),
+        };
+
+        // Backstop. If a branch above ever returns without consuming, burn
+        // one byte as `Error` rather than spinning forever.
+        if kind != Eof && self.pos == start {
+            self.bump();
+            self.error(start, format!("unexpected character {:?}", b as char));
+            return Error;
+        }
+        kind
+    }
+
+    fn skip_whitespace(&mut self) {
+        while matches!(
+            self.peek(),
+            Some(b' ' | b'\t' | b'\r' | b'\n' | 0x0b | 0x0c)
+        ) {
+            self.pos += 1;
+        }
+    }
+
+    fn lex_comment(&mut self) -> SyntaxKind {
+        let start = self.pos;
+        self.pos += 1; // '#'
+        if start == 0 && self.rest().starts_with('!') {
+            self.bump();
+            while !matches!(self.peek(), Some(b'\n') | None) {
+                self.bump();
+            }
+            return Shebang;
+        }
+        while !matches!(self.peek(), Some(b'\n') | None) {
+            self.bump();
+        }
+        Comment
+    }
+
+    // ---- numbers -----------------------------------------------------
+
+    fn lex_number(&mut self) -> SyntaxKind {
+        let start = self.pos;
+        let mut is_float = false;
+
+        // Radix prefixes. Only `0` may be followed by these.
+        if self.peek() == Some(b'0')
+            && matches!(
+                self.peek_at(1),
+                Some(b'x' | b'X' | b'o' | b'O' | b'b' | b'B')
+            )
+        {
+            self.bump();
+            let radix_byte = self.bump().unwrap();
+            let radix = match radix_byte {
+                b'x' | b'X' => 16,
+                b'o' | b'O' => 8,
+                _ => 2,
+            };
+            while matches!(self.peek(), Some(c) if c == b'_' || (c as char).is_digit(radix)) {
+                self.bump();
+            }
+            return self.finish_number(start, is_float);
+        }
+
+        while matches!(self.peek(), Some(c) if c.is_ascii_digit() || c == b'_') {
+            self.bump();
+        }
+
+        // `1..2` is an integer, a range operator, and an integer. Only treat
+        // `.` as a decimal point when a digit follows it.
+        if self.peek() == Some(b'.') && matches!(self.peek_at(1), Some(c) if c.is_ascii_digit()) {
+            is_float = true;
+            self.bump();
+            while matches!(self.peek(), Some(c) if c.is_ascii_digit() || c == b'_') {
+                self.bump();
+            }
+        }
+
+        // Exponent. `1e10`, `1.0e-10`. Not `1e` on its own, which is a call.
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            let after = self.peek_at(1);
+            let exponent = match after {
+                Some(c) if c.is_ascii_digit() => true,
+                Some(b'+' | b'-') => matches!(self.peek_at(2), Some(c) if c.is_ascii_digit()),
+                _ => false,
+            };
+            if exponent {
+                is_float = true;
+                self.bump();
+                if matches!(self.peek(), Some(b'+' | b'-')) {
+                    self.bump();
+                }
+                while matches!(self.peek(), Some(c) if c.is_ascii_digit() || c == b'_') {
+                    self.bump();
+                }
+            }
+        }
+
+        self.finish_number(start, is_float)
+    }
+
+    /// Validate the literal just scanned and pick its kind.
+    ///
+    /// A trailing identifier character means the run was never a number:
+    /// `123abc` is an error, not the number 123 followed by a name. The
+    /// radix is not re-validated here; the caller already consumed only
+    /// digits legal for it, so a malformed radix literal self-limits.
+    fn finish_number(&mut self, start: usize, is_float: bool) -> SyntaxKind {
+        if matches!(self.peek(), Some(b) if is_ident_continue(b) && b != b'_') {
+            while matches!(self.peek(), Some(b) if is_ident_continue(b) || b == b'.') {
+                self.bump();
+            }
+            self.error(start, "invalid number literal");
+            return Error;
+        }
+        if self.src[start..self.pos].trim_matches('_').is_empty() {
+            self.error(start, "invalid number literal");
+            return Error;
+        }
+        if is_float {
+            Float
+        } else {
+            Int
+        }
+    }
+
+    // ---- identifiers and keywords ------------------------------------
+
+    fn lex_identifier(&mut self) -> SyntaxKind {
+        let start = self.pos;
+        let first = self.peek().unwrap();
+        if first >= 0x80 {
+            self.bump_char();
+        } else {
+            self.bump();
+        }
+
+        // A Unicode uppercase letter starts an alias just as an ASCII one
+        // does. Reading the first character is the only way to know.
+        let is_alias = self.src[start..self.pos]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_uppercase());
+        if is_alias {
+            self.lex_dotted_alias();
+            // A capitalised word is still a keyword key when a colon
+            // follows: `[Engine: [A, B], Guides: ~r/x/]` is a keyword list,
+            // not an alias followed by a stray colon. Taking the colon here
+            // matches what the lowercase branch does below.
+            if self.takes_key_colon() {
+                return Identifier;
+            }
+            return Alias;
+        }
+
+        loop {
+            match self.peek() {
+                Some(b) if is_ident_continue(b) => {
+                    if b >= 0x80 {
+                        self.bump_char()
+                    } else {
+                        self.bump();
+                    }
+                }
+                // `Foo.Bar` continues the alias, but `a.b` is a dot call.
+                Some(b'.') if matches!(self.peek_at(1), Some(c) if c.is_ascii_uppercase()) => {
+                    self.bump();
+                    self.bump();
+                }
+                // One trailing `?` or `!`, never both.
+                Some(b'?' | b'!') => {
+                    self.bump();
+                    break;
+                }
+                _ => break,
+            }
+        }
+
+        // A keyword used as a key takes its colon with it, because that is
+        // what the grammar's `kw_identifier` is: `alias Foo, in: x` and
+        // `[do: 1]` are both legal, so `in` and `do` must not be reserved
+        // here. `::` is the type operator and never takes the colon.
+        if self.takes_key_colon() {
+            return Identifier;
+        }
+
+        let text = &self.src[start..self.pos];
+        keyword_kind(text).unwrap_or(Identifier)
+    }
+
+    /// Take the colon of a keyword key, if one is there.
+    ///
+    /// `::` is the type operator and never counts, so `a::b` leaves the
+    /// alias intact. Consuming the colon is what makes the token the
+    /// grammar's `kw_identifier`, and it is why `alias Foo, in: x` and
+    /// `[do: 1]` do not need `in` and `do` reserved as keywords.
+    fn takes_key_colon(&mut self) -> bool {
+        if self.peek() == Some(b':') && self.peek_at(1) != Some(b':') {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// `Foo.Bar.Baz` is one alias token; the semantic layer splits it.
+    fn lex_dotted_alias(&mut self) {
+        loop {
+            match self.peek() {
+                Some(b) if is_ident_continue(b) => {
+                    if b >= 0x80 {
+                        self.bump_char()
+                    } else {
+                        self.bump();
+                    }
+                }
+                Some(b'.') if matches!(self.peek_at(1), Some(c) if c.is_ascii_uppercase()) => {
+                    self.bump();
+                    self.bump();
+                }
+                Some(b'?' | b'!') => {
+                    self.bump();
+                    break;
+                }
+                _ => break,
+            }
+        }
+    }
+
+    // ---- atoms --------------------------------------------------------
+
+    fn lex_atom(&mut self) -> SyntaxKind {
+        let start = self.pos;
+
+        // `::` is the type operator. It must win over the atom colon.
+        if self.starts_with("::") {
+            self.pos += 2;
+            return Type;
+        }
+        self.bump(); // ':'
+
+        match self.peek() {
+            Some(b'"') | Some(b'\'') => {
+                let quote = self.bump().unwrap();
+                // The scan's *result* decides, not the final offset: a
+                // closing quote in the last column leaves `pos == len`,
+                // which is a perfectly closed atom.
+                if !self.scan_to_closing_quote(quote) {
+                    self.error(start, "unterminated atom literal");
+                    return Error;
+                }
+                Atom
+            }
+            Some(b) if is_ident_start(b) => {
+                // `:"..."` handled above; here it is `:foo`, `:foo?`, `:Elixir.Foo`.
+                if b.is_ascii_uppercase() {
+                    self.lex_dotted_alias();
+                } else {
+                    loop {
+                        match self.peek() {
+                            Some(c) if is_ident_continue(c) => {
+                                if c >= 0x80 {
+                                    self.bump_char()
+                                } else {
+                                    self.bump();
+                                }
+                            }
+                            Some(b'?' | b'!') => {
+                                self.bump();
+                                break;
+                            }
+                            _ => break,
+                        }
+                    }
+                }
+                Atom
+            }
+            // `:<>`, `:|>`, `:===`, `:+`. An operator atom runs to the end of
+            // the operator run, so `:<>` is one atom rather than an atom
+            // followed by a dangling `>`. Taking a single operator byte
+            // would also mis-lex `x = :+ ++ y` as `:`, `+`, `+`, `+`.
+            Some(_) => {
+                let width = self.operator_run_width();
+                if width == 1 && !is_operator_byte(self.peek().unwrap_or(0)) {
+                    self.error(start, "invalid atom literal");
+                    return Error;
+                }
+                self.pos += width;
+                Atom
+            }
+            None => {
+                self.error(start, "unexpected end of input after ':'");
+                Error
+            }
+        }
+    }
+
+    // ---- character literals -------------------------------------------
+
+    fn lex_char(&mut self) -> SyntaxKind {
+        let start = self.pos;
+        self.bump(); // '?'
+
+        let Some(b) = self.peek() else {
+            self.error(start, "unterminated character literal");
+            return Error;
+        };
+
+        // `??` is the `?` character. Checked before the backslash case so it
+        // is not mistaken for a truncated escape.
+        if b == b'?' {
+            self.bump();
+            return Char;
+        }
+
+        if b == b'\\' {
+            self.bump();
+            if !self.scan_escape() {
+                self.error(start, "unterminated character literal");
+                return Error;
+            }
+            return Char;
+        }
+
+        // Any other single character, including a multi-byte one and a quote.
+        self.bump_char();
+        Char
+    }
+
+    /// Consume an escape sequence body. Returns false at end of input.
+    fn scan_escape(&mut self) -> bool {
+        let Some(b) = self.bump() else { return false };
+        match b {
+            b'x' => {
+                for _ in 0..2 {
+                    if self.bump().is_none() {
+                        return false;
+                    }
+                }
+            }
+            b'u' => {
+                for _ in 0..4 {
+                    if self.bump().is_none() {
+                        return false;
+                    }
+                }
+            }
+            b'0'..=b'7' => {
+                for _ in 0..2 {
+                    if self.bump().is_none() {
+                        return false;
+                    }
+                }
+            }
+            // `\^?` style control escapes.
+            b'^' if self.bump().is_none() => {
+                return false;
+            }
+            _ => {}
+        }
+        true
+    }
+
+    // ---- strings, charlists, heredocs --------------------------------
+
+    fn lex_quoted(&mut self, quote: u8) -> SyntaxKind {
+        let start = self.pos;
+
+        // Three in a row is a heredoc, which has different closing rules.
+        if self.peek_at(1) == Some(quote) && self.peek_at(2) == Some(quote) {
+            self.pos += 3;
+            let closed = self.scan_heredoc(quote);
+            if !closed {
+                self.error(start, "unterminated heredoc");
+            }
+            return Heredoc;
+        }
+
+        self.bump(); // opening quote
+        let closed = self.scan_to_closing_quote(quote);
+        if !closed {
+            self.error(start, "unterminated string literal");
+            return Error;
+        }
+        // A quoted string can be a keyword key: `["ecto.create": [...]]` in
+        // an `aliases` list. Same rule as a bare identifier, so the colon
+        // rides along and the token reads as a key.
+        if self.takes_key_colon() {
+            return Identifier;
+        }
+        if quote == b'\'' {
+            Charlist
+        } else {
+            String
+        }
+    }
+
+    /// Scan from just after an opening quote to just past its closing quote.
+    /// Returns false at end of input, which the caller reports as an
+    /// unterminated literal.
+    fn scan_to_closing_quote(&mut self, quote: u8) -> bool {
+        loop {
+            match self.peek() {
+                None => return false,
+                Some(b'\\') => {
+                    self.bump();
+                    if !self.scan_escape() {
+                        return false;
+                    }
+                }
+                Some(b) if b == quote => {
+                    self.bump();
+                    return true;
+                }
+                Some(b'#') if self.peek_at(1) == Some(b'{') => {
+                    self.bump();
+                    self.bump();
+                    if !self.scan_interpolation() {
+                        return false;
+                    }
+                }
+                Some(b) => {
+                    if b >= 0x80 {
+                        self.bump_char()
+                    } else {
+                        self.bump();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Consume a `#{...}` hole, including its closing `}`.
+    ///
+    /// Depth tracking is the whole point: a `%{a: 1}` or a `}` closing a
+    /// `case` inside the hole must not be mistaken for the hole's own
+    /// terminator. Nested strings and sigils are stepped over wholesale for
+    /// the same reason.
+    fn scan_interpolation(&mut self) -> bool {
+        let mut depth = 0usize;
+        loop {
+            match self.peek() {
+                None => return false,
+                Some(b'{') => {
+                    depth += 1;
+                    self.bump();
+                }
+                Some(b'}') => {
+                    self.bump();
+                    if depth == 0 {
+                        return true;
+                    }
+                    depth -= 1;
+                }
+                Some(b'"') => {
+                    self.bump();
+                    if !self.scan_to_closing_quote(b'"') {
+                        return false;
+                    }
+                }
+                Some(b'\'') => {
+                    self.bump();
+                    if !self.scan_to_closing_quote(b'\'') {
+                        return false;
+                    }
+                }
+                Some(b'#') if self.peek_at(1) == Some(b'{') => {
+                    self.bump();
+                    self.bump();
+                    if !self.scan_interpolation() {
+                        return false;
+                    }
+                }
+                Some(b'~') if matches!(self.peek_at(1), Some(c) if is_ident_start(c)) => {
+                    // `~` that does not begin a well-formed sigil is just a
+                    // character here. Treating it as a broken sigil would
+                    // report the enclosing string as unterminated, which
+                    // blames valid code for the parser's confusion.
+                    let save = self.pos;
+                    if !self.skip_sigil() {
+                        self.pos = save;
+                        self.bump();
+                    }
+                }
+                Some(b) => {
+                    if b >= 0x80 {
+                        self.bump_char()
+                    } else {
+                        self.bump();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Heredoc terminator rules, from `elixir_tokenizer.erl`: the closing
+    /// delimiter must be the first thing on its line. The one exception is
+    /// the single-line `"""text"""` form, where it closes on the opening
+    /// line. Tracking "have we passed a newline yet" states that rule
+    /// exactly, where guessing from the line's characters would close early
+    /// on a line of bare alphanumerics.
+    fn scan_heredoc(&mut self, quote: u8) -> bool {
+        let delim = [quote, quote, quote];
+        let mut at_line_start = false;
+        let mut saw_newline = false;
+
+        loop {
+            match self.peek() {
+                None => return false,
+                Some(b'\n') => {
+                    self.bump();
+                    at_line_start = true;
+                    saw_newline = true;
+                }
+                Some(b' ' | b'\t' | b'\r') => {
+                    self.bump();
+                }
+                Some(_) => {
+                    if self.rest().as_bytes().starts_with(&delim) && (at_line_start || !saw_newline)
+                    {
+                        self.pos += 3;
+                        return true;
+                    }
+                    at_line_start = false;
+                    let b = self.peek().unwrap();
+                    if b >= 0x80 {
+                        self.bump_char()
+                    } else {
+                        self.bump();
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- sigils -------------------------------------------------------
+
+    fn lex_sigil(&mut self) -> SyntaxKind {
+        let start = self.pos;
+        self.bump(); // '~'
+
+        let name_start = self.pos;
+        let Some(first) = self.peek() else {
+            self.error(start, "unexpected end of input after '~'");
+            return Error;
+        };
+
+        // One lowercase letter, or an uppercase letter followed by uppercase
+        // letters and digits. Nothing else is a valid sigil name.
+        let interpolates = if first.is_ascii_lowercase() {
+            self.bump();
+            true
+        } else if first.is_ascii_uppercase() {
+            self.bump();
+            while matches!(self.peek(), Some(c) if c.is_ascii_uppercase() || c.is_ascii_digit()) {
+                self.bump();
+            }
+            false
+        } else {
+            self.error(start, "invalid sigil name");
+            self.bump_char();
+            return Error;
+        };
+        debug_assert!(self.pos > name_start);
+
+        let Some(delim) = self.peek() else {
+            self.error(start, "unexpected end of input in sigil name");
+            return Error;
+        };
+
+        let closing = match delim {
+            b'(' | b'[' | b'{' | b'<' => {
+                self.bump();
+                match delim {
+                    b'(' => b')',
+                    b'[' => b']',
+                    b'{' => b'}',
+                    _ => b'>',
+                }
+            }
+            b'/' | b'|' | b'"' | b'\'' => {
+                self.bump();
+                delim
+            }
+            _ => {
+                self.error(start, "invalid sigil delimiter");
+                self.bump_char();
+                return Error;
+            }
+        };
+
+        // `~S"""` is a heredoc sigil, and heredocs need their own terminator
+        // rules, so it cannot share the paired-delimiter path.
+        // The opening delimiter was already consumed, so the two quotes that
+        // make a heredoc sit at offsets 0 and 1 from here. Reading 1 and 2
+        // looks one past them, which is why `~H"""` used to lex as `~H""`
+        // followed by a string, and every HEEx template in the corpus turned
+        // into a wall of bogus operator errors.
+        if (delim == b'"' || delim == b'\'')
+            && self.peek() == Some(delim)
+            && self.peek_at(1) == Some(delim)
+        {
+            self.pos += 2;
+            let closed = if interpolates {
+                self.scan_sigil_heredoc_interpolating(delim)
+            } else {
+                self.scan_heredoc(delim)
+            };
+            if !closed {
+                self.error(start, "unterminated sigil heredoc");
+            }
+            self.scan_modifiers();
+            return Sigil;
+        }
+
+        let closed = if interpolates {
+            self.scan_sigil_interpolating(closing)
+        } else {
+            self.scan_sigil_raw(closing)
+        };
+        if !closed {
+            self.error(start, "unterminated sigil");
+            return Error;
+        }
+        self.scan_modifiers();
+        Sigil
+    }
+
+    /// Non-interpolating sigil body. Raw bytes to the closing delimiter. A
+    /// `#{` inside is data, which is exactly what makes `~S` useful.
+    fn scan_sigil_raw(&mut self, closing: u8) -> bool {
+        loop {
+            match self.peek() {
+                None => return false,
+                Some(b'\\') => {
+                    self.bump();
+                    if self.bump().is_none() {
+                        return false;
+                    }
+                }
+                Some(b) if b == closing => {
+                    self.bump();
+                    return true;
+                }
+                Some(b) => {
+                    if b >= 0x80 {
+                        self.bump_char()
+                    } else {
+                        self.bump();
+                    }
+                }
+            }
+        }
+    }
+
+    fn scan_sigil_interpolating(&mut self, closing: u8) -> bool {
+        loop {
+            match self.peek() {
+                None => return false,
+                Some(b'\\') => {
+                    self.bump();
+                    if self.bump().is_none() {
+                        return false;
+                    }
+                }
+                Some(b'#') if self.peek_at(1) == Some(b'{') => {
+                    self.bump();
+                    self.bump();
+                    if !self.scan_interpolation() {
+                        return false;
+                    }
+                }
+                Some(b) if b == closing => {
+                    self.bump();
+                    return true;
+                }
+                Some(b) => {
+                    if b >= 0x80 {
+                        self.bump_char()
+                    } else {
+                        self.bump();
+                    }
+                }
+            }
+        }
+    }
+
+    /// The same terminator rule as `scan_heredoc`, plus interpolation, so a
+    /// `#{...}` hole inside a `~r"""` heredoc is skipped as a unit.
+    fn scan_sigil_heredoc_interpolating(&mut self, quote: u8) -> bool {
+        let delim = [quote, quote, quote];
+        let mut at_line_start = false;
+        let mut saw_newline = false;
+        loop {
+            match self.peek() {
+                None => return false,
+                Some(b'\n') => {
+                    self.bump();
+                    at_line_start = true;
+                    saw_newline = true;
+                }
+                Some(b' ' | b'\t' | b'\r') => {
+                    self.bump();
+                }
+                Some(_) => {
+                    if self.rest().as_bytes().starts_with(&delim) && (at_line_start || !saw_newline)
+                    {
+                        self.pos += 3;
+                        return true;
+                    }
+                    at_line_start = false;
+                    if self.starts_with("#{") {
+                        self.pos += 2;
+                        if !self.scan_interpolation() {
+                            return false;
+                        }
+                        continue;
+                    }
+                    let b = self.peek().unwrap();
+                    if b >= 0x80 {
+                        self.bump_char()
+                    } else {
+                        self.bump();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Step over a whole sigil without interpreting it. Used when a sigil
+    /// appears inside an interpolation hole.
+    fn skip_sigil(&mut self) -> bool {
+        let save = self.pos;
+        let save_diags = self.diagnostics.len();
+        let kind = self.lex_sigil();
+        if kind == Error {
+            self.pos = save;
+            self.diagnostics.truncate(save_diags);
+            return false;
+        }
+        true
+    }
+
+    fn scan_modifiers(&mut self) {
+        while matches!(self.peek(), Some(c) if c.is_ascii_alphanumeric() || c == b'_') {
+            self.bump();
+        }
+    }
+
+    // ---- operators ----------------------------------------------------
+
+    /// Longest match among operators that actually exist.
+    ///
+    /// Taking the longest run of operator *bytes* is wrong. In `1//-1` the
+    /// run is `//-`, but that is the step operator `//` followed by a unary
+    /// minus, and three-byte runs like `<<>` are not operators at all. So the
+    /// length is chosen by asking which prefixes classify, longest first, and
+    /// shrinking until one does. That is what makes `1..6//1`, `a<<<>>b` and
+    /// `<<>>` all lex, none of which a run-length rule gets right.
+    fn lex_operator(&mut self) -> SyntaxKind {
+        let start = self.pos;
+
+        // `\\` is the default-argument operator. A lone backslash has no
+        // other meaning, so it is checked before the general path.
+        if self.peek() == Some(b'\\') {
+            if self.peek_at(1) == Some(b'\\') {
+                self.pos += 2;
+                return InMatch;
+            }
+            self.bump();
+            self.error(start, "unexpected '\\'");
+            return Error;
+        }
+
+        let bytes = self.rest().as_bytes();
+        for width in (1..=bytes.len().min(4)).rev() {
+            if let Some(kind) = classify_operator(&bytes[..width]) {
+                self.pos += width;
+                // Operators can be keyword keys: `import Bitwise, only:
+                // [&&&: 2, |||: 2, <<<: 2]`. Same rule as every other key,
+                // so the colon belongs to the name and not to the operator.
+                if self.takes_key_colon() {
+                    return Identifier;
+                }
+                return kind;
+            }
+        }
+
+        // Nothing classifies. Burn one whole character so the scan always
+        // makes progress, and say what was wrong.
+        let ch = self.rest().chars().next().unwrap_or('\0');
+        let run: std::string::String = self.rest().chars().take(4).collect();
+        self.bump_char();
+        if ch.is_ascii() && is_operator_byte(ch as u8) {
+            self.error(start, format!("invalid operator {run:?}"));
+        } else {
+            self.error(start, format!("unexpected character {ch:?}"));
+        }
+        Error
+    }
+
+    /// Longest run of operator bytes at the cursor, whether or not the run
+    /// is a real operator. Used for operator atoms, where `:===` must lex as
+    /// one token.
+    fn operator_run_width(&self) -> usize {
+        self.rest()
+            .as_bytes()
+            .iter()
+            .take(4)
+            .take_while(|b| is_operator_byte(**b))
+            .count()
+            .max(1)
+    }
+}
+
+/// Map an operator spelling to its grammar class, or `None` if the bytes are
+/// not an Elixir operator. One row per spelling, grouped by length so the
+/// longest match reads downward.
+///
+/// A bare `|` shares the class of `|>`, because `[head | tail]` is a pipe
+/// expression. `<<` and `>>` are bitstring delimiters, not comparisons, and
+/// are only two bytes because `<<<` and `>>>` are three-byte arrows.
+fn classify_operator(bytes: &[u8]) -> Option<SyntaxKind> {
+    Some(match bytes {
+        // four
+        b"..//" => Range,
+        // three
+        b"===" | b"!==" => Comp,
+        b"..." => Ellipsis,
+        b"+++" | b"---" => Concat,
+        b"&&&" => And,
+        b"|||" => Or,
+        b"^^^" => Xor,
+        b"~~~" => Unary,
+        b"<<<" | b">>>" | b"<<~" | b"~>>" | b"<~>" | b"<|>" => Arrow,
+        // two
+        b"<<" => LBitstring,
+        b">>" => RBitstring,
+        b"==" | b"!=" | b"=~" => Comp,
+        b"<=" | b">=" => Rel,
+        b"&&" => And,
+        b"||" => Or,
+        b"++" | b"--" | b"<>" => Concat,
+        b".." => Range,
+        b"//" => Ternary,
+        b"**" => Power,
+        b"->" => Stab,
+        b"<-" => InMatch,
+        b"::" => Type,
+        b"|>" => Pipe,
+        b"=>" => Assoc,
+        b"<~" | b"~>" => Arrow,
+        // one
+        b"+" | b"-" => Dual,
+        b"*" | b"/" => Mult,
+        b"!" | b"^" => Unary,
+        b"@" => At,
+        b"." => Dot,
+        b"," => Comma,
+        b";" => Semicolon,
+        b"(" => LParen,
+        b")" => RParen,
+        b"[" => LBracket,
+        b"]" => RBracket,
+        b"{" => LCurly,
+        b"}" => RCurly,
+        b"&" => Capture,
+        b"<" | b">" => Rel,
+        b"=" => Match,
+        b"%" => Percent,
+        b"|" => Pipe,
+        _ => return None,
+    })
+}
+
+#[inline]
+fn is_operator_byte(b: u8) -> bool {
+    matches!(
+        b,
+        b'+' | b'-' | b'*' | b'/' | b'<' | b'>' | b'=' | b'!' | b'^' | b'&' | b'|' | b'~' | b'.'
+    )
+}
+
+#[inline]
+pub fn is_ident_start(b: u8) -> bool {
+    b == b'_' || b.is_ascii_alphabetic() || b >= 0x80
+}
+
+#[inline]
+pub fn is_ident_continue(b: u8) -> bool {
+    b == b'_' || b.is_ascii_alphanumeric() || b >= 0x80
+}
+
+fn keyword_kind(text: &str) -> Option<SyntaxKind> {
+    Some(match text {
+        "fn" => Fn,
+        "do" => Do,
+        "end" => End,
+        "after" => After,
+        "else" => Else,
+        "catch" => Catch,
+        "rescue" => Rescue,
+        "true" => True,
+        "false" => False,
+        "nil" => Nil,
+        "when" => When,
+        "and" => And,
+        "or" => Or,
+        "not" => Not,
+        "in" => In,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Token kinds in order, trivia dropped. The assertion the lexer exists
+    /// to support.
+    fn kinds(src: &str) -> Vec<SyntaxKind> {
+        let lexed = lex(src);
+        lexed
+            .tokens
+            .iter()
+            .map(|t| t.kind())
+            .filter(|k| !k.is_trivia() && *k != Eof)
+            .collect()
+    }
+
+    fn texts(src: &str) -> Vec<std::string::String> {
+        let lexed = lex(src);
+        (0..lexed.len())
+            .filter(|&i| !lexed.tokens[i].is_trivia() && lexed.kind(i) != Eof)
+            .map(|i| lexed.text(i).to_string())
+            .collect()
+    }
+
+    #[test]
+    fn round_trips_every_byte() {
+        // Losslessness is a product promise. If the token spans do not tile
+        // the input exactly, the tree cannot reconstruct the source.
+        for src in ["", "a", "  a  ", "# hi\n", "\"s\"", ":atom", "1_000", "?a"] {
+            let lexed = lex(src);
+            let mut rebuilt = std::string::String::new();
+            for i in 0..lexed.len() {
+                rebuilt.push_str(lexed.text(i));
+            }
+            assert_eq!(rebuilt, src, "lexer lost bytes in {src:?}");
+        }
+    }
+
+    #[test]
+    fn always_terminates_and_ends_with_eof() {
+        // Every prefix of a token-dense input, including hostile ones.
+        let base =
+            "defmodule A do\n  @moduledoc \"\"\"\n  hi #{x}\n  \"\"\"\n  def f(x), do: x\nend\n";
+        for n in 0..=base.len() {
+            let (src, _) = base.split_at(n);
+            if !src.is_char_boundary(n) {
+                continue;
+            }
+            let lexed = lex(src);
+            assert!(lexed.tokens.last().unwrap().is_eof(), "no Eof for {src:?}");
+        }
+        for src in [
+            "~", "?", ":", "\\", "\"", "~r/", "#{", "a.", "0x", "~S\"\"\"",
+        ] {
+            let lexed = lex(src);
+            assert!(lexed.tokens.last().unwrap().is_eof(), "no Eof for {src:?}");
+        }
+    }
+
+    #[test]
+    fn identifiers_and_aliases_split_on_the_first_byte() {
+        assert_eq!(kinds("foo"), [Identifier]);
+        assert_eq!(kinds("_foo"), [Identifier]);
+        assert_eq!(kinds("Foo"), [Alias]);
+        assert_eq!(kinds("valid?"), [Identifier]);
+        assert_eq!(kinds("save!"), [Identifier]);
+        // Dotted alias is one token; dotted call is three.
+        assert_eq!(kinds("Foo.Bar"), [Alias]);
+        assert_eq!(kinds("foo.bar"), [Identifier, Dot, Identifier]);
+    }
+
+    #[test]
+    fn soft_keywords_are_identifiers_when_used_as_keys() {
+        // `alias Foo, in: x` and `[do: 1]` are both legal, so the lexer must
+        // not blanket-reserve these words. The colon rides along with the
+        // identifier, which is what the grammar's `kw_identifier` is.
+        assert_eq!(kinds("[do: 1]"), [LBracket, Identifier, Int, RBracket]);
+        assert_eq!(texts("[do: 1]"), ["[", "do:", "1", "]"]);
+        // `alias` is a lowercase word, so it is an identifier. The alias
+        // *reference* it introduces is `Foo`.
+        assert_eq!(
+            kinds("alias Foo, in: x"),
+            [Identifier, Alias, Comma, Identifier, Identifier]
+        );
+        // In operator position the same word is the operator.
+        assert_eq!(kinds("a in b"), [Identifier, In, Identifier]);
+        assert_eq!(kinds("a when b"), [Identifier, When, Identifier]);
+        assert_eq!(kinds("not a"), [Not, Identifier]);
+        // `::` is a type operator and never takes a colon.
+        assert_eq!(kinds("a::b"), [Identifier, Type, Identifier]);
+    }
+
+    #[test]
+    fn numbers_do_not_eat_the_range_operator() {
+        assert_eq!(kinds("1..2"), [Int, Range, Int]);
+        assert_eq!(kinds("1.5"), [Float]);
+        assert_eq!(kinds("1.0e-10"), [Float]);
+        assert_eq!(kinds("0xFF"), [Int]);
+        assert_eq!(kinds("0b1010"), [Int]);
+        assert_eq!(kinds("1_000_000"), [Int]);
+        assert_eq!(kinds("123abc"), [Error]);
+    }
+
+    #[test]
+    fn operators_match_longest_first() {
+        assert_eq!(kinds("..//"), [Range]);
+        assert_eq!(kinds(".."), [Range]);
+        assert_eq!(kinds("//"), [Ternary]);
+        assert_eq!(kinds("==="), [Comp]);
+        assert_eq!(kinds("=="), [Comp]);
+        assert_eq!(kinds("&&&"), [And]);
+        assert_eq!(kinds("&&"), [And]);
+        assert_eq!(kinds("<<<"), [Arrow]);
+        assert_eq!(kinds("<~>"), [Arrow]);
+        assert_eq!(kinds("<|>"), [Arrow]);
+        assert_eq!(kinds("\\\\"), [InMatch]);
+    }
+
+    #[test]
+    fn every_shape_of_keyword_key_takes_its_colon() {
+        // All four shapes appear in real mix.exs files, and all four were
+        // corpus failures. The colon belongs to the key, never to the name
+        // or operator before it.
+        for (src, want) in [
+            // `import Bitwise, only: [&&&: 2, |||: 2, <<<: 2]`
+            ("[&&&: 2]", "&&&:"),
+            ("[|||: 2]", "|||:"),
+            ("[<<<: 2]", "<<<:"),
+            // `aliases: ["ecto.create": [...]]`
+            (r#"["ecto.create": []]"#, r#""ecto.create":"#),
+            // `groups_for_modules: [Engine: [A, B]]`
+            ("[Engine: []]", "Engine:"),
+            // lowercase, the ordinary case
+            ("[do: 1]", "do:"),
+        ] {
+            let l = lex(src);
+            let key = l.text(l.significant_indices().nth(1).unwrap());
+            assert_eq!(key, want, "wrong key token for {src:?}");
+        }
+    }
+
+    #[test]
+    fn step_range_and_bitstrings_split_correctly() {
+        // `(r + 1)..6//1` is a stepped range, and `1//-1` is the step
+        // operator followed by a unary minus. Greedy longest-match over
+        // operator bytes made both of these a single invalid "operator".
+        assert_eq!(kinds("1..6//1"), [Int, Range, Int, Ternary, Int]);
+        assert_eq!(kinds("1//-1"), [Int, Ternary, Dual, Int]);
+        assert_eq!(kinds("1//1"), [Int, Ternary, Int]);
+        // `<<>>` is an empty bitstring and `<<<>>` is an arrow then a
+        // bitstring, not four-byte operators.
+        assert_eq!(kinds("<<>>"), [LBitstring, RBitstring]);
+        assert_eq!(
+            kinds("x = <<1, 2>>"),
+            [Identifier, Match, LBitstring, Int, Comma, Int, RBitstring]
+        );
+        assert_eq!(
+            kinds("a<<<>>b"),
+            [Identifier, Arrow, RBitstring, Identifier]
+        );
+    }
+
+    #[test]
+    fn a_bare_pipe_is_an_operator() {
+        // `[head | tail]` is a cons cell. The grammar gives `|` the same
+        // class as `|>`, and a lexer that rejects it rejects every list
+        // pattern in the language.
+        assert_eq!(
+            kinds("[h | t]"),
+            [LBracket, Identifier, Pipe, Identifier, RBracket]
+        );
+        assert_eq!(kinds("a ||| b"), [Identifier, Or, Identifier]);
+    }
+
+    #[test]
+    fn multibyte_text_in_comments_does_not_split_a_codepoint() {
+        // Regression from the first corpus sweep. A byte-wise advance through
+        // the em-dash left `pos` mid-codepoint, and the next `peek` sliced the
+        // source at a non-boundary, which panics.
+        for src in [
+            "# a \u{2014} b\nx",
+            "# \u{2014}\n",
+            "x = 1 # \u{2014}\u{2014} done\n",
+            "# \u{1F600}\n",
+            "\"\"\u{2014}\"\"\"",
+        ] {
+            let lexed = lex(src);
+            let rebuilt: std::string::String = (0..lexed.len()).map(|i| lexed.text(i)).collect();
+            assert_eq!(rebuilt, src, "lost bytes lexing {src:?}");
+        }
+    }
+
+    #[test]
+    fn sigil_interpolation_follows_the_case_of_the_first_letter() {
+        // Lowercase interpolates, so the hole is found and the span runs to
+        // the true closing delimiter.
+        assert_eq!(kinds(r#"~s/a#{b}c/"#), [Sigil]);
+        assert_eq!(kinds(r#"~S/a#{b}c/"#), [Sigil]);
+        // Both are one token, but the *text* must be identical in span, which
+        // is only true if the scanner did not stop at an interior delimiter.
+        let l = lex(r#"~s/one #{two} three/"#);
+        assert_eq!(l.text(0), r#"~s/one #{two} three/"#);
+        let l = lex(r#"~S/one #{two} three/"#);
+        assert_eq!(l.text(0), r#"~S/one #{two} three/"#);
+    }
+
+    #[test]
+    fn sigil_terminators_pair() {
+        for (src, want) in [
+            ("~r(a)", "~r(a)"),
+            ("~r[a]", "~r[a]"),
+            ("~r{a}", "~r{a}"),
+            ("~r<a>", "~r<a>"),
+            ("~r/a/", "~r/a/"),
+            ("~r|a|", "~r|a|"),
+            (r#"~r"a""#, r#"~r"a""#),
+        ] {
+            let l = lex(src);
+            assert_eq!(l.text(0), want, "wrong span for {src:?}");
+        }
+    }
+
+    #[test]
+    fn sigil_modifiers_are_collected_only_when_closed() {
+        assert_eq!(kinds("~r/foo/iu"), [Sigil]);
+        // An unterminated sigil must not eat the rest of the file as modifiers.
+        let l = lex("~r/foo");
+        assert!(l
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("unterminated sigil")));
+    }
+
+    #[test]
+    fn interpolation_depth_survives_struct_literals() {
+        // The `}` of `%{a: 1}` inside a hole must not close the hole. If it
+        // did, the string would end early and `rest` would lex as code.
+        let src = r#""pre #{%{a: 1}} post""#;
+        let l = lex(src);
+        assert_eq!(l.text(0), src, "string span ended inside the interpolation");
+        assert_eq!(kinds(src), [String]);
+    }
+
+    #[test]
+    fn nested_interpolation_is_scanned_to_the_right_depth() {
+        let src = r#""a #{ "b #{ c } d" } e""#;
+        let l = lex(src);
+        assert_eq!(l.text(0), src);
+    }
+
+    #[test]
+    fn heredoc_terminates_at_its_own_delimiter_only() {
+        let src = "\"\"\"\nline\n\"\"\"";
+        let l = lex(src);
+        assert_eq!(l.text(0), src);
+        // A `"""` inside content does not close it, because it is not first on
+        // its line.
+        let src2 = "\"\"\"\nx = \"\"\"\ny\n\"\"\"";
+        let l2 = lex(src2);
+        assert_eq!(l2.text(0), src2);
+    }
+
+    #[test]
+    fn unterminated_literals_report_rather_than_swallow() {
+        for (src, needle) in [
+            ("\"abc", "unterminated string literal"),
+            ("'abc", "unterminated string literal"),
+            ("\"\"\"\nabc", "unterminated heredoc"),
+            ("~r/abc", "unterminated sigil"),
+        ] {
+            let l = lex(src);
+            assert!(
+                l.diagnostics.iter().any(|d| d.message.contains(needle)),
+                "no diagnostic for {src:?}: {:#?}",
+                l.diagnostics
+            );
+            assert!(l.tokens.last().unwrap().is_eof());
+        }
+    }
+
+    #[test]
+    fn char_literals() {
+        assert_eq!(kinds("?a"), [Char]);
+        assert_eq!(kinds("?\\n"), [Char]);
+        assert_eq!(kinds("?\\s"), [Char]);
+        assert_eq!(kinds("??"), [Char]);
+        assert_eq!(kinds("?\\x41"), [Char]);
+        let l = lex("?");
+        assert!(l
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("unterminated character")));
+    }
+
+    #[test]
+    fn atoms_including_operators_and_quotes() {
+        assert_eq!(kinds(":foo"), [Atom]);
+        assert_eq!(kinds(":\"foo bar\""), [Atom]);
+        assert_eq!(kinds(":'foo'"), [Atom]);
+        assert_eq!(kinds(":<>"), [Atom]);
+        assert_eq!(kinds(":==="), [Atom]);
+        assert_eq!(kinds(":Elixir.Foo"), [Atom]);
+    }
+
+    #[test]
+    fn comments_stop_at_newline() {
+        assert_eq!(texts("a # b\nc"), ["a", "c"]);
+        let l = lex("#!/usr/bin/env elixir\nx");
+        assert_eq!(l.kind(0), Shebang);
+    }
+
+    #[test]
+    fn multibyte_identifiers_survive() {
+        // A byte-wise bump inside a multi-byte char would make the token text
+        // unsliceable, which panics on the next `.text()` call.
+        let l = lex("héllo = 1");
+        assert_eq!(l.text(0), "héllo");
+    }
+}

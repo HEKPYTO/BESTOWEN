@@ -1,0 +1,30 @@
+# Real code, real names. Never committed.
+corpus/
+notes/
+spike-report.md
+*.beam
+*.plt
+
+# Elixir and Erlang build output
+_build/
+deps/
+elixir-ls.log
+
+# Rust
+/target/
+**/*.rs.bk
+
+# Rust Analyzer
+.rustc_info.json
+
+# Editors and OS
+.DS_Store
+.idea/
+*.swp
+
+# Generated local output
+/outputs/
+
+# Added by cargo
+
+/target
