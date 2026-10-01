@@ -27,23 +27,41 @@ Type checking is deliberately out of scope. Two attempts at a Rust Dialyzer exis
 
 ## Status
 
-**Specification only. No code. No repository.**
+**In progress.** The front end, the query layer and the semantic layer are
+built and measured against 357 files of real, third-party Elixir; the LSP
+server that sits on top of them is not written yet.
 
-initial milestone is a feasibility spike with a declared kill criterion. If error-tolerant parsing of a real code corpus is not demonstrable in three to five days, the front-end choice gets revisited rather than forced.
+Measured on that corpus, in release:
 
-Estimated 8 to 12 weeks part-time from a standing start to a shippable v0.1. The estimate is long because the parser is written by hand. That is the cost of the fidelity requirement, and the kill gate exists to bound it.
+| | |
+|---|---:|
+| Files parsed with an error | **0 of 357** |
+| Bytes lost in the tree | **0** |
+| Diagnostics on valid code | **0** |
+| Cold parse, whole corpus (1.26 MiB) | ~33-40 ms |
+| After a one-character edit | ~22 µs |
+
+Those are upper bounds, not baselines: the machine is often loaded and
+frequently building during a run. See `docs/roadmap.md` for what is done and
+what is not.
 
 ## Using it
 
 Not usable yet. Once built:
 
 ```bash
-# as a language server, configured in your editor's LSP settings
-bestowen
+# the module table for a project
+bestowen-cli index ./lib
 
-# in CI, emitting SARIF 2.1.0
-bestowen-cli check ./lib > findings.sarif
+# the syntax tree of one file, human-readable
+bestowen-cli parse lib/my_app/worker.ex
+
+# the same tree, machine-readable
+bestowen-cli parse lib/my_app/worker.ex --json
 ```
+
+`bestowen check ./lib > findings.sarif` and the `bestowen` language server
+are roadmap tasks 3.8 and 3.1, not yet built.
 
 ## Documentation
 

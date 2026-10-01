@@ -586,3 +586,65 @@ fn reports_the_cold_workspace_index() {
         "the import graph is empty; directive capture regressed"
     );
 }
+
+/// Roadmap 3.7, reported rather than asserted.
+///
+/// A linter that cries wolf gets switched off, so the number that matters
+/// here is not "did it find something" but "how much of what it found is
+/// real". This prints the total and a sample so that rate can be judged by
+/// reading, which is the only honest way to judge it before the differential
+/// harness in 3.9 exists to do it automatically.
+#[test]
+fn reports_semantic_diagnostics() {
+    use bestowen::features::semantic_diagnostics;
+    use bestowen::semantics::{file_facts, Workspace};
+    use bestowen::syntax::parse_str;
+
+    let roots = roots();
+    if roots.is_empty() {
+        return;
+    }
+    let mut files = Vec::new();
+    for root in &roots {
+        elixir_files(root, &mut files);
+    }
+    files.sort();
+
+    let mut trees = Vec::new();
+    let mut facts = Vec::new();
+    for path in &files {
+        let Ok(source) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        let tree = parse_str(&source).syntax;
+        facts.push((path.display().to_string(), file_facts(&tree, &source)));
+        trees.push((path.display().to_string(), source, tree));
+    }
+    let workspace = Workspace::from_files(facts);
+    let found = semantic_diagnostics(&workspace, &trees);
+
+    eprintln!(
+        "semantic diagnostics: {} across {} files",
+        found.len(),
+        files.len()
+    );
+    for d in found.iter().take(15) {
+        eprintln!(
+            "  {}:{} {} {}",
+            d.line,
+            d.column,
+            d.severity.severity_label(),
+            d.message
+        );
+    }
+    // Asserted *not* to be non-empty. A linter that reports nothing on
+    // correct code is doing its job; requiring findings here would reward
+    // false positives. That the checks actually fire is proven by the
+    // targeted unit tests beside them, which assert on known inputs.
+    let duplicates = found
+        .iter()
+        .filter(|d| d.message.contains("more than once"))
+        .count();
+    let unknown = found.len() - duplicates;
+    eprintln!("  duplicates: {duplicates}, unknown functions: {unknown}");
+}

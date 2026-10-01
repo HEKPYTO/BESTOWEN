@@ -50,6 +50,21 @@ impl DefKind {
         })
     }
 
+    /// The keyword as written, for a diagnostic message.
+    pub fn kind_name(self) -> &'static str {
+        match self {
+            DefKind::Def => "def",
+            DefKind::Defp => "defp",
+            DefKind::Defmacro => "defmacro",
+            DefKind::Defmacrop => "defmacrop",
+            DefKind::Defdelegate => "defdelegate",
+            DefKind::Defguard => "defguard",
+            DefKind::Defguardp => "defguardp",
+            DefKind::Defexception => "defexception",
+            DefKind::Struct => "defstruct",
+        }
+    }
+
     /// Definitions that export a callable the workspace can reference.
     pub fn is_exported(self) -> bool {
         matches!(
@@ -72,6 +87,12 @@ pub struct DefEntry {
     pub range: TextRange,
     /// The `@doc` immediately above the definition, if any.
     pub doc: Option<String>,
+    /// Line of every `def` keyword that contributed a clause.
+    ///
+    /// Kept so L3 can tell a multi-clause definition from two definitions
+    /// that happen to share a name: both report `clauses == 2`, and only the
+    /// clause text distinguishes them.
+    pub clause_lines: Vec<u32>,
 }
 
 /// A module this file declares.
@@ -158,6 +179,11 @@ pub fn module_index(tree: &SyntaxNode<Bestowen>, src: &str) -> ModuleIndex {
     // Collecting from the whole tree keeps the caller from having to know
     // which; a duplicate is impossible because each directive node is visited
     // once.
+    // Directives live either in a module body or at the top level of the
+    // file. Scanning only `Block` nodes missed every top-level `alias`, which
+    // is the majority of them in scripts and tests -- and an alias the index
+    // does not know about turns every qualified call into a false positive.
+    read_directives(tree, &mut index.directives, &lines, src);
     for block in tree.descendants().filter(|n| n.kind() == SyntaxKind::Block) {
         read_directives(&block, &mut index.directives, &lines, src);
     }
@@ -224,14 +250,13 @@ fn read_module(
     let mut structs = Vec::new();
     let mut struct_declarations = 0usize;
     for def in body {
-        let Some(entry) = read_def(&def, lines, src) else {
-            continue;
-        };
-        if entry.kind == DefKind::Struct {
-            struct_declarations += 1;
-            structs.extend(struct_fields(&def));
-        } else {
-            defs.push(entry);
+        for entry in read_def(&def, lines, src) {
+            if entry.kind == DefKind::Struct {
+                struct_declarations += 1;
+                structs.extend(struct_fields(&def));
+            } else {
+                defs.push(entry);
+            }
         }
     }
 
@@ -280,64 +305,82 @@ fn struct_fields(def: &SyntaxNode<Bestowen>) -> Vec<String> {
 }
 
 /// Read one `Def` node: the keyword, the name, the arity, and the doc above it.
-fn read_def(def: &SyntaxNode<Bestowen>, lines: &LineIndex, src: &str) -> Option<DefEntry> {
+fn read_def(def: &SyntaxNode<Bestowen>, lines: &LineIndex, src: &str) -> Vec<DefEntry> {
     let mut tokens = def
         .children_with_tokens()
         .filter_map(|c| c.into_token())
         .filter(|t| !t.kind().is_trivia());
 
-    let keyword = tokens.next()?;
-    let kind = DefKind::from_keyword(keyword.text())?;
+    let Some(keyword) = tokens.next() else {
+        return Vec::new();
+    };
+    let Some(kind) = DefKind::from_keyword(keyword.text()) else {
+        return Vec::new();
+    };
 
     // Inside a `Def` the name is the first token of its single clause.
-    let clause = def
+    let Some(clause) = def
         .children_with_tokens()
         .filter_map(|c| c.into_node())
-        .find(|n| n.kind() == SyntaxKind::FunctionClause)?;
+        .find(|n| n.kind() == SyntaxKind::FunctionClause)
+    else {
+        return Vec::new();
+    };
 
     let mut clause_tokens = clause
         .children_with_tokens()
         .filter_map(|c| c.into_token())
         .filter(|t| !t.kind().is_trivia());
-    let name_token = clause_tokens.next()?;
+    let Some(name_token) = clause_tokens.next() else {
+        return Vec::new();
+    };
     let name = name_token.text().to_string();
-    let arity = count_arity(&clause);
+    let (min_arity, max_arity) = arity_range(&clause);
 
     let range = def.text_range();
     let (line, _) = lines.line_col(src, u32::from(range.start()) as usize);
 
-    Some(DefEntry {
-        name,
-        arity,
-        // The parse tree emits one `Def` per clause, so grouping folds them.
-        clauses: 1,
-        kind,
-        line,
-        range,
-        doc: doc_above(def, src),
-    })
+    // One entry per *declared* arity. A `\\` default makes Elixir define a
+    // function at every arity from the required count up to the written one,
+    // and a caller may use any of them. Recording only the written arity made
+    // every call to a defaulted function look undefined, which is exactly the
+    // kind of false positive that gets a linter switched off.
+    let doc = doc_above(def, src);
+    (min_arity..=max_arity)
+        .map(|arity| DefEntry {
+            name: name.clone(),
+            arity,
+            // The parse tree emits one `Def` per clause, so grouping folds them.
+            clauses: 1,
+            kind,
+            line,
+            range,
+            doc: doc.clone(),
+            clause_lines: vec![line],
+        })
+        .collect()
 }
 
-/// Count the declared arguments of a clause.
+/// The arities a clause defines: `required..=written`.
 ///
-/// `\\` defaults do not add parameters: `def f(a, b \\ 1)` is arity 2. Only
-/// top-level commas separate arguments, so the scan tracks nesting depth.
-fn count_arity(clause: &SyntaxNode<Bestowen>) -> u32 {
+/// A `\\` default is not a parameter. `def f(a, b \\ 1)` has two written
+/// parameters and one required, so it defines `f/1` and `f/2`.
+fn arity_range(clause: &SyntaxNode<Bestowen>) -> (u32, u32) {
     let mut depth = 0i32;
     let mut commas = 0u32;
-    let mut any_parameter = false;
-    let mut in_list = false;
+    let mut defaults = 0u32;
+    let mut saw_parameter = false;
 
+    // Flat, not direct children: a default value is parsed as an expression,
+    // so the `\\` sits inside a `BinaryOp` rather than beside the parameter.
+    // Walking only direct children misses every default.
     for token in clause
-        .children_with_tokens()
+        .descendants_with_tokens()
         .filter_map(|c| c.into_token())
         .filter(|t| !t.kind().is_trivia())
     {
         match token.kind() {
-            SyntaxKind::LParen if depth == 0 => {
-                depth = 1;
-                in_list = true;
-            }
+            SyntaxKind::LParen if depth == 0 => depth = 1,
             SyntaxKind::LParen
             | SyntaxKind::LBracket
             | SyntaxKind::LCurly
@@ -347,21 +390,27 @@ fn count_arity(clause: &SyntaxNode<Bestowen>) -> u32 {
             | SyntaxKind::RCurly
             | SyntaxKind::RBitstring => {
                 depth -= 1;
-                if depth == 0 && in_list {
-                    // The parameter list closed. Everything after is a guard
-                    // or a `do:` body, neither of which changes the arity.
-                    return u32::from(any_parameter) + commas;
+                if depth == 0 {
+                    if !saw_parameter {
+                        return (0, 0);
+                    }
+                    let written = commas + 1;
+                    return (written.saturating_sub(defaults), written);
                 }
             }
+            SyntaxKind::InMatch if depth == 1 => defaults += 1,
             SyntaxKind::Comma if depth == 1 => commas += 1,
-            _ if depth == 1 => any_parameter = true,
+            _ if depth == 1 => saw_parameter = true,
             _ => {}
         }
     }
-
-    // No parameter list at all: a zero-arity definition such as
-    // `def run, do: ...`.
-    0
+    if !saw_parameter {
+        return (0, 0);
+    }
+    // N parameters have N-1 separating commas.
+    let written = commas + 1;
+    let required = written.saturating_sub(defaults);
+    (required, written)
 }
 
 /// The `@doc` written immediately above a definition.
@@ -514,10 +563,11 @@ fn group_clauses(index: &mut ModuleIndex) {
         for entry in std::mem::take(&mut module.defs) {
             match grouped
                 .iter_mut()
-                .find(|g| g.name == entry.name && g.arity == entry.arity)
+                .find(|g| g.name == entry.name && g.arity == entry.arity && g.kind == entry.kind)
             {
                 Some(existing) => {
                     existing.clauses += entry.clauses;
+                    existing.clause_lines.extend(entry.clause_lines);
                     // A later clause may carry the doc when the first did not.
                     if existing.doc.is_none() && entry.doc.is_some() {
                         existing.doc = entry.doc;
@@ -1058,19 +1108,40 @@ mod tests {
         assert!(!helper.kind.is_exported(), "defp is private");
     }
 
-    #[test]
-    fn default_arguments_do_not_inflate_arity() {
-        // `def f(a, b \\ 1)` declares two parameters, not three.
-        let index = index_of("defmodule A do\n  def f(a, b \\\\ 1), do: :ok\nend\n");
-        let f = &index.modules[0].defs[0];
-        assert_eq!(f.arity, 2, "a default is not a parameter");
+    fn arities_of(src: &str, name: &str) -> Vec<u32> {
+        let index = index_of(src);
+        let mut v: Vec<u32> = index.modules[0]
+            .defs
+            .iter()
+            .filter(|d| d.name == name)
+            .map(|d| d.arity)
+            .collect();
+        v.sort_unstable();
+        v
     }
 
     #[test]
-    fn arity_ignores_nested_commas() {
-        // A default that is itself a call must not add a comma.
-        let index = index_of("defmodule A do\n  def f(a, b \\\\ g(x, y)), do: :ok\nend\n");
-        assert_eq!(index.modules[0].defs[0].arity, 2);
+    fn a_default_is_not_an_extra_parameter() {
+        // `def f(a, b \\ 1)` takes two arguments, so the largest arity is 2
+        // even though three names appear in the head.
+        assert_eq!(
+            arities_of("defmodule A do\n  def f(a, b \\\\ 1), do: :ok\nend\n", "f"),
+            [1, 2],
+            "two parameters with one default define f/1 and f/2"
+        );
+    }
+
+    #[test]
+    fn arity_ignores_commas_inside_a_default_value() {
+        // A default that is itself a call must not add an argument.
+        assert_eq!(
+            arities_of(
+                "defmodule A do\n  def f(a, b \\\\ g(x, y)), do: :ok\nend\n",
+                "f"
+            ),
+            [1, 2],
+            "the comma inside g(x, y) belongs to g, not to f"
+        );
     }
 
     #[test]
@@ -1473,5 +1544,51 @@ mod tests {
         // list, so there is nothing to recurse through.
         assert_eq!(ws.bound_by("A").len(), 1);
         assert_eq!(ws.bound_by("B").len(), 1);
+    }
+
+    #[test]
+    fn a_default_argument_defines_every_arity_above_the_required_one() {
+        // `def new(fen \\ @start)` is callable as `new()` and `new(fen)`.
+        // Recording only the written arity made every call to a defaulted
+        // function look undefined -- a false positive on real corpus code.
+        let index = index_of(
+            "defmodule G do\n  def new(fen \\\\ @start), do: fen\n  def two(a, b \\\\ 1, c \\\\ 2), do: {a, b, c}\nend\n",
+        );
+        let module = &index.modules[0];
+        let arities = |name: &str| -> Vec<u32> {
+            let mut v: Vec<u32> = module
+                .defs
+                .iter()
+                .filter(|d| d.name == name)
+                .map(|d| d.arity)
+                .collect();
+            v.sort_unstable();
+            v
+        };
+        assert_eq!(arities("new"), [0, 1], "one default gives two arities");
+        assert_eq!(arities("two"), [1, 2, 3], "two defaults give three arities");
+        assert!(index.find("G", "new", 0).is_some());
+        assert!(index.find("G", "new", 1).is_some());
+        assert!(index.find("G", "new", 2).is_none());
+    }
+
+    #[test]
+    fn a_top_level_alias_is_recorded() {
+        // Aliases outside any module are the majority in scripts and tests.
+        // Missing them turned every qualified call into a false positive.
+        let index = index_of("alias FixtureEngine\ndefmodule Caller do\n  def go, do: :ok\nend\n");
+        let table = AliasTable::from_index(&index);
+        assert_eq!(table.entries.len(), 1);
+        assert_eq!(table.entries[0].short, "FixtureEngine");
+        assert_eq!(
+            table.resolve_qualified("FixtureEngine.Game"),
+            "FixtureEngine.Game"
+        );
+    }
+
+    #[test]
+    fn a_module_body_alias_is_still_recorded() {
+        let index = index_of("defmodule A do\n  alias Foo.Bar\nend\n");
+        assert_eq!(AliasTable::from_index(&index).entries.len(), 1);
     }
 }

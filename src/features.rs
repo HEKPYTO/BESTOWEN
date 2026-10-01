@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 
 use rowan::TextRange;
 
-use crate::semantics::{module_index, AliasTable, ModuleIndex};
+use crate::semantics::{module_index, AliasTable, ModuleIndex, Workspace};
 use crate::syntax::token::{Diagnostic, LineIndex};
 use crate::syntax::SyntaxKind;
 
@@ -465,6 +465,215 @@ pub enum Severity {
     Information,
 }
 
+impl Severity {
+    pub fn severity_label(self) -> &'static str {
+        match self {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+            Severity::Information => "info",
+        }
+    }
+}
+
+/// Diagnostics that need more than one file, or more than one fact in a file.
+///
+/// Deliberately conservative. An unresolved `import` is **not** reported:
+/// dependencies are not in the workspace, so every third-party import would
+/// come back as an error, and a linter that cries wolf gets turned off.
+///
+/// Two checks survive that rule because both name something the workspace
+/// genuinely knows about:
+///
+/// * a call to a function that a module we have indexed does not declare
+/// * a name defined twice in one module under different visibility
+pub fn semantic_diagnostics(
+    workspace: &Workspace,
+    files: &[(
+        String,
+        String,
+        rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+    )],
+) -> Vec<LocatedDiagnostic> {
+    let mut out: Vec<(String, LocatedDiagnostic)> = Vec::new();
+
+    // Modules whose contents may be macro-generated. `use Ecto.Repo` defines
+    // `get/2`, `insert/1`, `transaction/1` and a hundred more with no `def`
+    // anywhere in the file; reporting those as undefined was 300 of the 331
+    // findings on the corpus and every one was wrong. Macro expansion is the
+    // documented accuracy ceiling, and `use` is how it shows up in source.
+    //
+    // Built workspace-wide because the `use` sits in the file that *declares*
+    // the module while the call is in another one.
+    let mut macro_derived: Vec<String> = Vec::new();
+    for (_, src, tree) in files {
+        let index = module_index(tree, src);
+        for module in &index.modules {
+            let owns_use = index.directives.iter().any(|d| {
+                d.kind == crate::semantics::DirectiveKind::Use
+                    && nearest_module(&index, d.range).as_deref() == Some(module.name.as_str())
+            });
+            if owns_use {
+                macro_derived.push(module.name.clone());
+            }
+        }
+    }
+
+    for (path, src, tree) in files {
+        let index = module_index(tree, src);
+        let lines = LineIndex::new(src);
+
+        // A name defined twice under different visibility is always a bug:
+        // the second is unreachable, or the first is.
+        for module in &index.modules {
+            for (i, def) in module.defs.iter().enumerate() {
+                for other in &module.defs[i + 1..] {
+                    if def.name == other.name && def.arity == other.arity {
+                        let later = if def.line <= other.line { other } else { def };
+                        out.push((
+                            path.clone(),
+                            LocatedDiagnostic {
+                                line: later.line,
+                                column: 1,
+                                start: u32::from(later.range.start()),
+                                end: u32::from(later.range.start()),
+                                message: format!(
+                                    "`{}` is defined more than once in {} (as `{}` and `{}`); \
+                                 one of them is unreachable",
+                                    later.signature(),
+                                    module.name,
+                                    def.kind.kind_name(),
+                                    other.kind.kind_name()
+                                ),
+                                severity: Severity::Error,
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+
+        // A call into a module we have indexed, naming a function it does not
+        // declare. Restricted to known modules precisely so this cannot fire
+        // on a dependency we have not read.
+        let aliases = AliasTable::from_index(&index);
+
+        for call in all_call_sites(tree) {
+            let Some(qualifier) = call.qualifier.as_deref() else {
+                continue;
+            };
+            let target = aliases.resolve_qualified(qualifier);
+            if !workspace.declares(&target) {
+                continue;
+            }
+            if macro_derived.iter().any(|m| m == &target) {
+                continue;
+            }
+            if !workspace_has(workspace, files, &target, &call.name, call.arity) {
+                let (line, column) = lines.line_col(src, u32::from(call.range.start()) as usize);
+                out.push((
+                    path.clone(),
+                    LocatedDiagnostic {
+                        line,
+                        column,
+                        start: u32::from(call.range.start()),
+                        end: u32::from(call.range.end()),
+                        message: format!(
+                            "{} does not define {}/{} in this workspace. It may be \
+                             generated by a macro or come from a module that is not \
+                             indexed here.",
+                            target, call.name, call.arity
+                        ),
+                        // Not an error. Elixir assembles much of a module at
+                        // compile time -- protocols, `defdelegate`, Ecto repos,
+                        // `use` macros -- and no source-level index can see
+                        // the result. Saying "error" here would be a claim the
+                        // tool cannot support, and a user would be right to
+                        // stop believing it. This is the accuracy ceiling
+                        // `architecture.md` accepts rather than hides.
+                        severity: Severity::Information,
+                    },
+                ));
+            }
+        }
+    }
+
+    // Sorted per file, then by position within it, so a client sees them in
+    // reading order rather than in whatever order the walk found them.
+    out.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.start.cmp(&b.1.start)));
+    out.into_iter().map(|(_, d)| d).collect()
+}
+
+/// Which module in `index` a byte range sits inside, innermost first.
+fn nearest_module(index: &ModuleIndex, offset: TextRange) -> Option<String> {
+    index
+        .modules
+        .iter()
+        .filter(|m| m.range.contains_range(offset))
+        .max_by_key(|m| m.range.len())
+        .map(|m| m.name.clone())
+}
+
+/// Whether any indexed file declares `module`'s `name/arity`.
+fn workspace_has(
+    workspace: &Workspace,
+    files: &[(
+        String,
+        String,
+        rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+    )],
+    module: &str,
+    name: &str,
+    arity: u32,
+) -> bool {
+    workspace.declares(module)
+        && files
+            .iter()
+            .any(|(_, src, tree)| module_index(tree, src).find(module, name, arity).is_some())
+}
+
+/// Every call site in a file, whatever the name.
+fn all_call_sites(tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>) -> Vec<CallSite> {
+    let mut out = Vec::new();
+    let tokens: Vec<_> = tree
+        .descendants_with_tokens()
+        .filter_map(|c| c.into_token())
+        .filter(|t| !t.kind().is_trivia())
+        .collect();
+
+    for (i, token) in tokens.iter().enumerate() {
+        if token.kind() != SyntaxKind::Identifier {
+            continue;
+        }
+        let qualifier = if i >= 2
+            && tokens[i - 1].kind() == SyntaxKind::Dot
+            && tokens[i - 2].kind() == SyntaxKind::Alias
+        {
+            Some(tokens[i - 2].text().to_string())
+        } else {
+            None
+        };
+        if qualifier.is_none() {
+            continue;
+        }
+        if !tokens
+            .get(i + 1)
+            .is_some_and(|t| t.kind() == SyntaxKind::LParen)
+        {
+            continue;
+        }
+        let Some(arity) = arity_at(&tokens, i + 1) else {
+            continue;
+        };
+        out.push(CallSite {
+            name: token.text().to_string(),
+            arity,
+            qualifier,
+            range: token.text_range(),
+        });
+    }
+    out
+}
+
 // ---------------------------------------------------------------------------
 // goto-definition (roadmap 3.3, 3.4)
 // ---------------------------------------------------------------------------
@@ -772,7 +981,128 @@ mod tests {
         let found = goto_definition(&files, &site, "caller.ex").expect("no definition");
         assert_eq!(found.module, "Deep.Nested.Helper");
     }
+
+    // ---- semantic diagnostics -----------------------------------------
+
+    fn workspace_of(
+        sources: &[(&str, &str)],
+    ) -> (
+        Workspace,
+        Vec<(
+            String,
+            String,
+            rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+        )>,
+    ) {
+        let files: Vec<(
+            String,
+            String,
+            rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+        )> = sources
+            .iter()
+            .map(|(p, src)| (p.to_string(), src.to_string(), tree_of(src)))
+            .collect();
+        let workspace = Workspace::from_files(
+            files
+                .iter()
+                .map(|(p, s, _)| (p.clone(), crate::semantics::file_facts(&tree_of(s), s)))
+                .collect(),
+        );
+        (workspace, files)
+    }
+
+    #[test]
+    fn a_name_defined_under_two_visibilities_is_reported() {
+        let (ws, files) = workspace_of(&[(
+            "a.ex",
+            "defmodule A do\n  def run(x), do: 1\n  defp run(x), do: 2\nend\n",
+        )]);
+        let found = semantic_diagnostics(&ws, &files);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].message.contains("run/1"));
+        assert!(found[0].message.contains("def"));
+        assert!(found[0].message.contains("defp"));
+    }
+
+    #[test]
+    fn clauses_of_one_function_are_not_a_duplicate() {
+        let (ws, files) = workspace_of(&[(
+            "a.ex",
+            "defmodule A do\n  def run(1), do: :a\n  def run(x), do: x\nend\n",
+        )]);
+        assert!(
+            semantic_diagnostics(&ws, &files).is_empty(),
+            "two clauses are one function, not a duplicate"
+        );
+    }
+
+    #[test]
+    fn a_call_to_a_function_the_module_lacks_is_reported() {
+        let (ws, files) = workspace_of(&[
+            ("lib.ex", "defmodule Helper do\n  def run(x), do: x\nend\n"),
+            (
+                "caller.ex",
+                "defmodule Caller do\n  def go, do: Helper.missing(1)\nend\n",
+            ),
+        ]);
+        let found = semantic_diagnostics(&ws, &files);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].message.contains("does not define missing/1"));
+        assert!(found[0].message.contains("Helper"));
+        assert_eq!(
+            found[0].severity,
+            Severity::Information,
+            "an unknown function is a hint, not an error: macros may have defined it"
+        );
+    }
+
+    #[test]
+    fn a_call_into_an_unknown_module_is_silent() {
+        // Dependencies are not in the workspace. Reporting here would flag
+        // every third-party call in the corpus.
+        let (ws, files) = workspace_of(&[(
+            "a.ex",
+            "defmodule Caller do\n  def go, do: SomeDep.Whatever(1)\nend\n",
+        )]);
+        assert!(
+            semantic_diagnostics(&ws, &files).is_empty(),
+            "an unindexed module must not produce a diagnostic"
+        );
+    }
+
+    #[test]
+    fn a_correct_call_produces_nothing() {
+        let (ws, files) = workspace_of(&[
+            ("lib.ex", "defmodule Helper do\n  def run(x), do: x\nend\n"),
+            (
+                "caller.ex",
+                "defmodule Caller do\n  def go, do: Helper.run(1)\nend\n",
+            ),
+        ]);
+        assert!(semantic_diagnostics(&ws, &files).is_empty());
+    }
+
+    #[test]
+    fn a_macro_derived_function_is_not_reported_as_missing() {
+        // `use Ecto.Repo` defines `get/2` with no `def` in the file. This was
+        // 300 of the 331 findings on the corpus and every one was wrong.
+        let (ws, files) = workspace_of(&[
+            (
+                "repo.ex",
+                "defmodule My.Repo do\n  use Ecto.Repo, otp_app: :my\nend\n",
+            ),
+            (
+                "caller.ex",
+                "defmodule Caller do\n  def go, do: My.Repo.get(User, 1)\nend\n",
+            ),
+        ]);
+        assert!(
+            semantic_diagnostics(&ws, &files).is_empty(),
+            "a function a macro defined is not a missing function"
+        );
+    }
 }
+
 #[cfg(test)]
 mod invariants {
     //! Structural invariants on the tree itself.
