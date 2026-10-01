@@ -492,3 +492,60 @@ fn a_no_op_edit_leaves_the_whole_corpus_cached() {
         "an edit cost {after_edit:?} against a cold sweep of {cold:?}; nothing was reused"
     );
 }
+
+/// Roadmap 2.7: the workspace index, cold, over a real project.
+///
+/// The number is printed, not asserted. Roadmap 2.7 writes a bar, but a
+/// timing bar on a machine that is also running a build is not a measurement,
+/// and this box is frequently not quiet. `spec/testing.md` is explicit that
+/// performance is measured and published rather than gated; asserting here
+/// would bake one machine's noise into the suite and fail on any busy CI
+/// runner.
+#[test]
+fn reports_the_cold_workspace_index() {
+    use std::time::Instant;
+
+    use bestowen::semantics::{file_facts, Workspace};
+    use bestowen::syntax::parse_str;
+
+    let roots = roots();
+    if roots.is_empty() {
+        return;
+    }
+    let mut files = Vec::new();
+    for root in &roots {
+        elixir_files(root, &mut files);
+    }
+    files.sort();
+
+    let started = Instant::now();
+    let mut facts = Vec::new();
+    for path in &files {
+        let Ok(source) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        facts.push((
+            path.display().to_string(),
+            file_facts(&parse_str(&source).syntax, &source),
+        ));
+    }
+    let workspace = Workspace::from_files(facts);
+    let elapsed = started.elapsed();
+
+    eprintln!(
+        "workspace: {} modules, {} structs, {} import edges, {} definitions \
+         built in {elapsed:?}",
+        workspace.module_count(),
+        workspace.structs.len(),
+        workspace.imports.edges.len(),
+        workspace.def_counts
+    );
+    assert!(
+        workspace.module_count() > 0,
+        "the workspace index found no modules in the corpus"
+    );
+    assert!(
+        !workspace.imports.edges.is_empty(),
+        "the import graph is empty; directive capture regressed"
+    );
+}

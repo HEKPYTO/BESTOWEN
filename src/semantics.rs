@@ -896,6 +896,130 @@ fn dedup_preserving_order(items: &[String]) -> Vec<String> {
     out
 }
 
+// ---------------------------------------------------------------------------
+// Workspace (roadmap 2.6, 2.7)
+// ---------------------------------------------------------------------------
+
+/// One file's contribution to the workspace.
+#[derive(Clone, Debug)]
+pub struct FileFacts {
+    /// `None` when the file declared no module, which is normal for a
+    /// `mix.exs` config or a script.
+    pub index: Option<ModuleIndex>,
+    pub aliases: AliasTable,
+    pub structs: StructIndex,
+    pub imports: ImportGraph,
+}
+
+/// Everything a workspace declares, aggregated across files.
+///
+/// This is a plain value, not a query. It is derived entirely from the
+/// per-file indexes, so it can be rebuilt from scratch at any time and there
+/// is nothing here that could go stale in a way the per-file facts do not
+/// already model.
+#[derive(Clone, Debug, Default)]
+pub struct Workspace {
+    /// Module name to the file that declares it. Later files do not
+    /// overwrite earlier ones: Elixir itself refuses to load two modules with
+    /// the same name, and silently picking one would hide the conflict.
+    pub modules: Vec<(String, String)>,
+    pub structs: Vec<StructDef>,
+    pub imports: ImportGraph,
+    pub def_counts: usize,
+}
+
+impl Workspace {
+    pub fn from_files(files: Vec<(String, FileFacts)>) -> Self {
+        let mut modules = Vec::new();
+        let mut structs = Vec::new();
+        let mut edges = Vec::new();
+        let mut def_counts = 0usize;
+
+        for (path, facts) in files {
+            for module in facts.index.iter().flat_map(|i| i.modules.iter()) {
+                if !modules.iter().any(|(name, _)| name == &module.name) {
+                    modules.push((module.name.clone(), path.clone()));
+                }
+                def_counts += module.defs.len();
+            }
+            structs.extend(facts.structs.structs);
+            edges.extend(facts.imports.edges);
+        }
+
+        Workspace {
+            modules,
+            structs,
+            imports: ImportGraph { edges },
+            def_counts,
+        }
+    }
+
+    pub fn module_count(&self) -> usize {
+        self.modules.len()
+    }
+
+    pub fn declares(&self, name: &str) -> bool {
+        self.modules.iter().any(|(n, _)| n == name)
+    }
+
+    pub fn file_of(&self, name: &str) -> Option<&str> {
+        self.modules
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, path)| path.as_str())
+    }
+
+    pub fn struct_fields(&self, module: &str) -> Option<&[String]> {
+        self.structs
+            .iter()
+            .find(|s| s.module == module)
+            .map(|s| s.fields.as_slice())
+    }
+
+    pub fn has_struct_field(&self, module: &str, field: &str) -> bool {
+        self.struct_fields(module)
+            .is_some_and(|f| f.iter().any(|x| x == field))
+    }
+
+    /// Modules that pull `module` into scope.
+    pub fn bound_by(&self, module: &str) -> Vec<&str> {
+        let mut seen: Vec<&str> = Vec::new();
+        for edge in self.imports.importers_of(module) {
+            if edge.is_binding() && !seen.contains(&edge.from.as_str()) {
+                if let Some((_, path)) = self.modules.iter().find(|(n, _)| n == &edge.from) {
+                    seen.push(path.as_str());
+                }
+            }
+        }
+        seen
+    }
+}
+
+/// The facts of one file, in one call.
+pub fn file_facts(tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>, src: &str) -> FileFacts {
+    let index = module_index(tree, src);
+    let aliases = AliasTable::from_index(&index);
+    let structs = StructIndex::from_index(&index);
+    let imports = ImportGraph::from_index(&index);
+    FileFacts {
+        index: Some(index),
+        aliases,
+        structs,
+        imports,
+    }
+}
+
+/// The facts of a file that declares nothing. Used for scripts and configs so
+/// callers do not need an `Option` dance.
+pub fn empty_facts() -> FileFacts {
+    FileFacts {
+        index: None,
+        aliases: AliasTable::new(),
+        structs: StructIndex::default(),
+        imports: ImportGraph::default(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1259,5 +1383,95 @@ mod tests {
         assert!(graph.edges.is_empty());
         assert!(graph.importers_of("Anything").is_empty());
         assert!(graph.bound_by("Anything").is_empty());
+    }
+
+    // ---- Workspace -----------------------------------------------------
+
+    fn facts_for(src: &str) -> FileFacts {
+        file_facts(&parse_str(src).syntax, src)
+    }
+
+    fn workspace_of(sources: &[(&str, &str)]) -> Workspace {
+        let files = sources
+            .iter()
+            .map(|(path, src)| (path.to_string(), facts_for(src)))
+            .collect();
+        Workspace::from_files(files)
+    }
+
+    #[test]
+    fn the_workspace_aggregates_across_files() {
+        let ws = workspace_of(&[
+            ("a.ex", "defmodule A do\n  def run, do: :a\nend\n"),
+            ("b.ex", "defmodule B do\n  use A\n  defstruct [:x]\nend\n"),
+        ]);
+        assert_eq!(ws.module_count(), 2);
+        assert!(ws.declares("A"));
+        assert!(!ws.declares("C"));
+        assert_eq!(ws.file_of("B"), Some("b.ex"));
+        // Only `A` defines a function; `B` declares a struct, which is not
+        // a definition and is counted separately.
+        assert_eq!(ws.def_counts, 1);
+        assert_eq!(ws.struct_fields("B").unwrap(), ["x"]);
+        assert_eq!(ws.imports.imports_of("B").len(), 1);
+    }
+
+    #[test]
+    fn a_file_declaring_nothing_contributes_nothing_and_does_not_fail() {
+        let ws = workspace_of(&[
+            ("a.ex", "defmodule A do\n  def run, do: :a\nend\n"),
+            ("config.exs", "import Config\n"),
+        ]);
+        assert_eq!(ws.module_count(), 1);
+    }
+
+    #[test]
+    fn two_files_declaring_the_same_module_keep_the_first() {
+        // Elixir refuses to load both. Silently picking the second would hide
+        // the conflict; picking the first at least is deterministic.
+        let ws = workspace_of(&[
+            ("first.ex", "defmodule Dup do\n  def run, do: 1\nend\n"),
+            ("second.ex", "defmodule Dup do\n  def run, do: 2\nend\n"),
+        ]);
+        assert_eq!(ws.module_count(), 1);
+        assert_eq!(ws.file_of("Dup"), Some("first.ex"));
+    }
+
+    #[test]
+    fn mutually_recursive_modules_produce_an_answer_and_terminate() {
+        // Roadmap 2.6. Elixir protocols and behaviours routinely reference
+        // each other, so this is the normal case, not an edge case. What is
+        // forbidden is a hang.
+        let ws = workspace_of(&[
+            (
+                "left.ex",
+                "defmodule Left do\n  @behaviour Right\n  def ping, do: Right.pong()\nend\n",
+            ),
+            (
+                "right.ex",
+                "defmodule Right do\n  @behaviour Left\n  def pong, do: Left.ping()\nend\n",
+            ),
+        ]);
+        // Both modules are indexed, and the cycle between them is visible
+        // rather than fatal.
+        assert_eq!(ws.module_count(), 2);
+        assert!(ws.declares("Left"));
+        assert!(ws.declares("Right"));
+        // Asking about a module in the cycle answers from what is known,
+        // without recursing through the other side.
+        assert_eq!(ws.file_of("Right"), Some("right.ex"));
+        assert!(ws.bound_by("Left").len() <= 2);
+    }
+
+    #[test]
+    fn an_import_cycle_does_not_make_bound_by_recurse() {
+        let ws = workspace_of(&[
+            ("a.ex", "defmodule A do\n  use B\nend\n"),
+            ("b.ex", "defmodule B do\n  use A\nend\n"),
+        ]);
+        // A imports B and B imports A. The query is a filter over the edge
+        // list, so there is nothing to recurse through.
+        assert_eq!(ws.bound_by("A").len(), 1);
+        assert_eq!(ws.bound_by("B").len(), 1);
     }
 }
