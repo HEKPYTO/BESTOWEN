@@ -926,7 +926,9 @@ impl<'a> Lexer<'a> {
                 // Operators can be keyword keys: `import Bitwise, only:
                 // [&&&: 2, |||: 2, <<<: 2]`. Same rule as every other key,
                 // so the colon belongs to the name and not to the operator.
-                if self.takes_key_colon() {
+                // Delimiters are excluded: `{:a}` is a tuple, and taking its
+                // colon there merges `{` and `:` into one bogus key.
+                if kind.may_be_key() && self.takes_key_colon() {
                     return Identifier;
                 }
                 return kind;
@@ -1221,6 +1223,21 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_delimiter_never_takes_the_colon_of_the_value_after_it() {
+        // Regression: `{` sits in the same classification table as `&&&`, so
+        // letting every operator take a key colon merged `{` and `:` into one
+        // bogus key. That broke every tuple, map and struct in the language.
+        assert_eq!(kinds("{:a}"), [LCurly, Atom, RCurly]);
+        assert_eq!(kinds("{a: 1}"), [LCurly, Identifier, Int, RCurly]);
+        assert_eq!(kinds("{}"), [LCurly, RCurly]);
+        assert_eq!(kinds("(a: 1)"), [LParen, Identifier, Int, RParen]);
+        assert_eq!(kinds("[a: 1]"), [LBracket, Identifier, Int, RBracket]);
+        assert_eq!(kinds("%{a: 1}"), [Percent, LCurly, Identifier, Int, RCurly]);
+        assert_eq!(kinds("%Foo{}"), [Percent, Alias, LCurly, RCurly]);
+        // And the real operator keys still work.
+        assert_eq!(kinds("[&&&: 2]"), [LBracket, Identifier, Int, RBracket]);
+    }
     #[test]
     fn a_bare_pipe_is_an_operator() {
         // `[head | tail]` is a cons cell. The grammar gives `|` the same

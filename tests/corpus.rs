@@ -1,4 +1,4 @@
-//! Lexer conformance over the owner corpus.
+//! The kill gate (roadmap task 0.8), and the formal corpus sweep.
 //!
 //! The corpus is real, third-party Elixir and is never committed. This test
 //! finds it through `BESTOWEN_CORPUS`, a colon-separated list of project
@@ -6,18 +6,21 @@
 //! passing vacuously, because a green run that checked nothing is worse than
 //! a red one.
 //!
-//! What this proves for the lexer:
+//! What it proves, per `spec/testing.md` Part 1:
 //!
-//! * every file yields tokens, including files with no valid syntax at all
-//! * the token spans tile the input exactly, so the tree can rebuild the
-//!   source byte for byte
-//! * an `Error` token always carries a diagnostic, so a recovery is never
-//!   silent
+//! * every file yields a tree, including files with syntax errors
+//! * the tree reconstructs the source byte for byte
+//! * an `ErrorNode` always carries a diagnostic, so a recovery is never silent
+//! * no input panics
+//!
+//! The headline numbers it prints are the measurements the phase exit bar is
+//! written against. `assert!` is reserved for properties that must hold; the
+//! rates are reported and asserted separately so a regression names itself.
 
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
-use bestowen::syntax::lex;
-use bestowen::syntax::SyntaxKind::Eof;
+use bestowen::syntax::{parse_str, SyntaxKind};
 
 fn roots() -> Vec<PathBuf> {
     match std::env::var("BESTOWEN_CORPUS") {
@@ -64,7 +67,7 @@ fn elixir_files(root: &Path, out: &mut Vec<PathBuf>) {
 }
 
 #[test]
-fn lexer_round_trips_the_corpus_byte_for_byte() {
+fn parses_the_corpus_without_losing_a_byte() {
     let roots = roots();
     if roots.is_empty() {
         return;
@@ -81,59 +84,200 @@ fn lexer_round_trips_the_corpus_byte_for_byte() {
     );
 
     let mut total_bytes = 0usize;
-    let mut error_tokens = 0usize;
+    let mut empty_trees: Vec<String> = Vec::new();
+    let mut lost_bytes: Vec<String> = Vec::new();
     let mut silent_errors: Vec<String> = Vec::new();
-    let mut unreconstructed: Vec<String> = Vec::new();
+    let mut files_with_error_nodes: Vec<String> = Vec::new();
+    let mut error_nodes = 0usize;
+    let mut diagnostics = 0usize;
 
+    let started = Instant::now();
     for path in &files {
         let Ok(src) = std::fs::read_to_string(path) else {
             continue;
         };
         total_bytes += src.len();
 
-        let lexed = lex(&src);
+        let parse = parse_str(&src);
 
-        // 1. Every file yields tokens and terminates.
-        assert!(
-            lexed.tokens.last().is_some_and(|t| t.kind() == Eof),
-            "lexer did not terminate on {}",
-            path.display()
-        );
-
-        // 2. The token spans tile the input exactly.
-        let rebuilt: String = (0..lexed.len()).map(|i| lexed.text(i)).collect();
-        if rebuilt != src {
-            unreconstructed.push(path.display().to_string());
+        // 1. Non-empty input must never yield an empty tree.
+        if !src.is_empty() && parse.green.to_string().is_empty() {
+            empty_trees.push(path.display().to_string());
         }
 
-        // 3. An `Error` token always carries a diagnostic.
-        for (i, token) in lexed.tokens.iter().enumerate() {
-            if token.kind() == bestowen::syntax::SyntaxKind::Error {
-                error_tokens += 1;
-                let start = lexed.offsets[i];
-                let covered = lexed.diagnostics.iter().any(|d| {
-                    u32::from(d.range.start()) <= start as u32
-                        && u32::from(d.range.end()) >= lexed.offsets[i + 1] as u32
-                });
-                if !covered {
-                    silent_errors.push(format!("{} at byte {start}", path.display()));
-                }
+        // 2. The tree must tile the input exactly.
+        if parse.green.to_string() != src {
+            lost_bytes.push(path.display().to_string());
+        }
+
+        diagnostics += parse.diagnostics.len();
+
+        // 3. Every error node carries a diagnostic covering it. An error node
+        //    with no message is invisible, which is worse than crashing.
+        let spans: Vec<_> = parse
+            .syntax
+            .descendants_with_tokens()
+            .filter(|n| n.kind() == SyntaxKind::ErrorNode)
+            .map(|n| n.text_range())
+            .collect();
+        error_nodes += spans.len();
+        if !spans.is_empty() {
+            files_with_error_nodes.push(path.display().to_string());
+        }
+        for span in &spans {
+            let covered = parse
+                .diagnostics
+                .iter()
+                .any(|d| d.range.start() <= span.start() && d.range.end() >= span.end());
+            if !covered {
+                silent_errors.push(format!("{} at {span:?}", path.display()));
             }
         }
     }
+    let elapsed = started.elapsed();
 
+    let mb = total_bytes as f64 / 1_048_576.0;
     eprintln!(
-        "corpus: {} files, {} bytes, {error_tokens} error tokens",
+        "corpus: {} files, {mb:.2} MiB in {elapsed:?} ({:.1} MiB/s)",
         files.len(),
-        total_bytes
+        mb / elapsed.as_secs_f64()
     );
+    eprintln!("  empty trees:        {}", empty_trees.len());
+    eprintln!("  lost bytes:         {}", lost_bytes.len());
+    eprintln!(
+        "  files with errors:  {} ({:.2}% of files)",
+        files_with_error_nodes.len(),
+        100.0 * files_with_error_nodes.len() as f64 / files.len() as f64
+    );
+    eprintln!("  error nodes:        {error_nodes}");
+    eprintln!("  diagnostics:        {diagnostics}");
 
+    assert!(
+        empty_trees.is_empty(),
+        "the parser returned an empty tree for non-empty input: {empty_trees:?}"
+    );
+    assert!(
+        lost_bytes.is_empty(),
+        "these files did not round-trip, so the tree is not lossless: {lost_bytes:?}"
+    );
     assert!(
         silent_errors.is_empty(),
-        "error tokens with no diagnostic are invisible to the user: {silent_errors:?}"
+        "error nodes with no diagnostic are invisible to the user: {silent_errors:?}"
     );
+}
+
+/// inject a syntax error into real corpus files and re-parse. A
+/// parser that only works on valid input is useless in an editor, and the
+/// only way to know is to break real files rather than hand-written ones.
+#[test]
+fn survives_injected_syntax_errors_in_real_files() {
+    let roots = roots();
+    if roots.is_empty() {
+        return;
+    }
+    let mut files = Vec::new();
+    for root in &roots {
+        elixir_files(root, &mut files);
+    }
+    files.sort();
+
+    // Pick files with enough substance that deleting a token bites, and that
+    // actually contain every token the five mutations need.
+    let targets: Vec<&PathBuf> = files
+        .iter()
+        .filter(|p| {
+            std::fs::read_to_string(p).is_ok_and(|s| {
+                s.len() > 400 && s.contains(')') && s.contains(']') && s.contains("do\n")
+            })
+        })
+        .take(5)
+        .collect();
     assert!(
-        unreconstructed.is_empty(),
-        "these files did not round-trip, so the tree cannot be lossless: {unreconstructed:?}"
+        targets.len() >= 5,
+        "need 5 corpus files over 400 bytes containing ) ] do and end, found {}",
+        targets.len()
+    );
+
+    // Five different ways to break a file, each landing mid-expression
+    // rather than at the end. Every one must actually change the source: a
+    // mutation that silently did nothing would turn this into a test that
+    // asserts nothing, which is worse than no test.
+    let break_it = |i: usize, src: &str| -> String {
+        let cut = |pct: usize| {
+            let at = src.len() * pct / 100;
+            let at = (0..=at).rev().find(|&b| src.is_char_boundary(b)).unwrap();
+            src[..at].to_string()
+        };
+        let drop_first = |needle: &str| -> String {
+            let at = src
+                .find(needle)
+                .unwrap_or_else(|| panic!("no {needle:?} in the file"));
+            let mut out = src.to_string();
+            out.replace_range(at..at + needle.len(), "");
+            out
+        };
+        match i {
+            // Truncate mid-file: an unterminated construct.
+            0 => cut(60),
+            1 => drop_first(")"),
+            2 => drop_first("]"),
+            // Delete a `do`, leaving an orphan body.
+            3 => drop_first("do\n"),
+            // Delete an `end`, leaving an unclosed block.
+            _ => drop_first("end"),
+        }
+    };
+
+    let mut survived = 0;
+    let mut broke = 0;
+    for (i, path) in targets.iter().enumerate() {
+        let src = std::fs::read_to_string(path).unwrap();
+        let broken = break_it(i, &src);
+        assert_ne!(
+            broken,
+            src,
+            "the mutation did not change {}",
+            path.display()
+        );
+        let parse = parse_str(&broken);
+        assert!(
+            !parse.green.to_string().is_empty(),
+            "empty tree for injected error in {}",
+            path.display()
+        );
+        // Losslessness must survive the break too. A broken file is still a
+        // file, and the editor must be able to re-render it byte for byte.
+        assert_eq!(
+            parse.green.to_string(),
+            broken,
+            "tree lost bytes after injecting an error into {}",
+            path.display()
+        );
+
+        // Not every mutation lands on invalid code -- dropping the parens
+        // from `if (x) do` leaves it valid -- so the invariant is one
+        // directional: whenever the parser *did* find an error, the user must
+        // have been told about it. Asserting the converse would be asserting
+        // that this mutation set happens to break code.
+        let error_nodes = parse
+            .syntax
+            .descendants()
+            .filter(|n| n.kind() == SyntaxKind::ErrorNode)
+            .count();
+        if error_nodes > 0 {
+            assert!(
+                !parse.diagnostics.is_empty(),
+                "injected error in {} produced an error node with no diagnostic",
+                path.display()
+            );
+            broke += 1;
+        }
+        survived += 1;
+    }
+    assert_eq!(survived, 5, "not every injected-error case ran");
+    assert!(
+        broke >= 3,
+        "only {broke} of 5 injected errors were detected; the mutations are not \
+         exercising recovery at all"
     );
 }

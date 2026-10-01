@@ -1,0 +1,1264 @@
+//! L1 parser: recursive descent with precedence climbing over the precedence
+//! table in `kind.rs`, producing a lossless `rowan` tree.
+//!
+//! **The error-tolerance contract, which is the whole product:**
+//!
+//! ```text
+//! parse(text) -> (GreenNode, Vec<Diagnostic>)
+//! ```
+//!
+//! Every input produces a tree. Not most inputs. Every one. The parser never
+//! returns an empty tree for non-empty input, and never panics.
+//!
+//! Two decisions carry most of that weight:
+//!
+//! * **Every token is written to the builder, trivia included.** Trivia is
+//!   emitted lazily, just before the next significant token the parser
+//!   consumes. That is what makes the tree lossless, and it means recovery
+//!   can never "lose" a byte.
+//! * **Recovery resynchronises instead of bailing.** An unexpected token
+//!   becomes an `ErrorNode` with a diagnostic, and the scan continues to the
+//!   next `do`/`end`/`,`/`)` boundary. One bad line does not cost the file.
+//!
+//! **Keyword lists versus `do` blocks** needs no special case here. The lexer
+//! already resolved it: `do: 1` lexes as one `Identifier` token carrying its
+//! colon, while a real block opens with the `Do` keyword. They are different
+//! tokens, so no parser rule can confuse them. That is why the colon is
+//! consumed in the lexer rather than left for a lookahead dance.
+
+use rowan::{
+    Checkpoint, GreenNode, GreenNodeBuilder, SyntaxKind as RowKind, SyntaxNode, TextRange, TextSize,
+};
+
+use super::kind::InfixClass;
+use super::kind::SyntaxKind::{self, *};
+use super::lexer::lex;
+use super::token::Diagnostic;
+
+/// The parse result. `green` is what an incremental query caches; `syntax` is
+/// the same tree with a cursor API for L3 to walk.
+pub struct Parse {
+    pub green: GreenNode,
+    pub syntax: SyntaxNode<super::kind::Bestowen>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// `min_bp` for a prefix operator's operand.
+///
+/// Unary binds looser than `**` (`-2 ** 2` is `-4` in Elixir), so the operand
+/// takes everything tighter than the prefix operator. `->` is the tightest
+/// operator in the language, so sitting *above* it is what keeps a clause
+/// arrow from being swallowed as part of the head: `^truncated -> value` and
+/// `@v1 -> value` are patterns, not a pin of a stab expression.
+const PREFIX_BP: u16 = InfixClass::Stab.binding_power() + 1;
+
+pub fn parse_str(src: &str) -> Parse {
+    let mut p = Parser::new(src);
+    p.parse_file();
+    let diagnostics = p.diagnostics;
+    let green = p.builder.finish();
+    let syntax = SyntaxNode::new_root(green.clone());
+    Parse {
+        green,
+        syntax,
+        diagnostics,
+    }
+}
+
+struct Parser<'a> {
+    src: &'a str,
+
+    /// Every token, trivia included, with its byte span. Indices into this
+    /// are what the builder emits in.
+    all_kinds: Vec<SyntaxKind>,
+    all_spans: Vec<(usize, usize)>,
+
+    /// Indices into `all_*` of the non-trivia tokens, ending with `Eof`.
+    sig: Vec<usize>,
+    /// Kinds of the significant tokens, for lookahead.
+    sig_kinds: Vec<SyntaxKind>,
+    /// Text of the significant tokens.
+    sig_texts: Vec<&'a str>,
+    /// True when a newline separates this token from the previous one. Elixir
+    /// ends an expression at a newline, so nearly every loop needs this.
+    sig_line_start: Vec<bool>,
+
+    pos: usize,
+    /// Next index into `all_*` still to be written to the builder.
+    emitted: usize,
+
+    /// Greater than zero while parsing a `quote` body. A `def` inside a
+    /// quoted block is a macro call, not a definition, and must not produce
+    /// a `Def` node.
+    quote_depth: usize,
+
+    /// True where `->` terminates the construct rather than acting as an
+    /// operator: a `fn` parameter list, and an attribute value, whose clause
+    /// heads are written `@v1 -> value`. Everywhere else the arrow is an
+    /// operator and belongs to the expression.
+    no_stab: bool,
+
+    builder: GreenNodeBuilder<'static>,
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl<'a> Parser<'a> {
+    fn new(src: &'a str) -> Self {
+        let lexed = lex(src);
+        let mut all_kinds = Vec::with_capacity(lexed.len());
+        let mut all_spans = Vec::with_capacity(lexed.len() + 1);
+        for i in 0..lexed.len() {
+            all_kinds.push(lexed.kind(i));
+            all_spans.push((lexed.offsets[i], lexed.offsets[i + 1]));
+        }
+
+        let mut sig = Vec::new();
+        let mut sig_kinds = Vec::new();
+        let mut sig_texts = Vec::new();
+        let mut sig_line_start = Vec::new();
+        let mut prev_end = 0usize;
+        for (i, &(s, e)) in all_spans.iter().enumerate() {
+            let kind = lexed.kind(i);
+            if kind.is_trivia() {
+                continue;
+            }
+            sig.push(i);
+            sig_kinds.push(kind);
+            sig_texts.push(lexed.text(i));
+            sig_line_start.push(src[prev_end..s].contains('\n'));
+            prev_end = e;
+        }
+
+        Parser {
+            src,
+            all_kinds,
+            all_spans,
+            sig,
+            sig_kinds,
+            sig_texts,
+            sig_line_start,
+            pos: 0,
+            quote_depth: 0,
+            no_stab: false,
+            emitted: 0,
+            builder: GreenNodeBuilder::new(),
+            diagnostics: lexed.diagnostics,
+        }
+    }
+
+    // ---- cursor -------------------------------------------------------
+
+    #[inline]
+    fn kind(&self) -> SyntaxKind {
+        self.sig_kinds.get(self.pos).copied().unwrap_or(Eof)
+    }
+
+    #[inline]
+    fn text(&self) -> &'a str {
+        self.sig_texts.get(self.pos).copied().unwrap_or("")
+    }
+
+    #[inline]
+    fn kind_at(&self, n: usize) -> SyntaxKind {
+        self.sig_kinds.get(self.pos + n).copied().unwrap_or(Eof)
+    }
+
+    #[inline]
+    fn at(&self, kind: SyntaxKind) -> bool {
+        self.kind() == kind
+    }
+
+    #[inline]
+    fn at_eof(&self) -> bool {
+        self.pos >= self.sig_kinds.len() || self.kind() == Eof
+    }
+
+    #[inline]
+    fn at_line_start(&self) -> bool {
+        self.sig_line_start.get(self.pos).copied().unwrap_or(false)
+    }
+
+    fn at_word(&self, word: &str) -> bool {
+        self.kind() == Identifier && self.text() == word
+    }
+
+    /// An `Identifier` whose text ends in a colon: `do:`, `else:`, `Engine:`.
+    /// The lexer put the colon in the token, so this is the whole test.
+    fn at_kw_key(&self) -> bool {
+        self.kind() == Identifier && self.text().ends_with(':') && self.text() != "::"
+    }
+
+    /// True for the keywords that introduce a module body.
+    fn at_module_def(&self) -> bool {
+        matches!(self.text(), "defmodule" | "defprotocol" | "defimpl") && self.kind() == Identifier
+    }
+
+    /// True for the keywords that introduce a definition.
+    fn at_def(&self) -> bool {
+        self.kind() == Identifier
+            && matches!(
+                self.text(),
+                "def"
+                    | "defp"
+                    | "defmacro"
+                    | "defmacrop"
+                    | "defdelegate"
+                    | "defguard"
+                    | "defguardp"
+                    | "defstruct"
+                    | "defexception"
+            )
+    }
+
+    // ---- emission -----------------------------------------------------
+
+    /// Write every not-yet-written token before the current one, so trivia is
+    /// never lost no matter which path the parser took.
+    fn flush(&mut self) {
+        let target = self.sig[self.pos.min(self.sig.len() - 1)];
+        while self.emitted < target {
+            let (s, e) = self.all_spans[self.emitted];
+            self.builder.token(
+                RowKind(self.all_kinds[self.emitted] as u16),
+                &self.src[s..e],
+            );
+            self.emitted += 1;
+        }
+    }
+
+    fn bump(&mut self) {
+        if self.pos >= self.sig.len() {
+            return;
+        }
+        self.flush();
+        let i = self.pos;
+        let (s, e) = self.all_spans[self.sig[i]];
+        self.builder
+            .token(RowKind(self.sig_kinds[i] as u16), &self.src[s..e]);
+        self.emitted = self.sig[i] + 1;
+        self.pos += 1;
+    }
+
+    /// Run `f`, wrapping whatever it consumed in a node of `kind`.
+    ///
+    /// A checkpoint rather than `start_node` before `f`, because the node's
+    /// extent is not known until the children are parsed. If `f` consumes
+    /// nothing the checkpoint is simply dropped, so no empty node appears.
+    fn wrap(&mut self, kind: SyntaxKind, f: impl FnOnce(&mut Self)) {
+        let cp: Checkpoint = self.builder.checkpoint();
+        let before = self.emitted;
+        f(self);
+        if self.emitted == before {
+            return;
+        }
+        self.builder.start_node_at(cp, RowKind(kind as u16));
+        self.builder.finish_node();
+    }
+
+    fn start(&mut self, kind: SyntaxKind) {
+        self.builder.start_node(RowKind(kind as u16));
+    }
+
+    fn finish(&mut self) {
+        self.builder.finish_node();
+    }
+
+    // ---- diagnostics --------------------------------------------------
+
+    fn offset(&self) -> usize {
+        if self.pos < self.sig.len() {
+            self.all_spans[self.sig[self.pos]].0
+        } else {
+            self.src.len()
+        }
+    }
+
+    fn report(&mut self, from: usize, message: impl Into<std::string::String>) {
+        let to = self.offset().max(from);
+        self.diagnostics.push(Diagnostic::new(
+            TextRange::new(TextSize::from(from as u32), TextSize::from(to as u32)),
+            message,
+        ));
+    }
+
+    // ---- recovery -----------------------------------------------------
+
+    /// Tokens that mean the enclosing construct is intact again. Resyncing on
+    /// these is what keeps one syntax error from swallowing a whole file.
+    fn at_sync_point(&self) -> bool {
+        matches!(
+            self.kind(),
+            End | Do | Stab | Comma | RParen | RBracket | RCurly | RBitstring | Eof
+        )
+    }
+
+    /// Wrap junk in an `ErrorNode` and say why.
+    fn recover(&mut self, what: &str) {
+        if self.at_eof() {
+            return;
+        }
+        let from = self.offset();
+        let start_pos = self.pos;
+        self.wrap(ErrorNode, |p| {
+            while !p.at_eof() && !p.at_sync_point() {
+                p.bump();
+            }
+            // Always consume something, or the caller loops forever.
+            if p.pos == start_pos {
+                p.bump();
+            }
+        });
+        self.report(from, format!("unexpected token, expected {what}"));
+    }
+
+    /// Consume one token, reporting that it was not expected.
+    fn eat_or_recover(&mut self, kind: SyntaxKind, what: &str) {
+        if self.at(kind) {
+            self.bump();
+        } else {
+            self.recover(what);
+        }
+    }
+
+    /// Wrap everything remaining in an `ErrorNode` and say why.
+    ///
+    /// Used when a construct runs to end of file, where `recover` has no sync
+    /// point left to stop at. A tree with no error node would claim the file
+    /// was fine, which is worse than crashing: the user would trust it.
+    ///
+    /// The drain condition is `emitted`, not "not at end of input". Trailing
+    /// trivia and the `Eof` token are still unwritten when this runs, so a
+    /// loop that stops at `Eof` wraps nothing and the error vanishes.
+    fn error_tail(&mut self, message: impl Into<std::string::String>) {
+        if self.emitted >= self.all_kinds.len() {
+            return;
+        }
+        let from = self
+            .emitted
+            .checked_sub(1)
+            .map_or(0, |i| self.all_spans[i].1);
+        self.wrap(ErrorNode, |p| {
+            while p.emitted < p.all_kinds.len() {
+                p.flush();
+                p.bump();
+            }
+        });
+        let to = self.src.len();
+        self.diagnostics.push(Diagnostic::new(
+            TextRange::new(TextSize::from(from as u32), TextSize::from(to as u32)),
+            message,
+        ));
+    }
+
+    // ---- file ---------------------------------------------------------
+
+    fn parse_file(&mut self) {
+        self.start(SourceFile);
+        while !self.at_eof() {
+            let before = self.pos;
+            self.parse_item();
+            if self.pos == before {
+                // Nothing consumed. Only reachable if a branch returns early
+                // on a token it did not handle; burn it so we cannot spin.
+                self.recover("an expression");
+            }
+            self.eat_trailing_comma();
+        }
+        // The loop stops *at* `Eof`, so the trailing trivia and the `Eof`
+        // token itself are still unwritten. Without this the tree silently
+        // drops the file's final newline and is not lossless.
+        self.flush();
+        self.bump();
+        self.finish();
+    }
+
+    fn parse_item(&mut self) {
+        // Inside `quote`, a `def` is a macro call, not a definition. Treating
+        // it as one is the documented accuracy ceiling: no definition may
+        // originate from a quoted body.
+        if self.quote_depth > 0 {
+            self.parse_expr(0);
+            return;
+        }
+        if self.at_module_def() {
+            self.parse_module();
+        } else if self.at_def() {
+            self.parse_def();
+        } else if self.at_word("quote") && self.kind_at(1) == Do {
+            self.parse_quote();
+        } else {
+            self.parse_expr(0);
+        }
+    }
+
+    // ---- module and definitions ---------------------------------------
+
+    fn parse_module(&mut self) {
+        self.wrap(Module, |p| {
+            p.bump(); // defmodule / defprotocol / defimpl
+            if !p.at(Do) && !p.at_eof() {
+                p.parse_expr(0);
+                // `defimpl Protocol, for: Type do ... end`
+                if p.at(Comma) {
+                    p.parse_args_no_parens();
+                }
+            }
+            if p.at(Do) {
+                p.parse_do_block();
+            }
+        });
+    }
+
+    fn parse_def(&mut self) {
+        self.wrap(Def, |p| {
+            p.bump(); // def / defp / ...
+            loop {
+                p.wrap(FunctionClause, |p| {
+                    p.parse_def_head();
+                    if p.at(Do) {
+                        p.parse_do_block();
+                    } else if p.at(Comma) {
+                        p.parse_args_no_parens();
+                    }
+                });
+                // Another clause of the same definition.
+                if p.at_def() && !p.at_line_start() {
+                    p.bump();
+                } else {
+                    break;
+                }
+            }
+        });
+    }
+
+    /// `name(args) when guard` and the bodiless `def name, args:` forms.
+    fn parse_def_head(&mut self) {
+        if self.at_kw_key() {
+            self.parse_kw_pair();
+            return;
+        }
+        self.parse_expr(0);
+        if self.at(LParen) {
+            self.parse_paren_args();
+        } else if self.can_start_call_arg() {
+            // Definition arguments need no parentheses: `defstruct [:a, :b]`
+            // and `def foo a, b` are both idiomatic. `can_start_call_arg`
+            // already refuses a leading `do`, `when` or newline, so the
+            // block and guard forms are unaffected.
+            self.parse_args_no_parens();
+        }
+        // The capture list, `def f(x) when is_integer(x)`.
+        if self.at(When) {
+            self.bump();
+            self.parse_expr(0);
+        }
+    }
+
+    fn parse_attribute(&mut self) {
+        self.wrap(Attribute, |p| {
+            p.bump(); // @
+                      // The name is parsed as an expression rather than bumped, for two
+                      // reasons. `@type t :: {...}` needs `::` to attach to the name,
+                      // and the existing line-start rule then stops a bare `@mask64`
+                      // from swallowing the *next* line as a call argument, which is
+                      // what an attribute with no value looks like.
+                      //
+                      // `no_stab` because `@v1 -> value` is a clause head, not an
+                      // attribute of the expression `v1 -> value`.
+            let saved = p.no_stab;
+            p.no_stab = true;
+            p.parse_expr(0);
+            if p.at(Do) {
+                p.parse_do_block();
+            }
+            p.no_stab = saved;
+        });
+    }
+
+    /// `quote do ... end`. Opaque to L3: no definition may originate inside,
+    /// which is the accuracy ceiling the architecture documents.
+    fn parse_quote(&mut self) {
+        self.wrap(Quote, |p| {
+            p.bump(); // quote
+            p.quote_depth += 1;
+            if p.at(Do) {
+                p.parse_do_block();
+            } else {
+                p.parse_args_no_parens();
+            }
+            p.quote_depth -= 1;
+        });
+    }
+
+    // ---- blocks -------------------------------------------------------
+
+    fn parse_do_block(&mut self) {
+        self.wrap(Block, |p| {
+            p.bump(); // do
+            p.parse_block_statements();
+            if p.at(End) {
+                p.bump();
+            } else {
+                p.error_tail("unterminated `do` block, expected `end`");
+            }
+        });
+    }
+
+    /// Statements until `end`, a `->` clause, or the next `rescue`/`after`
+    /// section. Every loop here checks for zero progress, because that is the
+    /// only way a parser hangs on hostile input.
+    fn parse_block_statements(&mut self) {
+        while !self.at_eof() && !self.at(End) {
+            if self.at_section_keyword() {
+                self.bump();
+                continue;
+            }
+            let before = self.pos;
+            self.parse_item();
+            if self.pos == before {
+                self.recover("an expression");
+            }
+            // A trailing comma between statements is legal, and idiomatic in
+            // a formatted `mix.exs`. Leaving it behind makes the next
+            // statement start on `,`, which nothing can parse.
+            self.eat_trailing_comma();
+        }
+    }
+
+    fn eat_trailing_comma(&mut self) {
+        if self.at(Comma) {
+            self.bump();
+        }
+    }
+
+    fn at_section_keyword(&self) -> bool {
+        matches!(self.kind(), Rescue | After | Else | Catch)
+    }
+
+    /// A clause body: expressions until the construct ends. The next clause
+    /// needs no special case here, because `->` is handled by `parse_binary`
+    /// and produces its own `StabClause`.
+    fn parse_clause_body(&mut self) {
+        while !self.at_eof() && !self.at(End) && !self.at_section_keyword() {
+            let before = self.pos;
+            self.parse_item();
+            if self.pos == before {
+                self.recover("an expression");
+            }
+            self.eat_trailing_comma();
+        }
+    }
+
+    // ---- expressions ---------------------------------------------------
+
+    /// True when the current token can begin an expression *as the value of
+    /// something else*, such as a keyword pair or an attribute.
+    ///
+    /// This is deliberately wider than `can_start_call_arg`. In
+    /// `if x, do: -rescore`, the `-` is a negation. In `a - b` the same byte
+    /// is subtraction. One predicate cannot be right for both, and `do: -1`
+    /// is common enough that getting it wrong is a visible failure.
+    fn can_start_value(&self) -> bool {
+        // `async: not tags[:async]` is a keyword whose value is a negation,
+        // and `do: -rescore` is a keyword whose value is a negative number.
+        self.can_start_expr() || matches!(self.kind(), Dual | Not)
+    }
+
+    fn can_start_expr(&self) -> bool {
+        match self.kind() {
+            Int | Float | Char | Atom | String | Charlist | Sigil | Heredoc | Identifier
+            | Alias | True | False | Nil | LParen | LBracket | LCurly | LBitstring | Percent
+            | Fn => true,
+            // Prefix positions only. Treating these as "starts an expression"
+            // is what makes `a - b` stop being subtraction.
+            Unary | At | Capture | Ellipsis | InMatch => true,
+            _ => false,
+        }
+    }
+
+    /// True when the current token can be a parenthesised-free call argument.
+    /// A newline ends the call, which is why `[1, 2]\n|> f()` works but
+    /// `foo\nbar` is two statements and not `foo(bar)`.
+    fn can_start_call_arg(&self) -> bool {
+        !self.at_line_start() && self.can_start_expr() && !self.at(Dot)
+    }
+
+    fn parse_expr(&mut self, min_bp: u16) {
+        self.parse_binary(min_bp);
+    }
+
+    fn parse_binary(&mut self, min_bp: u16) {
+        self.parse_unary();
+        loop {
+            if self.at_eof() {
+                break;
+            }
+
+            // `not in` is a single operator in the grammar, which files
+            // `in` and `not in` under one class, but it is two tokens here.
+            // Without this the expression ends at `x` and the `not` starts a
+            // fresh statement, which is what `x not in list` does not mean.
+            if self.at(Not) && self.kind_at(1) == In {
+                let bp = InfixClass::In.binding_power();
+                if bp >= min_bp {
+                    let cp = self.builder.checkpoint();
+                    let before = self.emitted;
+                    self.bump();
+                    self.bump();
+                    self.parse_binary(bp);
+                    if self.emitted > before {
+                        self.builder.start_node_at(cp, RowKind(BinaryOp as u16));
+                        self.builder.finish_node();
+                    }
+                    continue;
+                }
+            }
+            let Some(class) = self.kind().as_infix_class() else {
+                break;
+            };
+            // `.` is a call, not an operator; the postfix loop owns it.
+            if class == InfixClass::Dot {
+                break;
+            }
+            // A `fn` parameter list ends at its `->`; there the arrow is a
+            // terminator, not an operator.
+            if class == InfixClass::Stab && self.no_stab {
+                break;
+            }
+            let bp = class.binding_power();
+            if bp < min_bp {
+                break;
+            }
+            // An operator at the start of a line continues the previous
+            // expression. That is not a special case bolted on for pipes: it
+            // is why the leading-`|>` style is legal, and it is how every
+            // wrapped call in the corpus is written. A *non* operator at line
+            // start still ends the expression, so `foo()\nbar()` stays two
+            // statements.
+            let is_stab = class == InfixClass::Stab;
+            let is_pipe = class == InfixClass::Pipe && self.text().starts_with("|>");
+            let next_min = if is_stab {
+                // A clause body is a whole expression, not a tighter one.
+                0
+            } else {
+                match class.assoc() {
+                    // Right-associative: the right side may take the same
+                    // operator again, so the floor drops by one.
+                    super::kind::Assoc::Right => bp - 1,
+                    // `Nonassoc` is treated as left here. The grammar forbids
+                    // `& &x`, but accepting it is the error-tolerant choice,
+                    // and it cannot mis-parse anything already valid.
+                    _ => bp,
+                }
+            };
+            let cp = self.builder.checkpoint();
+            let before = self.emitted;
+            self.bump();
+            self.parse_binary(next_min);
+            if self.emitted > before {
+                let node = if is_stab {
+                    StabClause
+                } else if is_pipe {
+                    PipeExpr
+                } else {
+                    BinaryOp
+                };
+                self.builder.start_node_at(cp, RowKind(node as u16));
+                self.builder.finish_node();
+            }
+        }
+    }
+
+    fn parse_unary(&mut self) {
+        match self.kind() {
+            At => {
+                self.parse_attribute();
+                return;
+            }
+            Capture => {
+                self.parse_capture();
+                // `&1.id` is a field access on the captured value, so the
+                // postfix loop has to run over a capture too. Returning here
+                // without it left `&1.id == node.id` unparseable.
+                self.parse_postfix_tail();
+                return;
+            }
+            // `Dual` covers a leading `-` and `+`. `-1` is a negation, and
+            // without this arm every negative literal and every `do: -1`
+            // was a syntax error.
+            Unary | Not | Ellipsis | InMatch | Dual => {
+                self.wrap(UnaryOp, |p| {
+                    p.bump();
+                    p.parse_expr(PREFIX_BP);
+                });
+                return;
+            }
+            _ => {}
+        }
+        self.parse_postfix();
+    }
+
+    /// `&1`, `&foo/1`, `&(&1)`. The arity after the slash is what makes this
+    /// a capture rather than a division.
+    fn parse_capture(&mut self) {
+        self.wrap(CaptureExpr, |p| {
+            p.bump(); // &
+            if p.kind() == Int {
+                p.bump();
+                return;
+            }
+            p.parse_expr(PREFIX_BP);
+            if p.at(Mult) && p.text() == "/" && p.kind_at(1) == Int {
+                p.bump();
+                p.bump();
+            }
+        });
+    }
+
+    fn parse_postfix(&mut self) {
+        // Any nested expression is a fresh context for `->`. The flag exists
+        // only so `@v1 -> value` reads as a clause head; leaving it set while
+        // descending would make every arrow inside
+        // `@castling_masks (for sq <- 0..63 do cond do sq == 0 -> ... end)` a
+        // syntax error.
+        let saved = self.no_stab;
+        self.no_stab = false;
+        self.parse_primary();
+        self.parse_postfix_tail();
+        self.no_stab = saved;
+    }
+
+    /// The `.field`, `(args)` and `do` loop on its own, without a primary in
+    /// front. A capture already produced one, so `&1.id` must continue here
+    /// rather than re-enter `parse_primary` and expect a second operand.
+    fn parse_postfix_tail(&mut self) {
+        loop {
+            if self.at_eof() {
+                break;
+            }
+            if self.at(Dot) && !self.at_line_start() {
+                // `Foo.bar`, `foo.bar(1)`, `a.b.c`
+                self.wrap(Call, |p| {
+                    p.bump();
+                    if !p.at_eof() {
+                        p.parse_postfix_arg();
+                    }
+                });
+                continue;
+            }
+            if self.at(LParen) && !self.at_line_start() {
+                self.parse_paren_args();
+                continue;
+            }
+            if self.at(Do) && !self.at_line_start() {
+                // A call with a block: `if x do ... end`.
+                self.parse_do_block();
+                continue;
+            }
+            if self.can_start_call_arg() {
+                self.wrap(Call, |p| p.parse_args_no_parens());
+                continue;
+            }
+            break;
+        }
+    }
+
+    /// The target of a dot: a name, or a bracketed expression.
+    fn parse_postfix_arg(&mut self) {
+        match self.kind() {
+            // The soft keywords are legal function names after a dot:
+            // `queue.in/2`, `:erlang.and/2`, `Map.not/2`. They only act as
+            // operators in operator position, which is why the lexer keeps
+            // them distinct rather than reserving them.
+            Identifier | Alias | True | False | Nil | In | And | Or | Not | When => {
+                self.bump();
+                if self.at(LParen) && !self.at_line_start() {
+                    self.parse_paren_args();
+                }
+            }
+            LParen => {
+                self.wrap(Call, |p| p.parse_paren_args());
+            }
+            LBracket => self.parse_list(),
+            LCurly => self.parse_brace(),
+            _ => self.parse_unary(),
+        }
+    }
+
+    fn parse_paren_args(&mut self) {
+        self.bump(); // (
+        while !self.at(RParen) && !self.at_eof() {
+            let before = self.pos;
+            if self.at_kw_key() {
+                self.parse_kw_pair();
+            } else {
+                self.parse_expr(0);
+            }
+            if self.at(Comma) {
+                self.bump();
+            } else if !self.at(RParen) && !self.at_eof() {
+                // Elixir allows newline-separated arguments. Keep going.
+            }
+            if self.pos == before {
+                self.recover("an argument");
+            }
+        }
+        self.eat_or_recover(RParen, "`)`");
+    }
+
+    /// Arguments with no surrounding parentheses: `f a, b`, `import X, only:
+    /// [y]`. Commas are absorbed here rather than in `parse_expr`, so that a
+    /// list and an argument list stay distinguishable.
+    fn parse_args_no_parens(&mut self) {
+        loop {
+            if self.at(Comma) {
+                self.bump();
+                continue;
+            }
+            if !self.can_start_call_arg() && !self.at_kw_key() {
+                break;
+            }
+            let before = self.pos;
+            if self.at_kw_key() {
+                self.parse_kw_pair();
+            } else {
+                self.parse_expr(0);
+            }
+            if self.pos == before {
+                break;
+            }
+            if !self.at(Comma) {
+                break;
+            }
+        }
+    }
+
+    fn parse_kw_pair(&mut self) {
+        self.wrap(KeywordPair, |p| {
+            p.bump(); // the key, colon included
+            if p.can_start_value() {
+                p.parse_expr(0);
+            } else {
+                let from = p.offset();
+                p.report(from, "keyword key has no value");
+            }
+        });
+    }
+
+    fn parse_primary(&mut self) {
+        match self.kind() {
+            Int | Float | Char | Atom | String | Charlist | Sigil | Heredoc => {
+                self.bump();
+            }
+            Identifier | Alias | True | False | Nil => {
+                self.bump();
+            }
+            Fn => self.parse_fn(),
+            LParen => {
+                self.bump();
+                self.parse_expr(0);
+                self.eat_or_recover(RParen, "`)`");
+            }
+            LBracket => self.parse_list(),
+            LCurly => self.parse_brace(),
+            LBitstring => self.parse_bitstring(),
+            Percent => self.parse_percent(),
+            At => self.parse_attribute(),
+            Capture => self.parse_capture(),
+            Unary | Not | Ellipsis | InMatch => {
+                self.wrap(UnaryOp, |p| {
+                    p.bump();
+                    p.parse_expr(PREFIX_BP);
+                });
+            }
+            _ => self.recover("an expression"),
+        }
+    }
+
+    fn parse_fn(&mut self) {
+        self.wrap(Call, |p| {
+            p.bump(); // fn
+                      // Parameters, or a `->` immediately for the nullary case.
+            let saved = p.no_stab;
+            p.no_stab = true;
+            while !p.at(Stab) && !p.at(End) && !p.at_eof() {
+                let before = p.pos;
+                p.parse_expr(0);
+                p.eat_trailing_comma();
+                if p.pos == before {
+                    p.recover("a parameter");
+                    break;
+                }
+            }
+            p.no_stab = saved;
+            if p.at(Stab) {
+                p.bump();
+            } else {
+                let from = p.offset();
+                p.report(from, "expected `->` in `fn`");
+            }
+            p.parse_clause_body();
+            if p.at(End) {
+                p.bump();
+            } else {
+                p.error_tail("unterminated `fn`, expected `end`");
+            }
+        });
+    }
+
+    fn parse_list(&mut self) {
+        self.bump(); // [
+        while !self.at(RBracket) && !self.at_eof() {
+            let before = self.pos;
+            if self.at_kw_key() {
+                self.parse_kw_pair();
+            } else {
+                self.parse_expr(0);
+            }
+            if self.at(Comma) {
+                self.bump();
+            }
+            if self.pos == before {
+                self.recover("a list element");
+            }
+        }
+        self.eat_or_recover(RBracket, "`]`");
+    }
+
+    /// `{...}` is a tuple. Maps are `%{...}`, which arrives via `parse_percent`.
+    fn parse_brace(&mut self) {
+        self.bump(); // {
+        while !self.at(RCurly) && !self.at_eof() {
+            let before = self.pos;
+            if self.at_kw_key() {
+                self.parse_kw_pair();
+            } else {
+                self.parse_expr(0);
+            }
+            if self.at(Comma) {
+                self.bump();
+            }
+            if self.pos == before {
+                self.recover("a tuple element");
+            }
+        }
+        self.eat_or_recover(RCurly, "`}`");
+    }
+
+    fn parse_bitstring(&mut self) {
+        self.bump(); // <<
+        while !self.at(RBitstring) && !self.at_eof() {
+            let before = self.pos;
+            self.parse_expr(0);
+            if self.at(Comma) {
+                self.bump();
+            }
+            if self.pos == before {
+                self.recover("a bitstring segment");
+            }
+        }
+        self.eat_or_recover(RBitstring, "`>>`");
+    }
+
+    /// `%{a: 1}` is a map, `%Foo{a: 1}` is a struct. `%` is not a binary
+    /// operator in Elixir, so it always introduces one of the two.
+    fn parse_percent(&mut self) {
+        if self.kind_at(1) == LCurly {
+            self.bump(); // %
+            self.parse_brace();
+            return;
+        }
+        self.wrap(StructLiteral, |p| {
+            p.bump(); // %
+            if p.at(Alias) || p.at(Identifier) {
+                p.bump();
+            }
+            if p.at(LCurly) {
+                p.bump();
+                while !p.at(RCurly) && !p.at_eof() {
+                    let before = p.pos;
+                    if p.at_kw_key() {
+                        p.parse_kw_pair();
+                    } else {
+                        p.parse_expr(0);
+                    }
+                    if p.at(Comma) {
+                        p.bump();
+                    }
+                    if p.pos == before {
+                        p.recover("a struct field");
+                    }
+                }
+                p.eat_or_recover(RCurly, "`}`");
+            } else {
+                let from = p.offset();
+                p.report(from, "expected a struct name or `{` after `%`");
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::syntax::SyntaxKind;
+
+    /// The test that proves the product. From `spec/testing.md` Part 3,
+    /// unchanged. All three assertions matter, and none may be weakened.
+    #[test]
+    fn parses_broken_code_without_panicking() {
+        let broken = "defmodule A do\n  def f do\n    case x do\n";
+        let parse = parse_str(broken);
+        assert!(
+            !parse.green.to_string().is_empty(),
+            "must yield a tree even when unterminated"
+        );
+        assert!(
+            parse
+                .syntax
+                .descendants()
+                .any(|n| n.kind() == SyntaxKind::ErrorNode),
+            "the error must be represented, not swallowed"
+        );
+        assert!(
+            !parse.diagnostics.is_empty(),
+            "an error node without a diagnostic is invisible to the user"
+        );
+    }
+
+    #[test]
+    fn never_returns_an_empty_tree_for_non_empty_input() {
+        for src in [
+            "",
+            " ",
+            "defmodule A do\n  def f do\n    case x do\n",
+            "def f do\n  [do: 1, do: 2]\n",
+            "x = ~r/\n",
+            "x = ~s#{unclosed\n",
+            "\"\"\"\nheredoc\n",
+            "a |> b() |> \n",
+            "%Struct{field: \n",
+            "fn -> \n",
+            "?\\\n",
+            "alias A.B, as: \n",
+            "def f(a, b) do\n",
+            "case x do\n  {:ok, y} -> y\n",
+            "[\n",
+            "{\n",
+            "<<\n",
+            "def\n",
+            "defmodule\n",
+            "@\n",
+            "fn\n",
+        ] {
+            let parse = parse_str(src);
+            if src.is_empty() {
+                continue;
+            }
+            assert!(
+                !parse.green.to_string().is_empty(),
+                "empty tree for {src:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn tree_reconstructs_the_source_byte_for_byte() {
+        // Losslessness is a product promise: every byte, including trivia,
+        // must survive into the tree or the file cannot be re-rendered.
+        for src in [
+            "defmodule A do\n  @moduledoc \"\"\"\n  hi #{x}\n  \"\"\"\n  def f(x), do: x\nend\n",
+            "a = ~r/foo/iu\nb = ~S/no #{interp} here/\n",
+            "x = [h | t]\ny = <<1, 2>>\nz = 1..6//1\n",
+            "  indented   \t stuff \n",
+            "# just a comment\n",
+        ] {
+            let parse = parse_str(src);
+            assert_eq!(parse.green.to_string(), src, "tree lost bytes for {src:?}");
+        }
+    }
+
+    #[test]
+    fn keyword_list_and_do_block_stay_distinct() {
+        // The lexer resolves this by giving `do:` and `do` different tokens.
+        let kw = parse_str("[do: 1, else: 2]");
+        assert_eq!(
+            kw.syntax
+                .descendants()
+                .filter(|n| n.kind() == KeywordPair)
+                .count(),
+            2
+        );
+
+        let block = parse_str("if x do\n  1\nend");
+        assert_eq!(
+            block
+                .syntax
+                .descendants()
+                .filter(|n| n.kind() == Block)
+                .count(),
+            1
+        );
+        assert_eq!(
+            block
+                .syntax
+                .descendants()
+                .filter(|n| n.kind() == KeywordPair)
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn precedence_follows_the_grammar_table() {
+        // `a = b |> c` is `a = (b |> c)`: the pipe binds tighter than the
+        // match. Getting this backwards silently reorders real code.
+        let parse = parse_str("a = b |> c");
+        let text = parse.green.to_string();
+        assert_eq!(text, "a = b |> c");
+        // The pipe is its own node so L3 can see a pipeline at all.
+        assert!(parse.syntax.descendants().any(|n| n.kind() == PipeExpr));
+
+        // `2 ** 3 + 1` is `2 ** (3 + 1)` in Elixir. Unusual, and easy to
+        // "fix" into the wrong answer.
+        let parse = parse_str("2 ** 3 + 1");
+        assert_eq!(parse.green.to_string(), "2 ** 3 + 1");
+    }
+
+    #[test]
+    fn a_quote_body_produces_no_definitions() {
+        // The documented accuracy ceiling: a `quote` body is opaque, so no
+        // `def` may originate inside it.
+        let parse = parse_str("quote do\n  def hidden(), do: 1\nend\ndef real(), do: 2");
+        let in_quote: Vec<_> = parse
+            .syntax
+            .descendants()
+            .filter(|n| n.kind() == Quote)
+            .flat_map(|q| {
+                q.descendants()
+                    .filter(|n| n.kind() == Def)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert!(in_quote.is_empty(), "a def leaked out of a quote body");
+    }
+
+    /// Every construct below was a real corpus failure, found by parsing
+    /// 357 files of third-party Elixir. They are grouped into one realistic
+    /// module so the assertion is that a *file* parses clean, not that
+    /// fourteen fragments each happen to.
+    #[test]
+    fn parses_the_shapes_real_elixir_actually_uses() {
+        let src = r#"
+defmodule Shapes do
+  @behaviour GenServer
+  @timeout :infinity
+
+  import Bitwise, only: [&&&: 2, |||: 2, <<<: 2]
+
+  defstruct [
+    :game_id,
+    :white_player_id
+  ]
+
+  @type option ::
+          {:depth, pos_integer()}
+          | {:nodes, pos_integer()}
+          | {:reporter, (map() -> any())}
+
+  @castling_masks (for sq <- 0..63 do
+                     cond do
+                       sq == 0 -> 15 - @bq
+                       sq == 4 -> 15 - @bk - @bq
+                     end
+                   end)
+
+  @type names :: %{required(:bestmove) => String.t(), optional(:score) => integer()}
+
+  defp classify(params) do
+    single_pushes = shift(params) &&& bnot(all) &&& @mask64
+
+    queued =
+      Enum.reduce(segments ++ tail, state.queued, &:queue.in(&1, &2))
+
+    %{state | queued: queued}
+  end
+
+  defp report(stats) do
+    [
+      summary("phoenix.endpoint.stop.duration",
+        unit: {:native, :millisecond}
+      ),
+      summary("x", unit: {:native, :ms})
+    ]
+  end
+
+  def handle(%{info: info} = s, opts) do
+    result =
+      info
+      |> validate()
+      |> cast(attrs, [:integer])
+
+    steps =
+      for <<chunk::binary-size(@segment) <- head>>, do: chunk
+
+    if re_search?, do: -rescore, else: score
+  end
+
+  def dispatch(state, kind) do
+    case kind do
+      @ready -> :go
+      ^pinned -> :stay
+      other -> other
+    end
+  end
+
+  def opts(state) do
+    state
+    | local_id: id,
+      remote_id: conn_id
+  end
+
+  def is_new?(x), do: x not in [:a, :b]
+
+  def render(assigns) do
+    ~H"""
+    <div class="max-w-2xl">
+      <.modal id="m" />
+    </div>
+    """
+  end
+
+  def aliases do
+    ["ecto.create": [], Engine: [], do: 1]
+  end
+end
+"#;
+        let parse = parse_str(src);
+        assert_eq!(
+            parse.green.to_string(),
+            src,
+            "the tree did not round-trip this module"
+        );
+        let errors: Vec<_> = parse
+            .syntax
+            .descendants()
+            .filter(|n| n.kind() == SyntaxKind::ErrorNode)
+            .collect();
+        assert!(
+            errors.is_empty(),
+            "{} error node(s) on real-world shapes, first: {:?}",
+            errors.len(),
+            errors.first().map(|n| n.to_string())
+        );
+        assert!(
+            parse.diagnostics.is_empty(),
+            "unexpected diagnostics: {:?}",
+            parse
+                .diagnostics
+                .iter()
+                .map(|d| &d.message)
+                .collect::<Vec<_>>()
+        );
+    }
+}

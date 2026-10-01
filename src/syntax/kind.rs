@@ -208,6 +208,35 @@ impl SyntaxKind {
             _ => return None,
         })
     }
+
+    /// True for operators that Elixir also accepts as an unquoted atom name,
+    /// and which may therefore be a keyword key: `import Bitwise, only:
+    /// [&&&: 2, |||: 2, <<<: 2]`.
+    ///
+    /// The exclusion of delimiters is the entire point. `{` sits in the same
+    /// table as `&&&`, but `{:a}` is a tuple, not a key whose name is `"{:"`.
+    /// Letting `{` take the colon swallows the atom's own colon and turns
+    /// every tuple in the language into a syntax error.
+    pub const fn may_be_key(self) -> bool {
+        !matches!(
+            self,
+            LParen
+                | RParen
+                | LBracket
+                | RBracket
+                | LCurly
+                | RCurly
+                | Comma
+                | Semicolon
+                | Percent
+                | Dot
+                | Match
+                | Type
+                // `&:queue.in/2` is a capture of a remote function. The
+                // colon opens an atom, it does not end a key.
+                | Capture
+        )
+    }
 }
 
 /// The grammar's operator classes, with precedence and associativity taken
@@ -274,6 +303,16 @@ impl InfixClass {
             InfixClass::Power => 230,
             InfixClass::Dot => 310,
         }
+    }
+
+    /// Binding power for precedence climbing, where **higher binds tighter**.
+    ///
+    /// `precedence` is yecc's number and runs the other way: lower binds
+    /// tighter. Precedence climbing wants the conventional direction, so the
+    /// table is inverted once here rather than at every comparison site,
+    /// where an inverted `>=` would silently mis-parse real code.
+    pub const fn binding_power(self) -> u16 {
+        1000 - self.precedence()
     }
 
     pub const fn assoc(self) -> Assoc {
