@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 
 use rowan::TextRange;
 
-use crate::semantics::{module_index, ModuleIndex};
+use crate::semantics::{module_index, AliasTable, ModuleIndex};
 use crate::syntax::token::{Diagnostic, LineIndex};
 use crate::syntax::SyntaxKind;
 
@@ -477,9 +477,9 @@ pub struct Definition {
 
 /// Resolve a call site to the definition it names.
 ///
-/// Cross-file by way of the `ImportGraph` and `AliasTable`; that is what
-/// makes it work at all, and it is why those two stores exist rather than a
-/// single mega-index.
+/// Cross-file by way of the `ImportGraph` and the `AliasTable`. Those two
+/// stores exist for exactly this question, and skipping them would mean
+/// scanning every module in the workspace for a name that happens to match.
 pub fn goto_definition(
     files: &[(
         String,
@@ -489,40 +489,67 @@ pub fn goto_definition(
     call: &CallSite,
     from_file: &str,
 ) -> Option<Definition> {
-    for (path, src, tree) in files {
-        let index = module_index(tree, src);
-
-        let target_module = match call.qualifier.as_deref() {
-            Some(qualifier) => {
-                let aliases = crate::semantics::AliasTable::from_index(&index);
-                aliases.resolve_qualified(qualifier)
-            }
-            // A bare call resolves inside the module that wrote it.
-            None => index
-                .modules
-                .iter()
-                .find(|m| {
-                    m.defs
-                        .iter()
-                        .any(|d| d.name == call.name && d.arity == call.arity)
-                })
-                .map(|m| m.name.clone())?,
-        };
-
-        if let Some(def) = index.find(&target_module, &call.name, call.arity) {
+    for module in candidate_modules(files, call, from_file) {
+        for (path, src, tree) in files {
+            let index = module_index(tree, src);
+            let Some(def) = index.find(&module, &call.name, call.arity) else {
+                continue;
+            };
             let lines = LineIndex::new(src);
             return Some(Definition {
-                module: target_module,
+                module,
                 location: Location::new(path, src, &lines, def.range),
             });
         }
-
-        // Fall back to a module that imported this one into scope.
-        if path != from_file && index.declares(&target_module) {
-            continue;
-        }
     }
     None
+}
+
+/// The modules a call site could mean, most likely first.
+///
+/// A qualified call names exactly one module. A bare call inside a module
+/// means that module first, and only then a module that module imported --
+/// which is the case `ImportGraph` exists to answer, and the one a plain
+/// workspace scan gets wrong by matching an unrelated same-named function.
+pub fn candidate_modules(
+    files: &[(
+        String,
+        String,
+        rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+    )],
+    call: &CallSite,
+    from_file: &str,
+) -> Vec<String> {
+    let Some((_, caller_src, caller_tree)) = files.iter().find(|(path, _, _)| path == from_file)
+    else {
+        return Vec::new();
+    };
+    let caller = module_index(caller_tree, caller_src);
+    let aliases = AliasTable::from_index(&caller);
+
+    if let Some(qualifier) = call.qualifier.as_deref() {
+        return vec![aliases.resolve_qualified(qualifier)];
+    }
+
+    let mut out: Vec<String> = Vec::new();
+    // The module the call was written in wins over anything it imported.
+    for module in &caller.modules {
+        if !out.contains(&module.name) {
+            out.push(module.name.clone());
+        }
+    }
+    for edge in crate::semantics::ImportGraph::from_index(&caller).imports_of(
+        &caller
+            .modules
+            .first()
+            .map(|m| m.name.clone())
+            .unwrap_or_default(),
+    ) {
+        if edge.is_binding() && !out.contains(&edge.target) {
+            out.push(edge.target.clone());
+        }
+    }
+    out
 }
 
 /// Group references by the file they were found in.
@@ -681,8 +708,71 @@ mod tests {
         assert!(!located.is_empty());
         assert_eq!(located[0].severity, Severity::Error);
     }
-}
 
+    #[test]
+    fn a_bare_call_resolves_through_an_import() {
+        // The case ImportGraph exists for. `run(1)` names no module, so the
+        // only way to know it means `Helper.run/1` is that `Caller` imported
+        // `Helper`. A workspace scan would match any same-named function.
+        let lib = "defmodule Helper do\n  def run(x), do: x\nend\n";
+        let caller = "defmodule Caller do\n  import Helper\n  def go, do: run(1)\nend\n";
+        let files = vec![
+            ("lib.ex".to_string(), lib.to_string(), tree_of(lib)),
+            ("caller.ex".to_string(), caller.to_string(), tree_of(caller)),
+        ];
+        let site = call_sites(&tree_of(caller), "run", 1).remove(0);
+        assert!(site.qualifier.is_none(), "the call is unqualified");
+        let found = goto_definition(&files, &site, "caller.ex").expect("no definition");
+        assert_eq!(found.module, "Helper");
+        assert_eq!(found.location.file, "lib.ex");
+    }
+
+    #[test]
+    fn a_bare_call_does_not_reach_a_module_that_was_never_imported() {
+        let lib = "defmodule Stranger do\n  def run(x), do: x\nend\n";
+        let caller = "defmodule Caller do\n  def go, do: run(1)\nend\n";
+        let files = vec![
+            ("lib.ex".to_string(), lib.to_string(), tree_of(lib)),
+            ("caller.ex".to_string(), caller.to_string(), tree_of(caller)),
+        ];
+        let site = call_sites(&tree_of(caller), "run", 1).remove(0);
+        assert_eq!(
+            goto_definition(&files, &site, "caller.ex"),
+            None,
+            "an unimported module must not be reachable by name alone"
+        );
+    }
+
+    #[test]
+    fn a_local_definition_wins_over_an_imported_one() {
+        let lib = "defmodule Helper do\n  def run(x), do: :imported\nend\n";
+        let caller = "defmodule Caller do\n  import Helper\n  def run(x), do: :local\n  def go, do: run(1)\nend\n";
+        let files = vec![
+            ("lib.ex".to_string(), lib.to_string(), tree_of(lib)),
+            ("caller.ex".to_string(), caller.to_string(), tree_of(caller)),
+        ];
+        let site = call_sites(&tree_of(caller), "run", 1).remove(0);
+        let found = goto_definition(&files, &site, "caller.ex").expect("no definition");
+        assert_eq!(
+            found.module, "Caller",
+            "a local definition shadows an imported one of the same name"
+        );
+    }
+
+    #[test]
+    fn an_alias_makes_a_short_qualifier_reach_the_real_module() {
+        let lib = "defmodule Deep.Nested.Helper do\n  def run(x), do: x\nend\n";
+        let caller =
+            "defmodule Caller do\n  alias Deep.Nested.Helper, as: H\n  def go, do: H.run(1)\nend\n";
+        let files = vec![
+            ("lib.ex".to_string(), lib.to_string(), tree_of(lib)),
+            ("caller.ex".to_string(), caller.to_string(), tree_of(caller)),
+        ];
+        let site = call_sites(&tree_of(caller), "run", 1).remove(0);
+        let found = goto_definition(&files, &site, "caller.ex").expect("no definition");
+        assert_eq!(found.module, "Deep.Nested.Helper");
+    }
+}
 #[cfg(test)]
 mod invariants {
     //! Structural invariants on the tree itself.
