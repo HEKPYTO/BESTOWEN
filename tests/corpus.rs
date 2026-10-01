@@ -281,3 +281,87 @@ fn survives_injected_syntax_errors_in_real_files() {
          exercising recovery at all"
     );
 }
+
+/// Roadmap task 0.10: the incremental bar, measured on the real corpus rather
+/// than a synthetic fixture.
+///
+/// The claim is not "the parser is fast". It is that **an edit costs one
+/// file, not a project**: after touching a single file, asking for every
+/// file's tree again must come back well inside one keystroke.
+#[test]
+fn a_no_op_edit_leaves_the_whole_corpus_cached() {
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    use bestowen::db::{parse, SourceFile};
+    use salsa::Setter;
+
+    let roots = roots();
+    if roots.is_empty() {
+        return;
+    }
+    let mut files = Vec::new();
+    for root in &roots {
+        elixir_files(root, &mut files);
+    }
+    files.sort();
+
+    let mut db = salsa::DatabaseImpl::new();
+    let mut inputs: Vec<SourceFile> = Vec::new();
+    let mut first_text = String::new();
+    let mut total_bytes = 0usize;
+    for (i, path) in files.iter().enumerate() {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        total_bytes += text.len();
+        if i == 0 {
+            first_text = text.clone();
+        }
+        inputs.push(SourceFile::new(&db, Arc::from(text)));
+    }
+    assert!(!inputs.is_empty(), "no readable corpus files");
+
+    // Cold: every file is parsed once. Correctness of the parse itself is
+    // the other test's job; this one is only about what the query layer costs,
+    // so it asserts nothing about the contents.
+    let cold = Instant::now();
+    for file in &inputs {
+        let _ = parse(&db, *file);
+    }
+    let cold = cold.elapsed();
+
+    // Warm with nothing changed at all.
+    let warm = Instant::now();
+    for file in &inputs {
+        let _ = parse(&db, *file);
+    }
+    let warm = warm.elapsed();
+
+    // A one-character edit, which is the editor's real unit of work.
+    let mut edited = first_text;
+    edited.push('\n');
+    inputs[0].set_text(&mut db).to(Arc::from(edited));
+
+    let after_edit = Instant::now();
+    for file in &inputs {
+        let _ = parse(&db, *file);
+    }
+    let after_edit = after_edit.elapsed();
+
+    let mb = total_bytes as f64 / 1_048_576.0;
+    eprintln!(
+        "incremental: {} files, {mb:.2} MiB — cold {cold:?}, warm {warm:?}, \
+         after one edit {after_edit:?}",
+        inputs.len()
+    );
+
+    assert!(
+        after_edit.as_millis() < 5,
+        "an edit across the whole corpus took {after_edit:?}; the bar is under 5 ms"
+    );
+    assert!(
+        after_edit < cold,
+        "an edit cost {after_edit:?} against a cold sweep of {cold:?}; nothing was reused"
+    );
+}
