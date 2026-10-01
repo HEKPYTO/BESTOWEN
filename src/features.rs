@@ -41,6 +41,62 @@ impl Location {
     }
 }
 
+/// Structural problems with a tree, as human-readable paths.
+///
+/// The corpus round-trip cannot find these: `to_string` concatenates tokens
+/// and never consults node boundaries, so a tree with misplaced ranges still
+/// round-trips perfectly. Ranges are exactly what hover, goto-definition and
+/// SARIF report, so a wrong one stays invisible until a user sees an
+/// underline in the wrong place.
+///
+/// Returns one message per violation, empty when the tree is sound.
+pub fn structural_problems(root: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>) -> Vec<String> {
+    let mut problems = Vec::new();
+    walk(
+        root,
+        &mut std::string::String::from("SourceFile"),
+        &mut problems,
+    );
+    problems
+}
+
+fn walk(
+    node: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+    path: &mut std::string::String,
+    out: &mut Vec<String>,
+) {
+    let range = node.text_range();
+    let children: Vec<_> = node.children_with_tokens().collect();
+
+    if let (Some(first), Some(last)) = (children.first(), children.last()) {
+        let expected = TextRange::new(first.text_range().start(), last.text_range().end());
+        if range != expected {
+            out.push(format!(
+                "{path}: node range disagrees with its children's span"
+            ));
+        }
+        if first.text_range().start() != range.start() {
+            out.push(format!("{path}: parent starts before its first child"));
+        }
+        for pair in children.windows(2) {
+            if pair[0].text_range().end() != pair[1].text_range().start() {
+                out.push(format!("{path}: siblings leave a gap or overlap"));
+                break;
+            }
+        }
+    }
+
+    for child in children.iter().filter_map(|c| c.as_node()) {
+        let previous = path.len();
+        path.push_str(&format!("/{:?}", child.kind()));
+        if !range.contains_range(child.text_range()) {
+            out.push(format!("{path}: child escapes its parent's range"));
+        }
+        walk(child, path, out);
+        path.truncate(previous);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // documentSymbol (roadmap 3.2)
 // ---------------------------------------------------------------------------
@@ -624,5 +680,99 @@ mod tests {
         assert_eq!(located, sorted);
         assert!(!located.is_empty());
         assert_eq!(located[0].severity, Severity::Error);
+    }
+}
+
+#[cfg(test)]
+mod invariants {
+    //! Structural invariants on the tree itself.
+    //!
+    //! The corpus round-trip cannot catch a wrong node *range*: `to_string`
+    //! concatenates tokens and never consults node boundaries, so a tree with
+    //! misplaced ranges still round-trips perfectly. Ranges are what hover,
+    //! goto-definition and SARIF report, so a wrong one is invisible until a
+    //! user sees an underline in the wrong place.
+    //!
+    //! The walk itself is `structural_problems`, shared with the corpus test
+    //! so both check the same thing rather than two similar things.
+
+    use crate::features::structural_problems;
+    use crate::syntax::parse_str;
+    use crate::syntax::SyntaxKind;
+
+    fn assert_sound(src: &str) {
+        let problems = structural_problems(&parse_str(src).syntax);
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    /// The shape that matters most: a node must not swallow the whitespace of
+    /// the line above it. That was a real bug, and it is invisible to the
+    /// round-trip test.
+    #[test]
+    fn a_node_never_owns_the_newline_above_it() {
+        let src = "defmodule A do\n  @moduledoc \"docs\"\n  def f, do: :ok\nend\n";
+        let parse = parse_str(src);
+        for node in parse
+            .syntax
+            .descendants()
+            .filter(|n| n.kind() == SyntaxKind::Attribute)
+        {
+            let range = node.text_range();
+            let text = &src[u32::from(range.start()) as usize..u32::from(range.end()) as usize];
+            assert_eq!(
+                text, "@moduledoc \"docs\"",
+                "an attribute owns trivia before it"
+            );
+            assert_eq!(
+                u32::from(range.start()),
+                src.find("@moduledoc").unwrap() as u32,
+                "an attribute starts before its own `@`"
+            );
+        }
+    }
+
+    #[test]
+    fn the_tree_is_structurally_sound_on_real_shapes() {
+        assert_sound(concat!(
+            "defmodule Outer.Inner do\n",
+            "  @moduledoc \"\"\"\n  Multi-line.\n  \"\"\"\n",
+            "  @behaviour GenServer\n",
+            "  alias Foo.Bar, as: Baz\n",
+            "  import Enum, only: [map: 1]\n",
+            "  defstruct [:a, :b]\n",
+            "  def run(x) when is_atom(x), do: {:ok, x}\n",
+            "  def run(x), do: :error\n",
+            "  defp helper(a \\\\ 1, b), do: Enum.map([a, b], &(&1 * 2))\n",
+            "  defmacro __using__(_opts) do\n",
+            "    quote do\n",
+            "      def inside_quote, do: :hidden\n",
+            "    end\n",
+            "  end\n",
+            "  def bits, do: <<chunk::binary-size(4) |>> rest::binary>>\n",
+            "  def strings, do: [\"a #{\"b #{c}\"} d\", ~r/x/, ~S/raw/, 'charlist']\n",
+            "end\n\n",
+            "defmodule Second do\n",
+            "  @moduledoc \"second\"\n",
+            "  def f, do: Outer.Inner.run(1)\n",
+            "end\n",
+        ));
+    }
+
+    #[test]
+    fn the_tree_is_structurally_sound_while_broken() {
+        // Recovery must not produce a tree that violates the invariants,
+        // because a client navigates it exactly like a whole one.
+        for src in [
+            "defmodule A do\n  def f do\n    case x do\n",
+            "def f(\n",
+            "x = \"unterminated\n",
+            "[1, 2\n",
+            "def f, do: %{\n",
+            "case x do\n  a ->\n",
+            "@doc\n",
+            "fn ->\n",
+        ] {
+            assert_sound(src);
+        }
     }
 }

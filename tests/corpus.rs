@@ -20,6 +20,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use bestowen::features::structural_problems;
 use bestowen::semantics::module_index;
 use bestowen::syntax::{parse_str, SyntaxKind};
 
@@ -122,6 +123,7 @@ fn parses_the_corpus_without_losing_a_byte() {
     let mut error_nodes = 0usize;
     let mut diagnostics = 0usize;
     let mut shape_mismatches: Vec<String> = Vec::new();
+    let mut structural_problems_found: Vec<String> = Vec::new();
     let mut index_mismatches: Vec<String> = Vec::new();
     let mut modules_indexed = 0usize;
     let mut modules = 0usize;
@@ -147,6 +149,21 @@ fn parses_the_corpus_without_losing_a_byte() {
         }
 
         diagnostics += parse.diagnostics.len();
+
+        // Node ranges must agree with the span of their children and
+        // siblings must tile the parent. Round-trip cannot see this: it
+        // concatenates tokens and never consults node boundaries, so a tree
+        // with misplaced ranges still round-trips perfectly -- and ranges are
+        // what hover, goto-definition and SARIF report.
+        let structural = structural_problems(&parse.syntax);
+        if !structural.is_empty() {
+            structural_problems_found.push(format!(
+                "{}: {} problem(s), first: {}",
+                path.display(),
+                structural.len(),
+                structural[0]
+            ));
+        }
 
         // 3. Every error node carries a diagnostic covering it. An error node
         //    with no message is invisible, which is worse than crashing.
@@ -257,6 +274,7 @@ fn parses_the_corpus_without_losing_a_byte() {
     eprintln!("  modules indexed:    {modules_indexed}");
     eprintln!("  Def nodes:          {defs}");
     eprintln!("  shape mismatches:   {}", shape_mismatches.len());
+    eprintln!("  structural problems: {}", structural_problems_found.len());
 
     assert!(
         empty_trees.is_empty(),
@@ -285,6 +303,11 @@ fn parses_the_corpus_without_losing_a_byte() {
     assert!(
         index_mismatches.is_empty(),
         "the semantic layer disagrees with the tree or the source: {index_mismatches:?}"
+    );
+    assert!(
+        structural_problems_found.is_empty(),
+        "node ranges disagree with their children, so hover and SARIF would \
+         point at the wrong text: {structural_problems_found:?}"
     );
     assert!(
         shape_mismatches.is_empty(),
@@ -482,6 +505,10 @@ fn a_no_op_edit_leaves_the_whole_corpus_cached() {
          after one edit {after_edit:?}",
         inputs.len()
     );
+    eprintln!(
+        "  note: upper bound only. Timings on a loaded machine are not \
+         baselines; roadmap 2.7 and 3.10 need a quiet host and repeats."
+    );
 
     assert!(
         after_edit.as_millis() < 5,
@@ -532,13 +559,23 @@ fn reports_the_cold_workspace_index() {
     let workspace = Workspace::from_files(facts);
     let elapsed = started.elapsed();
 
+    // `module_count` is lower than the `Module` node count printed by the
+    // other test, and that is expected rather than a loss: `MixProject` and
+    // friends are declared once per project in the corpus, so ten copies of
+    // the same name collapse to one entry here. The node count is what the
+    // parse tree holds; this is how many distinct modules the workspace can
+    // resolve.
     eprintln!(
-        "workspace: {} modules, {} structs, {} import edges, {} definitions \
-         built in {elapsed:?}",
+        "workspace: {} distinct modules, {} structs, {} import edges, {} \
+         definitions, built in {elapsed:?}",
         workspace.module_count(),
         workspace.structs.len(),
         workspace.imports.edges.len(),
         workspace.def_counts
+    );
+    eprintln!(
+        "  note: this is an upper bound, not a baseline. The machine runs at \
+         load ~25 on 8 cores and was often building during the run."
     );
     assert!(
         workspace.module_count() > 0,
