@@ -66,6 +66,36 @@ fn elixir_files(root: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// Does this source line open a module or protocol body?
+///
+/// Deliberately a plain textual scan. The point of the check is to compare
+/// the tree against something the parser did not produce, so counting with the
+/// same code path would prove nothing.
+fn declares_module(line: &str) -> bool {
+    let t = line.trim_start();
+    ["defmodule ", "defprotocol ", "defimpl "]
+        .iter()
+        .any(|k| t.starts_with(k))
+}
+
+/// Does this source line open a definition?
+fn declares_def(line: &str) -> bool {
+    let t = line.trim_start();
+    [
+        "def ",
+        "defp ",
+        "defmacro ",
+        "defmacrop ",
+        "defdelegate ",
+        "defguard ",
+        "defguardp ",
+        "defstruct ",
+        "defexception ",
+    ]
+    .iter()
+    .any(|k| t.starts_with(k))
+}
+
 #[test]
 fn parses_the_corpus_without_losing_a_byte() {
     let roots = roots();
@@ -90,6 +120,9 @@ fn parses_the_corpus_without_losing_a_byte() {
     let mut files_with_error_nodes: Vec<String> = Vec::new();
     let mut error_nodes = 0usize;
     let mut diagnostics = 0usize;
+    let mut shape_mismatches: Vec<String> = Vec::new();
+    let mut modules = 0usize;
+    let mut defs = 0usize;
 
     let started = Instant::now();
     for path in &files {
@@ -133,6 +166,46 @@ fn parses_the_corpus_without_losing_a_byte() {
                 silent_errors.push(format!("{} at {span:?}", path.display()));
             }
         }
+
+        // 4. Shape. A tree can be lossless and error-free while being
+        //    useless to the semantic layer: a parser that flattened every
+        //    file into generic call nodes would pass checks 1 to 3 and hand
+        //    the semantic layer an empty `ModuleIndex`. So require the tree to account
+        //    for every definition the source declares.
+        let tree_modules = parse
+            .syntax
+            .descendants()
+            .filter(|n| n.kind() == SyntaxKind::Module)
+            .count();
+        let tree_defs = parse
+            .syntax
+            .descendants()
+            .filter(|n| n.kind() == SyntaxKind::Def)
+            .count();
+        // A `def` inside a `quote` body is deliberately opaque and must not
+        // produce a node, so it is subtracted from what the source promises.
+        let defs_in_quote: usize = parse
+            .syntax
+            .descendants()
+            .filter(|n| n.kind() == SyntaxKind::Quote)
+            .map(|q| {
+                q.descendants_with_tokens()
+                    .filter(|t| t.kind() == SyntaxKind::Identifier && declares_def(&t.to_string()))
+                    .count()
+            })
+            .sum();
+        let src_modules = src.lines().filter(|l| declares_module(l)).count();
+        let src_defs = src.lines().filter(|l| declares_def(l)).count();
+        let expected_defs = src_defs.saturating_sub(defs_in_quote);
+        modules += tree_modules;
+        defs += tree_defs;
+        if tree_modules != src_modules || tree_defs != expected_defs {
+            shape_mismatches.push(format!(
+                "{}: tree has {tree_modules} Module vs {src_modules} declared, \
+                 {tree_defs} Def vs {expected_defs} declared",
+                path.display()
+            ));
+        }
     }
     let elapsed = started.elapsed();
 
@@ -151,6 +224,9 @@ fn parses_the_corpus_without_losing_a_byte() {
     );
     eprintln!("  error nodes:        {error_nodes}");
     eprintln!("  diagnostics:        {diagnostics}");
+    eprintln!("  Module nodes:       {modules}");
+    eprintln!("  Def nodes:          {defs}");
+    eprintln!("  shape mismatches:   {}", shape_mismatches.len());
 
     assert!(
         empty_trees.is_empty(),
@@ -163,6 +239,23 @@ fn parses_the_corpus_without_losing_a_byte() {
     assert!(
         silent_errors.is_empty(),
         "error nodes with no diagnostic are invisible to the user: {silent_errors:?}"
+    );
+    // Asserted, not merely printed. A regression from zero back to thousands
+    // would otherwise sail through CI while every other property still held.
+    assert_eq!(
+        error_nodes, 0,
+        "valid code produced {} error node(s) in: {:?}",
+        error_nodes, files_with_error_nodes
+    );
+    assert_eq!(
+        diagnostics, 0,
+        "valid code produced {diagnostics} diagnostic(s); an editor would show \
+         these to the user as errors in files that are fine"
+    );
+    assert!(
+        shape_mismatches.is_empty(),
+        "the tree does not account for the definitions the source declares, \
+         which would leave the semantic layer's ModuleIndex empty: {shape_mismatches:?}"
     );
 }
 

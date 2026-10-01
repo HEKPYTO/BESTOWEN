@@ -413,20 +413,35 @@ mod tests {
     }
 
     #[test]
-    fn precedence_is_strictly_ordered_where_the_grammar_is() {
-        // The yecc table assigns each class a distinct number except the two
-        // documented pairs that share one. Anything else means a typo in
-        // `precedence`, which would change parse results silently.
-        let mut seen: Vec<(u16, InfixClass)> = TOKENS
-            .iter()
-            .filter_map(|k| k.as_infix_class().map(|c| (c.precedence(), c)))
+    fn the_only_shared_precedences_are_the_two_documented_pairs() {
+        // The yecc table gives each class its own number except two pairs it
+        // documents as equal. Counting distinct precedences cannot tell those
+        // apart from a typo -- two accidental collisions and two real ones
+        // yield the same count -- so the pairs are named here instead.
+        let mut by_precedence: Vec<(u16, Vec<InfixClass>)> = Vec::new();
+        for kind in TOKENS {
+            let Some(class) = kind.as_infix_class() else {
+                continue;
+            };
+            let p = class.precedence();
+            match by_precedence.iter_mut().find(|(bp, _)| *bp == p) {
+                Some((_, v)) => v.push(class),
+                None => by_precedence.push((p, vec![class])),
+            }
+        }
+        let mut shared: Vec<(u16, Vec<InfixClass>)> = by_precedence
+            .into_iter()
+            .filter(|(_, v)| v.len() > 1)
             .collect();
-        seen.sort_unstable();
-        seen.dedup_by_key(|(p, _)| *p);
-        // `Capture`/`Ellipsis` (90) and `Concat`/`Range` (200) are the only
-        // legal duplicates, and dedup_by_key already collapsed them, so every
-        // remaining precedence must be unique.
-        assert_eq!(seen.len(), 21, "unexpected number of distinct precedences");
+        shared.sort_by_key(|(p, _)| *p);
+        assert_eq!(
+            shared,
+            vec![
+                (90, vec![InfixClass::Capture, InfixClass::Ellipsis]),
+                (200, vec![InfixClass::Concat, InfixClass::Range]),
+            ],
+            "a precedence is shared by classes other than the two the grammar documents"
+        );
     }
 
     #[test]

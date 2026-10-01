@@ -196,13 +196,13 @@ impl<'a> Lexer<'a> {
                 Some(b'x' | b'X' | b'o' | b'O' | b'b' | b'B')
             )
         {
-            self.bump();
-            let radix_byte = self.bump().unwrap();
-            let radix = match radix_byte {
-                b'x' | b'X' => 16,
-                b'o' | b'O' => 8,
+            let radix = match self.peek_at(1) {
+                Some(b'x' | b'X') => 16,
+                Some(b'o' | b'O') => 8,
                 _ => 2,
             };
+            self.bump();
+            self.bump();
             while matches!(self.peek(), Some(c) if c == b'_' || (c as char).is_digit(radix)) {
                 self.bump();
             }
@@ -275,12 +275,14 @@ impl<'a> Lexer<'a> {
 
     fn lex_identifier(&mut self) -> SyntaxKind {
         let start = self.pos;
-        let first = self.peek().unwrap();
-        if first >= 0x80 {
-            self.bump_char();
-        } else {
-            self.bump();
+        // No `unwrap` on input-derived bytes: this is a trust boundary, and
+        // the caller has already proved a byte exists, so the branch below is
+        // belt and braces rather than the thing keeping the process alive.
+        if self.peek().is_none() {
+            self.error(start, "unexpected end of input");
+            return Error;
         }
+        self.bump_char();
 
         // A Unicode uppercase letter starts an alias just as an ASCII one
         // does. Reading the first character is the only way to know.
@@ -388,7 +390,10 @@ impl<'a> Lexer<'a> {
 
         match self.peek() {
             Some(b'"') | Some(b'\'') => {
-                let quote = self.bump().unwrap();
+                let Some(quote) = self.bump() else {
+                    self.error(start, "unexpected end of input after `:`");
+                    return Error;
+                };
                 // The scan's *result* decides, not the final offset: a
                 // closing quote in the last column leaves `pos == len`,
                 // which is a perfectly closed atom.
@@ -669,12 +674,9 @@ impl<'a> Lexer<'a> {
                         return true;
                     }
                     at_line_start = false;
-                    let b = self.peek().unwrap();
-                    if b >= 0x80 {
-                        self.bump_char()
-                    } else {
-                        self.bump();
-                    }
+                    // `bump_char` is correct for ASCII too, so this needs no
+                    // branch and cannot split a codepoint.
+                    self.bump_char();
                 }
             }
         }
@@ -863,12 +865,7 @@ impl<'a> Lexer<'a> {
                         }
                         continue;
                     }
-                    let b = self.peek().unwrap();
-                    if b >= 0x80 {
-                        self.bump_char()
-                    } else {
-                        self.bump();
-                    }
+                    self.bump_char();
                 }
             }
         }
@@ -1220,6 +1217,18 @@ mod tests {
         assert_eq!(
             kinds("a<<<>>b"),
             [Identifier, Arrow, RBitstring, Identifier]
+        );
+        // `|>>` is not one operator: `arrow_op` is `|>`, so the three bytes
+        // split as the pipe then a bare `>`. A longest-run match would claim
+        // all three, find no such operator, and reject valid input.
+        assert_eq!(kinds("|>>"), [Pipe, Rel]);
+        // And in a real generator, where the `|>` and `>>` are separated.
+        assert_eq!(
+            kinds("for <<chunk::binary-size(n) <- head>>, do: chunk"),
+            [
+                Identifier, LBitstring, Identifier, Type, Identifier, Dual, Identifier, LParen,
+                Identifier, RParen, InMatch, Identifier, RBitstring, Comma, Identifier, Identifier
+            ]
         );
     }
 
