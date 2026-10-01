@@ -11,6 +11,9 @@ license = "Apache-2.0"
 rowan = "0.17"
 # Query invalidation. Per-file syntax, per-module semantics.
 salsa = "0.28"
+# Only the CLI formats JSON, and hand-rolling string escaping is a bug farm.
+# One small formatter beats a derive stack for a fixed output shape.
+serde_json = "1"
 
 [profile.release]
 codegen-units = 1

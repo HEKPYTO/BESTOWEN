@@ -54,6 +54,9 @@ pub struct Lexed<'a> {
     /// Byte offset of each token in `tokens`, plus one past-the-end entry.
     pub offsets: Vec<usize>,
     pub diagnostics: Vec<Diagnostic>,
+    /// Carried over from the lexer so the parser does not rebuild it. `None`
+    /// means no diagnostic was produced, which is the normal case.
+    pub lines: Option<LineIndex>,
 }
 
 impl<'a> Lexed<'a> {
@@ -91,18 +94,64 @@ impl<'a> Lexed<'a> {
     }
 }
 
-/// A user-visible problem. An `Error` node with no diagnostic would be silent,
+/// Maps byte offsets to 1-based line and column.
+///
+/// Built once per file and queried by bisection. Reporting a position by
+/// counting newlines per diagnostic would be O(n) each, and a fuzzed input can
+/// produce thousands of diagnostics, which turns error reporting into O(n^2) --
+/// the exact shape that makes a fuzz target time out.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct LineIndex {
+    /// Byte offset of the first byte of each line. Always begins with 0.
+    starts: Vec<u32>,
+}
+
+impl LineIndex {
+    pub fn new(src: &str) -> Self {
+        let mut starts = vec![0u32];
+        starts.extend(
+            src.bytes()
+                .enumerate()
+                .filter(|(_, b)| *b == b'\n')
+                .map(|(i, _)| i as u32 + 1),
+        );
+        Self { starts }
+    }
+
+    /// 1-based line and column for a byte offset.
+    pub fn line_col(&self, src: &str, offset: usize) -> (u32, u32) {
+        let offset = offset.min(src.len()) as u32;
+        let line = match self.starts.binary_search(&offset) {
+            Ok(i) => i,
+            Err(i) => i.saturating_sub(1),
+        };
+        (line as u32 + 1, offset - self.starts[line] + 1)
+    }
+
+    /// 0-based line index for a byte offset, for callers that want a slice.
+    pub fn line_index(&self, src: &str, offset: usize) -> usize {
+        self.line_col(src, offset).0 as usize - 1
+    }
+}
+
+/// A user-visible problem. An `Error` node with no diagnostic is silent,
 /// which is worse than crashing: the user would believe the code was valid.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Diagnostic {
     pub range: TextRange,
+    /// 1-based.
+    pub line: u32,
+    /// 1-based, counted in bytes. Editors convert; we do not guess widths.
+    pub column: u32,
     pub message: String,
 }
 
 impl Diagnostic {
-    pub fn new(range: TextRange, message: impl Into<String>) -> Self {
+    pub fn new(range: TextRange, line: u32, column: u32, message: impl Into<String>) -> Self {
         Diagnostic {
             range,
+            line,
+            column,
             message: message.into(),
         }
     }

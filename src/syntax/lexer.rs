@@ -22,7 +22,7 @@
 use rowan::{TextRange, TextSize};
 
 use super::kind::SyntaxKind::{self, *};
-use super::token::{Diagnostic, Lexed, Token};
+use super::token::{Diagnostic, Lexed, LineIndex, Token};
 
 pub fn lex(src: &str) -> Lexed<'_> {
     let mut lexer = Lexer::new(src);
@@ -49,6 +49,7 @@ pub fn lex(src: &str) -> Lexed<'_> {
         tokens,
         offsets,
         diagnostics: lexer.diagnostics,
+        lines: lexer.lines,
     }
 }
 
@@ -56,6 +57,8 @@ struct Lexer<'a> {
     src: &'a str,
     pos: usize,
     diagnostics: Vec<Diagnostic>,
+    /// Built on the first diagnostic and handed to the parser afterwards.
+    lines: Option<LineIndex>,
 }
 
 impl<'a> Lexer<'a> {
@@ -64,6 +67,7 @@ impl<'a> Lexer<'a> {
             src,
             pos: 0,
             diagnostics: Vec::new(),
+            lines: None,
         }
     }
 
@@ -114,11 +118,16 @@ impl<'a> Lexer<'a> {
     }
 
     fn error(&mut self, start: usize, message: impl Into<std::string::String>) {
+        // Built on first use, so a file with no diagnostics never pays for it.
+        let lines = self.lines.get_or_insert_with(|| LineIndex::new(self.src));
+        let (line, column) = lines.line_col(self.src, start);
         self.diagnostics.push(Diagnostic::new(
             TextRange::new(
                 TextSize::from(start as u32),
                 TextSize::from(self.pos as u32),
             ),
+            line,
+            column,
             message,
         ));
     }
@@ -1219,8 +1228,10 @@ mod tests {
             [Identifier, Arrow, RBitstring, Identifier]
         );
         // `|>>` is not one operator: `arrow_op` is `|>`, so the three bytes
-        // split as the pipe then a bare `>`. A longest-run match would claim
-        // all three, find no such operator, and reject valid input.
+        // split as the pipe then a bare `>`. Elixir's own tokenizer is greedy
+        // left-to-right and agrees; `<<a |>> b>>` is a syntax error there
+        // ("error: syntax error before: '>'"), so this asserts the split, not
+        // a form we are failing to support.
         assert_eq!(kinds("|>>"), [Pipe, Rel]);
         // And in a real generator, where the `|>` and `>>` are separated.
         assert_eq!(

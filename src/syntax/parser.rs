@@ -33,7 +33,7 @@ use rowan::{
 use super::kind::InfixClass;
 use super::kind::SyntaxKind::{self, *};
 use super::lexer::lex;
-use super::token::Diagnostic;
+use super::token::{Diagnostic, LineIndex};
 
 /// The parse result. `green` is what an incremental query caches; `syntax` is
 /// the same tree with a cursor API for L3 to walk.
@@ -91,6 +91,9 @@ struct Parser<'a> {
     /// quoted block is a macro call, not a definition, and must not produce
     /// a `Def` node.
     quote_depth: usize,
+    /// Adopted from the lexer so a file with diagnostics builds its line
+    /// index once, not once per layer.
+    lines: Option<LineIndex>,
 
     /// True where `->` terminates the construct rather than acting as an
     /// operator: a `fn` parameter list, and an attribute value, whose clause
@@ -143,6 +146,7 @@ impl<'a> Parser<'a> {
             emitted: 0,
             builder: GreenNodeBuilder::new(),
             diagnostics: lexed.diagnostics,
+            lines: lexed.lines,
         }
     }
 
@@ -245,6 +249,12 @@ impl<'a> Parser<'a> {
     /// extent is not known until the children are parsed. If `f` consumes
     /// nothing the checkpoint is simply dropped, so no empty node appears.
     fn wrap(&mut self, kind: SyntaxKind, f: impl FnOnce(&mut Self)) {
+        // Trivia before a node belongs *before* the node. The builder writes
+        // trivia lazily, just before the next significant token, so without
+        // this flush the whitespace and the newline of the previous line land
+        // inside the node's own range. Every downstream range -- hover,
+        // goto-definition, a diagnostic -- would then start on the wrong line.
+        self.flush();
         let cp: Checkpoint = self.builder.checkpoint();
         let before = self.emitted;
         f(self);
@@ -273,12 +283,22 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn report(&mut self, from: usize, message: impl Into<std::string::String>) {
-        let to = self.offset().max(from);
+    /// One place that builds a diagnostic, so every one carries a line and a
+    /// column and shares the one line index.
+    fn push_diagnostic(&mut self, from: usize, to: usize, message: impl Into<std::string::String>) {
+        let lines = self.lines.get_or_insert_with(|| LineIndex::new(self.src));
+        let (line, column) = lines.line_col(self.src, from);
         self.diagnostics.push(Diagnostic::new(
             TextRange::new(TextSize::from(from as u32), TextSize::from(to as u32)),
+            line,
+            column,
             message,
         ));
+    }
+
+    fn report(&mut self, from: usize, message: impl Into<std::string::String>) {
+        let to = self.offset().max(from);
+        self.push_diagnostic(from, to, message);
     }
 
     // ---- recovery -----------------------------------------------------
@@ -344,10 +364,7 @@ impl<'a> Parser<'a> {
             }
         });
         let to = self.src.len();
-        self.diagnostics.push(Diagnostic::new(
-            TextRange::new(TextSize::from(from as u32), TextSize::from(to as u32)),
-            message,
-        ));
+        self.push_diagnostic(from, to, message);
     }
 
     // ---- file ---------------------------------------------------------
@@ -1259,6 +1276,53 @@ end
                 .iter()
                 .map(|d| &d.message)
                 .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn diagnostics_point_at_the_right_line_and_column() {
+        // An LSP client renders a diagnostic at `line`/`column`. If either is
+        // wrong the user is shown an error somewhere they did not write it,
+        // which is worse than not reporting it.
+        for (src, want_line) in [
+            ("defmodule A do\n  @x \"unterminated\nend\n", 2),
+            ("x = 1\ny = \"oops\n", 2),
+            ("a\n  b = ~r/noend\n", 2),
+            // An unterminated block is reported where `end` was expected,
+            // which is right after the last real token -- not on the line
+            // after it, which is where a naive "current line" would put it.
+            ("defmodule A do\n  def f do\n    case x do\n", 3),
+        ] {
+            let parse = parse_str(src);
+            let d = parse
+                .diagnostics
+                .first()
+                .unwrap_or_else(|| panic!("no diagnostic for {src:?}"));
+            assert_eq!(d.line, want_line, "wrong line for {src:?}: {d:?}");
+            assert!(d.column >= 1, "column is 1-based, got {}", d.column);
+            assert!(
+                u32::from(d.range.end()) <= src.len() as u32,
+                "range runs past the end of {src:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_long_file_reports_positions_correctly() {
+        // The line index is built once and queried by bisection. A file long
+        // enough to exercise that is where an off-by-one would hide.
+        let mut src = std::string::String::new();
+        for i in 0..500 {
+            src.push_str(&format!("defmodule M{i} do\n  @doc \"d{i}\"\nend\n\n"));
+        }
+        let broken = format!("{src}defmodule Broken do\n  @x \"unterminated\nend\n");
+        let lines = broken.matches('\n').count() as u32;
+        let parse = parse_str(&broken);
+        let d = parse.diagnostics.last().expect("expected a diagnostic");
+        assert_eq!(
+            d.line,
+            lines + 1,
+            "wrong line in a {lines}-line file: {d:?}"
         );
     }
 }
