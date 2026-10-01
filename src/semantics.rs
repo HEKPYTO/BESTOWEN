@@ -735,6 +735,167 @@ impl DefEntry {
     }
 }
 
+// ---------------------------------------------------------------------------
+// StructIndex (roadmap 2.2) and ImportGraph (roadmap 2.4)
+// ---------------------------------------------------------------------------
+
+/// Struct definitions across a workspace, keyed by module name.
+///
+/// The key is the module, not the struct name: `%Foo{}` is written `Foo`
+/// even when the module is `MyApp.Foo`. Keeping the two apart is the whole
+/// reason a struct index exists.
+#[derive(Clone, Debug, Default)]
+pub struct StructIndex {
+    pub structs: Vec<StructDef>,
+}
+
+#[derive(Clone, Debug)]
+pub struct StructDef {
+    /// Fully qualified module that owns the struct.
+    pub module: String,
+    /// Fields, merged across every `defstruct` in the module.
+    pub fields: Vec<String>,
+}
+
+impl StructIndex {
+    pub fn from_index(index: &ModuleIndex) -> Self {
+        let structs = index
+            .modules
+            .iter()
+            .filter(|m| m.struct_declarations > 0)
+            .map(|m| StructDef {
+                module: m.name.clone(),
+                fields: dedup_preserving_order(&m.structs),
+            })
+            .collect();
+        Self { structs }
+    }
+
+    pub fn fields_of(&self, module: &str) -> Option<&[String]> {
+        self.structs
+            .iter()
+            .find(|s| s.module == module)
+            .map(|s| s.fields.as_slice())
+    }
+
+    /// Is `field` declared on `%Module{}`?
+    ///
+    /// `__struct__` is always present on every struct and is not something a
+    /// user writes, but excluding it here would make `Map.keys(%Foo{})` look
+    /// wrong to a reader of this function.
+    pub fn has_field(&self, module: &str, field: &str) -> bool {
+        self.fields_of(module)
+            .is_some_and(|f| f.iter().any(|x| x == field))
+    }
+}
+
+/// One edge of the import graph: `from` does `kind` to `target`.
+///
+/// `target` is the name *as written*. Resolving it through the declaring
+/// file's `AliasTable` is the caller's job, because the same short name means
+/// different modules in different files and only that file knows which.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportEdge {
+    pub from: String,
+    pub kind: DirectiveKind,
+    pub target: String,
+    pub line: u32,
+}
+
+impl ImportEdge {
+    /// Imports and requires bring names into scope; `use` runs the module's
+    /// macro-expansion code and is what creates the implicit functions a
+    /// reader expects to find.
+    pub fn is_binding(&self) -> bool {
+        matches!(
+            self.kind,
+            DirectiveKind::Import | DirectiveKind::Require | DirectiveKind::Use
+        )
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ImportGraph {
+    pub edges: Vec<ImportEdge>,
+}
+
+impl ImportGraph {
+    pub fn from_index(index: &ModuleIndex) -> Self {
+        let mut edges = Vec::new();
+        for module in &index.modules {
+            // Only the directives written in this module's own body. A nested
+            // module's imports belong to it, not to its parent.
+            for directive in &index.directives {
+                if directive.target.is_empty() || directive.kind == DirectiveKind::Alias {
+                    continue;
+                }
+                let owned = nearest_module_of(directive.range, index);
+                if owned.as_deref() != Some(module.name.as_str()) {
+                    continue;
+                }
+                edges.push(ImportEdge {
+                    from: module.name.clone(),
+                    kind: directive.kind,
+                    target: directive.target.clone(),
+                    line: directive.line,
+                });
+            }
+        }
+        Self { edges }
+    }
+
+    /// Every edge pointing at `module`, whatever wrote it.
+    ///
+    /// Returns a `Vec` rather than an iterator. These are cold lookups on a
+    /// workspace index, and an iterator here would drag two lifetimes
+    /// through the signature for nothing.
+    pub fn importers_of(&self, module: &str) -> Vec<&ImportEdge> {
+        self.edges.iter().filter(|e| e.target == module).collect()
+    }
+
+    /// Every module `module` imports, requires or uses.
+    pub fn imports_of(&self, module: &str) -> Vec<&ImportEdge> {
+        self.edges.iter().filter(|e| e.from == module).collect()
+    }
+
+    /// The modules that pull `module` into scope, deduplicated.
+    pub fn bound_by(&self, module: &str) -> Vec<String> {
+        let mut seen: Vec<String> = Vec::new();
+        for edge in self.importers_of(module) {
+            if edge.is_binding() && !seen.contains(&edge.from) {
+                seen.push(edge.from.clone());
+            }
+        }
+        seen
+    }
+}
+
+/// Which module in `index` a byte range falls inside.
+fn nearest_module_of(offset: rowan::TextRange, index: &ModuleIndex) -> Option<String> {
+    let mut best: Option<(&ModuleDef, u32)> = None;
+    for module in &index.modules {
+        if module.range.contains_range(offset) {
+            let width = u32::from(module.range.end() - module.range.start());
+            let current = best.map(|(_, w)| w).unwrap_or(u32::MAX);
+            if width < current {
+                best = Some((module, width));
+            }
+        }
+    }
+    best.map(|(m, _)| m.name.clone())
+}
+
+/// Deduplicate while keeping the order fields were written in.
+fn dedup_preserving_order(items: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(items.len());
+    for item in items {
+        if !out.iter().any(|x| x == item) {
+            out.push(item.clone());
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1023,5 +1184,80 @@ mod tests {
             index.find("Missing", "run", 1).is_none(),
             "an undeclared module must not resolve"
         );
+    }
+
+    // ---- StructIndex and ImportGraph ------------------------------------
+
+    #[test]
+    fn struct_fields_are_keyed_by_module_not_by_struct_name() {
+        // `%Foo{}` is written `Foo` even though the module is `MyApp.Foo`.
+        let index = index_of("defmodule MyApp.Foo do\n  defstruct [:id, :name]\nend\n");
+        let structs = StructIndex::from_index(&index);
+        assert_eq!(structs.structs.len(), 1);
+        assert_eq!(structs.structs[0].module, "MyApp.Foo");
+        assert!(structs.has_field("MyApp.Foo", "id"));
+        assert!(!structs.has_field("MyApp.Foo", "nope"));
+        assert!(
+            !structs.has_field("Foo", "id"),
+            "the short name is not the key"
+        );
+    }
+
+    #[test]
+    fn a_module_without_defstruct_declares_no_struct() {
+        let index = index_of("defmodule A do\n  def f, do: :ok\nend\n");
+        assert!(StructIndex::from_index(&index).structs.is_empty());
+    }
+
+    #[test]
+    fn duplicate_fields_across_two_defstructs_are_merged_once() {
+        let index = index_of("defmodule A do\n  defstruct [:a, :b]\n  defstruct [:b, :c]\nend\n");
+        let structs = StructIndex::from_index(&index);
+        assert_eq!(structs.fields_of("A").unwrap(), ["a", "b", "c"]);
+        // Two declarations, one struct.
+        assert_eq!(structs.structs.len(), 1);
+    }
+
+    #[test]
+    fn import_edges_point_from_the_module_that_wrote_them() {
+        let src = "defmodule A do\n  import Enum, only: [map: 1]\n  require Logger\n  use GenServer\n  alias Foo.Bar\nend\n";
+        let graph = ImportGraph::from_index(&index_of(src));
+        // `alias` is not an import edge; it is a renaming.
+        assert_eq!(graph.edges.len(), 3);
+        assert!(graph.edges.iter().all(|e| e.from == "A"));
+        let kinds: Vec<DirectiveKind> = graph.edges.iter().map(|e| e.kind).collect();
+        assert!(kinds.contains(&DirectiveKind::Import));
+        assert!(kinds.contains(&DirectiveKind::Require));
+        assert!(kinds.contains(&DirectiveKind::Use));
+        assert_eq!(graph.imports_of("A").len(), 3);
+        assert_eq!(graph.importers_of("Enum").len(), 1);
+    }
+
+    #[test]
+    fn a_nested_modules_import_belongs_to_the_nested_module() {
+        // Attributing an inner module's `use` to its parent is the kind of
+        // wrong answer that makes `goto_definition` land in the wrong file.
+        let src = "defmodule Outer do\n  use GenServer\n  defmodule Inner do\n    use Supervisor\n  end\nend\n";
+        let graph = ImportGraph::from_index(&index_of(src));
+        let mut froms: Vec<&str> = graph.edges.iter().map(|e| e.from.as_str()).collect();
+        froms.sort_unstable();
+        assert_eq!(froms, ["Outer", "Outer.Inner"]);
+        assert_eq!(graph.importers_of("Supervisor")[0].from, "Outer.Inner");
+    }
+
+    #[test]
+    fn importers_are_reported_once_even_with_several_imports() {
+        let src = "defmodule A do\n  import Enum\n  import String\n  use GenServer\nend\n";
+        let graph = ImportGraph::from_index(&index_of(src));
+        let bound = graph.bound_by("GenServer");
+        assert_eq!(bound, ["A"], "one module, however many ways it imports");
+    }
+
+    #[test]
+    fn an_empty_graph_answers_nothing_rather_than_failing() {
+        let graph = ImportGraph::from_index(&index_of("x = 1\n"));
+        assert!(graph.edges.is_empty());
+        assert!(graph.importers_of("Anything").is_empty());
+        assert!(graph.bound_by("Anything").is_empty());
     }
 }
