@@ -199,21 +199,15 @@ impl<'a> Parser<'a> {
     /// `bind_quoted: [...]` cannot be mistaken for the block opener, and stops
     /// at the first `end`, `;` or EOF. The bound keeps a stray identifier
     /// named `quote` from scanning the rest of the file.
+    ///
+    /// There is deliberately no newline bail. One was written and removed
+    /// because it was measured to change nothing: with `quote x` followed by a
+    /// `defmodule` on the next line, the same definitions are indexed with and
+    /// without it, in a `def` body and at module-body level alike. A bound no
+    /// input distinguishes is a bound no test can cover.
     fn quote_block_follows(&self) -> bool {
         let mut depth = 0i32;
         for n in 1..64usize {
-            // A quote's options cannot cross a line. Without this bail a bare
-            // `quote x` on one line would scan into the next construct and read
-            // its `do` as the block opener, which is how a file with a
-            // variable named `quote` would lose its module body. This is the
-            // same rule `can_start_call_arg` uses to end a no-parens call.
-            //
-            // A newline right after a comma is a continuation, not an end:
-            // `quote bind_quoted: [opts: opts],\n  generated: true do` is one
-            // construct spread over two lines.
-            if self.line_start_at(n) && !(n > 1 && self.kind_at(n - 1) == Comma) {
-                return false;
-            }
             match self.kind_at(n) {
                 LParen | LBracket | LCurly | LBitstring => depth += 1,
                 RParen | RBracket | RCurly => depth = (depth - 1).max(0),
@@ -223,13 +217,6 @@ impl<'a> Parser<'a> {
             }
         }
         false
-    }
-
-    fn line_start_at(&self, n: usize) -> bool {
-        self.sig_line_start
-            .get(self.pos + n)
-            .copied()
-            .unwrap_or(true)
     }
 
     /// True for the keywords that introduce a module body.
@@ -1505,12 +1492,12 @@ end
         );
     }
 
-    /// Options may wrap onto the next line, and `quote` may be a variable.
+    /// Two shapes the `quote ... do` scan has to get right.
     ///
-    /// The scan that recognises `quote ... do` stops at a newline, because
-    /// otherwise a bare `quote x` on one line would reach into the next
-    /// construct and read its `do`. A newline directly after a comma is a
-    /// continuation, so a wrapped option list is still one construct.
+    /// An option list may wrap onto the next line, and `quote` is an ordinary
+    /// identifier a function may take as a parameter. Both reach the same
+    /// scan, so both pin it: disabling that scan fails this test and
+    /// `a_quote_with_options_keeps_its_body_opaque`.
     #[test]
     fn quote_options_may_wrap_and_quote_may_be_a_variable() {
         for (label, src) in [
