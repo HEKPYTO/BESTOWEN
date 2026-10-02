@@ -34,7 +34,17 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         let name = entry.file_name().to_string_lossy().into_owned();
         if matches!(
             name.as_str(),
-            ".git" | "deps" | "_build" | "node_modules" | ".expert" | ".elixir_ls"
+            // `.muse` holds agent worktrees: full copies of the same files, so
+            // including them doubled the corpus and drew every probe from
+            // duplicate trees rather than the real ones.
+            ".git"
+                | "deps"
+                | "_build"
+                | "node_modules"
+                | ".expert"
+                | ".elixir_ls"
+                | ".muse"
+                | "worktrees"
         ) {
             continue;
         }
