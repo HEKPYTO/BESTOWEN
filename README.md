@@ -38,11 +38,18 @@ real Elixir corpus for parse failures and byte loss (skipped unless
 the SARIF output against what the schema requires; `scripts/validate-sarif.sh`
 runs `ajv` against the published draft-07 schema for the rest.
 
-Not built: the differential harness against `expert` (roadmap 3.9), the fuzz
-target (4.1), and the committed benchmark script (5.5). **No comparison
-against any other tool has been run**, so this README makes no parity, ranking
-or speed claim about one, and `expert` may well handle macros better than this
-does — it runs inside the Elixir compiler, and this does not.
+Built since: a `cargo-fuzz` target for the parser (4.1) and a differential
+harness against `expert` (3.9). **The harness exists; the parity bar is not
+met.** Measured on a committed 7-module fixture it reports 20 of 26 probes
+agreeing on the full result set (76.9%), and 20 of 24 (83.3%) under the
+exclusion rule in `docs/spec/testing.md`. The bar is 95%. No parity number on
+a real corpus has been measured yet, so that 83.3% describes a fixture, not
+the language.
+
+**No comparison against any other tool has been run at corpus scale**, so this
+README makes no parity, ranking or speed claim about one, and `expert` may well
+handle macros better than this does — it runs inside the Elixir compiler, and
+this does not.
 
 ## Benchmarks
 
@@ -58,6 +65,7 @@ code; it is read from an absolute path and never committed.
 | Files parsed with an error | **2.40%** | The same sweep, counting files that contain an `ErrorNode`. The bar is ≤ 5% of files, and `tests/corpus.rs` asserts it |
 | Warm edit, LSP end to end | **594.542 µs** | `didChange` written to the release `bestowen` binary over stdio, timed to the matching `publishDiagnostics` arriving — the round trip `tests/lsp.rs` measures, taken against this corpus |
 | Warm edit, query layer | **49.5 µs** | The same one-character edit, timed at the salsa query boundary instead of across the protocol |
+| Semantic findings on valid code | **205** across 327 files | `reports_semantic_diagnostics` in `tests/corpus.rs`. Not a speed number but a correctness one: each finding is a function reported as undefined that exists in the file. This was 248 before `b4bf984`, which read a definition's arity from the first parenthesised group in its *body* rather than its head — 43 findings, ~17%, were false positives created by that one defect |
 
 Machine: Apple M2, 8 cores, 24 GiB, macOS 26.5.1. The host was heavily loaded
 throughout — load average around 60 — so read every number as an upper bound,
