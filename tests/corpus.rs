@@ -369,30 +369,25 @@ fn parses_the_corpus_without_losing_a_byte() {
     }
     assert!(
         index_mismatches.is_empty(),
-        "the semantic layer disagrees with the tree or the source: {index_mismatches:?}"
+        "the semantic layer disagrees with the tree or the source: \
+         {index_mismatches:?}"
     );
     assert!(
         structural_problems_found.is_empty(),
         "node ranges disagree with their children, so hover and SARIF would \
          point at the wrong text: {structural_problems_found:?}"
     );
-    // Two different claims, only one of which this harness can decide exactly.
-    //
-    // Asserted: the tree and the semantic index agree with each other. Both are
-    // derived from the same tree, so this is an exact comparison and a
-    // regression in it is a real defect.
+    // The tree must account for the definitions the source text declares. This
+    // is the only leg that catches a *tree* that is wrong, as opposed to an
+    // index that disagrees with a correct tree, so it stays asserted even
+    // though the raw-text side is an approximate second source of truth.
     assert!(
-        index_mismatches.is_empty(),
-        "the semantic layer disagrees with the tree or the source: {index_mismatches:?}"
+        shape_mismatches.is_empty(),
+        "the tree does not account for the definitions the source declares, \
+         which would leave the semantic layer's ModuleIndex empty: {shape_mismatches:?}"
     );
-    // Reported, not asserted: the count of `defmodule`/`def` lines in the raw
-    // text, compared against the nodes the tree built. Matching needs the text
-    // to agree with the lexer about where literals start and end, which is a
-    // second, weaker source of truth. On the owner corpus it disagrees by a
-    // line here and there in files that embed Elixir in a sigil; the tree and
-    // the index agree with each other in those files, so the disagreement is
-    // the counter's, not the parser's. Asserting it would make the suite red on
-    // correct code.
+    // Reported only: the raw-text line count beside the node count, so a drift
+    // between them is visible even while the exact legs above pass.
     eprintln!("  source-text lines:  {src_lines_total} (tree {defs})");
 }
 
