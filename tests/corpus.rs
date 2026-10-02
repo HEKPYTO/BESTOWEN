@@ -795,3 +795,44 @@ fn reports_semantic_diagnostics() {
     let unknown = found.len() - duplicates;
     eprintln!("  duplicates: {duplicates}, unknown functions: {unknown}");
 }
+
+/// A definition nested inside a `case` clause in a module body.
+///
+/// This is the standard conditional-compilation idiom. Phoenix's installer uses
+/// it: `phx_new/generator.ex` puts three `defp` definitions in the clauses of
+/// `case @phoenix_version do`, and all three are ordinary definitions the
+/// engine must see.
+///
+/// Found on the 1249-file scale corpus: the tree builds 43 `Def` nodes there
+/// against 46 declared. The vendor file is deliberately not committed, since
+/// the corpus is private; this is the minimal shape instead.
+///
+/// **This currently fails.** The parser builds no `Def` node for a definition
+/// under a `CaseClause`, and reports *zero diagnostics* — so the file looks
+/// valid while every definition in it is invisible to goto-definition,
+/// references, hover and documentSymbol. That silence is what makes it
+/// dangerous: a linter that finds nothing in a file it cannot read is worse
+/// than one that reports an error.
+///
+/// Ignored so `cargo test` stays green and this stays visible. Run with
+/// `cargo test --test corpus -- --ignored`.
+#[test]
+#[ignore = "known defect: Def nodes under a CaseClause are dropped, with no diagnostic"]
+fn a_definition_inside_a_case_clause_is_a_definition() {
+    let src = "defmodule CaseDef do\n  case :a do\n    :a ->\n      defp branch, do: 1\n\n    _ ->\n      defp other, do: 2\n  end\nend\n";
+    let parse = parse_str(src);
+    assert_eq!(
+        parse.diagnostics.len(),
+        0,
+        "the fixture is valid Elixir and must parse without diagnostics"
+    );
+    let defs = parse
+        .syntax
+        .descendants()
+        .filter(|n| n.kind() == SyntaxKind::Def)
+        .count();
+    assert_eq!(
+        defs, 2,
+        "both clauses declare a definition; a case clause is not a scope boundary"
+    );
+}
