@@ -53,6 +53,29 @@ own exclusion for quote/unquote and macro-expansion probes is applied. The
 fixture is no longer red, so the test runs in the ordinary suite instead of
 behind `--ignored`.
 
+### Getting `expert` to answer on a corpus
+
+Three things bite, in order, and each cost a failed run:
+
+1. **The root must be a Mix project.** A directory of loose `.ex` files parses
+   for this engine but gives `expert` no project node, so it never answers and
+   the capture reports "the project build did not finish". Point `--fixture` at
+   the project root, not at its `lib/`.
+2. **Deps must be present.** A fresh clone has `mix.exs` and `mix.lock` but no
+   `deps/` or `_build/`, and the build cannot finish without them.
+3. **Hex needs a clean `HEX_HOME`.** A stale OAuth token in `~/.hex/hex.config`
+   fails the whole fetch with "Failed to exchange API key for OAuth token".
+
+```sh
+git clone --depth 1 https://github.com/elixir-ecto/ecto /tmp/ecto
+mkdir -p /tmp/hex
+cd /tmp/ecto && HEX_HOME=/tmp/hex mix deps.get && HEX_HOME=/tmp/hex mix compile
+```
+
+The first `expert` run on a machine also builds its ElixirSense engine into
+`~/Library/Caches/expert`; that is minutes, and it is why the log line says the
+build did not finish when it is only slow.
+
 **This is the committed fixture, not a corpus.** Roadmap 3.9's bar is stated for
 the owner corpus. No corpus-level oracle is checked in -- `expert`'s answers for
 one were captured to `/tmp` and did not survive -- so the corpus figure is
