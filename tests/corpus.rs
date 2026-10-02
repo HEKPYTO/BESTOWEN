@@ -28,8 +28,19 @@ use bestowen::syntax::{parse_str, SyntaxKind};
 fn roots() -> Vec<PathBuf> {
     match std::env::var("BESTOWEN_CORPUS") {
         Err(_) => {
-            eprintln!("BESTOWEN_CORPUS unset; corpus test skipped");
-            Vec::new()
+            // Falling back to the committed Elixir fixture rather than
+            // returning empty. Returning empty made every corpus test `return`
+            // immediately, which `cargo test` reports as *passed* — so CI was
+            // green while parsing nothing at all, and the strongest property
+            // the suite has was never exercised on a push. A test that cannot
+            // run must be visible as not-run, never as passed.
+            let fixture =
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/fixture");
+            eprintln!(
+                "BESTOWEN_CORPUS unset; using the committed fixture at {}",
+                fixture.display()
+            );
+            vec![fixture]
         }
         Ok(v) => v
             .split(':')
@@ -84,7 +95,7 @@ fn declares_module(line: &str) -> bool {
 /// Does this source line open a definition?
 fn declares_def(line: &str) -> bool {
     let t = line.trim_start();
-    [
+    let Some(keyword) = [
         "def ",
         "defp ",
         "defmacro ",
@@ -95,8 +106,40 @@ fn declares_def(line: &str) -> bool {
         "defstruct ",
         "defexception ",
     ]
-    .iter()
-    .any(|k| t.starts_with(k))
+    .into_iter()
+    .find(|k| t.starts_with(k)) else {
+        return false;
+    };
+    // `for {{n, a}, defs} <- specs, def <- defs do` names a generator `def`.
+    // The keyword opens a match, not a definition, so counting it here let the
+    // tree invent the same phantom definition and the two agreed on a lie.
+    !t[keyword.len()..].trim_start().starts_with("<-")
+}
+
+/// The oracle is the independent check the tree is measured against, so it
+/// has to be pinned: loosening it would let a wrong tree pass unnoticed.
+#[test]
+fn the_textual_oracle_distinguishes_a_definition_from_a_generator() {
+    for line in [
+        "def fetch(x), do: x",
+        "  def f(a), do: :a",
+        "defp helper(a)",
+        "defstruct [:a]",
+        "defmacro m(x), do: x",
+        "defguard is_thing(x) when is_atom(x)",
+    ] {
+        assert!(declares_def(line), "{line:?} declares a definition");
+    }
+    // A `for` generator may be named `def`. Counting it here matched the
+    // parser, which also read it as a definition, so the two agreed on a
+    // function the source never declares.
+    for line in ["def <- defs do", "      def <- defs do", "defp <- defs do"] {
+        assert!(
+            !declares_def(line),
+            "{line:?} is a comprehension generator, not a definition"
+        );
+    }
+    assert!(!declares_def("x = 1"), "an assignment declares nothing");
 }
 
 #[test]
@@ -408,7 +451,17 @@ fn parses_the_corpus_without_losing_a_byte() {
 /// inject a syntax error into real corpus files and re-parse. A
 /// parser that only works on valid input is useless in an editor, and the
 /// only way to know is to break real files rather than hand-written ones.
+/// Ignored by default: it needs five corpus files over 400 bytes containing
+/// `)`, `]`, `do` and `end`, and the only fixture checked in is a seven-module
+/// Mix project too small to satisfy that.
+///
+/// It is ignored rather than allowed to pass vacuously. Growing a synthetic
+/// fixture until it clears the bar would be worse than not running: the
+/// roadmap records that synthetic fixtures never find real parse failures, and
+/// this test exists precisely to find them. Set `BESTOWEN_CORPUS` to real code
+/// and run it with `--ignored`.
 #[test]
+#[ignore = "needs BESTOWEN_CORPUS: the checked-in fixture is too small to exercise error tolerance"]
 fn survives_injected_syntax_errors_in_real_files() {
     let roots = roots();
     if roots.is_empty() {
