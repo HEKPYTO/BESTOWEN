@@ -436,17 +436,32 @@ impl<'a> Lexer<'a> {
                 }
                 Atom
             }
-            // `:<>`, `:|>`, `:===`, `:+`. An operator atom runs to the end of
-            // the operator run, so `:<>` is one atom rather than an atom
-            // followed by a dangling `>`. Taking a single operator byte
-            // would also mis-lex `x = :+ ++ y` as `:`, `+`, `+`, `+`.
+            // An operator atom: `:<=`, `:|>`, `:+`, `:@`, `:%{}`. Classified
+            // with the same table the operators use, rather than a second
+            // list of operator bytes -- that list silently omitted `@` and
+            // `%`, so `:@` and `:%{}` were rejected as invalid atoms. Both are
+            // ordinary in AST-matching code, where `{:@, _, _}` appears
+            // throughout.
+            //
+            // The run runs to the end of the operator, so `:<>` is one atom
+            // rather than an atom followed by a dangling `>`.
             Some(_) => {
-                let width = self.operator_run_width();
-                if width == 1 && !is_operator_byte(self.peek().unwrap_or(0)) {
+                let run = self.rest().as_bytes();
+                let width = (1..=4.min(run.len()))
+                    .rev()
+                    .find(|&n| classify_operator(&run[..n]).is_some());
+                let Some(width) = width else {
                     self.error(start, "invalid atom literal");
                     return Error;
-                }
+                };
+                // `:%{}` is one atom, not the atom `:%` followed by a
+                // brace. AST-matching code spells the empty map this way often
+                // enough that getting it wrong shows up in real code.
+                let braces = run.get(width..width + 2) == Some(b"{}");
                 self.pos += width;
+                if braces {
+                    self.pos += 2;
+                }
                 Atom
             }
             None => {
@@ -953,19 +968,6 @@ impl<'a> Lexer<'a> {
         }
         Error
     }
-
-    /// Longest run of operator bytes at the cursor, whether or not the run
-    /// is a real operator. Used for operator atoms, where `:===` must lex as
-    /// one token.
-    fn operator_run_width(&self) -> usize {
-        self.rest()
-            .as_bytes()
-            .iter()
-            .take(4)
-            .take_while(|b| is_operator_byte(**b))
-            .count()
-            .max(1)
-    }
 }
 
 /// Map an operator spelling to its grammar class, or `None` if the bytes are
@@ -1413,5 +1415,32 @@ mod tests {
         // unsliceable, which panics on the next `.text()` call.
         let l = lex("héllo = 1");
         assert_eq!(l.text(0), "héllo");
+    }
+
+    #[test]
+    fn every_operator_is_usable_as_an_atom() {
+        // Regression from the 1249-file scale sweep. The atom path had its own
+        // list of "operator bytes" that omitted `@` and `%`, so `:@` and
+        // `:%{}` were rejected -- and `{:@, _, _}` is how AST-matching code
+        // spells a module attribute. It now classifies through the same table
+        // the operators use, so the two cannot drift apart again.
+        for atom in [
+            ":@", // `%{}` is one atom: the empty map.
+            ":%{}", ":<=", ":|>", ":===", ":+", ":<>", ":&&&", ":|||", ":..//", ":<|>",
+        ] {
+            let lexed = lex(atom);
+            assert_eq!(
+                lexed.kind(0),
+                Atom,
+                "{atom} should lex as one atom, got {:?} {:?}",
+                lexed.kind(0),
+                lexed.diagnostics
+            );
+            assert_eq!(lexed.text(0), atom, "{atom} did not lex as a single token");
+        }
+        assert!(
+            lex("def a({:@, _, _}), do: 1").diagnostics.is_empty(),
+            "an atom-@ pattern must parse"
+        );
     }
 }

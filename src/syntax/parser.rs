@@ -793,6 +793,15 @@ impl<'a> Parser<'a> {
                     self.parse_paren_args();
                 }
             }
+            // A name after a dot may itself be an operator. `Kernel.++/2` is
+            // ordinary Elixir and appears throughout Phoenix, where a
+            // pipeline appends to a list with it.
+            k if k.is_token() && k.as_infix_class().is_some() => {
+                self.bump();
+                if self.at(LParen) && !self.at_line_start() {
+                    self.parse_paren_args();
+                }
+            }
             LParen => {
                 self.wrap(Call, |p| p.parse_paren_args());
             }
