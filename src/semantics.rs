@@ -1231,11 +1231,19 @@ mod tests {
         // The dangerous shape: a real head with a default *and* a body call.
         // `M.add(1, 2)` must not turn `f/1..2` into `f/2..3`.
         let src = "defmodule A do\n  def f(a, b \\\\ 1) do\n    M.add(1, 2)\n  end\nend\n";
-        assert_eq!(arities_of(src, "f"), [1, 2], "the head still defines f/1 and f/2");
+        assert_eq!(
+            arities_of(src, "f"),
+            [1, 2],
+            "the head still defines f/1 and f/2"
+        );
 
         // And a default that is itself a call, with another call in the body.
         let src = "defmodule A do\n  def f(a, b \\\\ g(1, 2)) do\n    M.add(1, 2)\n  end\nend\n";
-        assert_eq!(arities_of(src, "f"), [1, 2], "a call default is still one parameter");
+        assert_eq!(
+            arities_of(src, "f"),
+            [1, 2],
+            "a call default is still one parameter"
+        );
     }
 
     #[test]
@@ -1251,11 +1259,19 @@ mod tests {
                    def l({event, %{name: name}}, state) when event in [:a, :b] do\n\
                      {:noreply, state}\n                   end\n\
                  end\n";
-        assert_eq!(arities_of(src, "f"), [1], "one map pattern is one parameter");
+        assert_eq!(
+            arities_of(src, "f"),
+            [1],
+            "one map pattern is one parameter"
+        );
         assert_eq!(arities_of(src, "g"), [2]);
         assert_eq!(arities_of(src, "h"), [3]);
         assert_eq!(arities_of(src, "k"), [3]);
-        assert_eq!(arities_of(src, "l"), [2], "a guard does not hide the parameter list");
+        assert_eq!(
+            arities_of(src, "l"),
+            [2],
+            "a guard does not hide the parameter list"
+        );
     }
 
     #[test]
