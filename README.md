@@ -128,6 +128,26 @@ here says how this compares to it. And they are not a substitute for the
 roadmap's 50 ms warm-path bar, which is a target for every feature on every
 file, not the two operations timed above.
 
+## Packaging
+
+Verified locally, without publishing anything:
+
+- `cargo package` builds and **compiles the packaged tarball standalone**:
+  67 files, 689 KiB (205 KiB compressed). A crate that cannot build from its
+  own tarball is the commonest release failure, and it does not happen here.
+- The package carries no owner corpus. 75 tracked files, no path outside this
+  repository. The 9 fixture files in it are the committed 7-module differential
+  fixture, which is meant to ship.
+- `Cargo.toml` declares name, version, description and `Apache-2.0`.
+
+Two things are **not** decided, and both are the owner's:
+
+1. **`repository` / `homepage` are unset.** Cargo warns on this, and a published
+   crate without them is worse than an unpublished one. It needs the URL the
+   project will live at, which does not exist yet -- there is no git remote.
+2. **Nothing is tagged or published.** That is the 5.6 gate and it is not
+   taken here.
+
 ## Using it
 
 Nothing is published yet — no release, no package, no registry entry. From a
