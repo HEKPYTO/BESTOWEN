@@ -61,10 +61,10 @@ code; it is read from an absolute path and never committed.
 
 | Measurement | Result | How it was measured |
 |---|---:|---|
-| Cold index of the whole corpus | **234.3 ms** | The corpus sweep in `tests/corpus.rs`, run with `BESTOWEN_CORPUS` pointed at this population: walk, read, lex, parse and index every file, timed around the whole loop. Cold — one run, no warm repeat |
+| Cold index of the whole corpus | **127.5 ms** median (n=7, 119.4-135.7) | The corpus sweep in `tests/corpus.rs`, run with `BESTOWEN_CORPUS` pointed at this population: walk, read, lex, parse and index every file, timed around the whole loop. Cold — one run, no warm repeat |
 | Files parsed with an error | **2.40%** | The same sweep, counting files that contain an `ErrorNode`. The bar is ≤ 5% of files, and `tests/corpus.rs` asserts it |
-| Warm edit, LSP end to end | **101.333 µs** | `didChange` written to the release `bestowen` binary over stdio, timed to the matching `publishDiagnostics` arriving — the round trip `tests/lsp.rs` measures, taken against this corpus |
-| Warm edit, query layer | **64.583 µs** | The same one-character edit, timed at the salsa query boundary instead of across the protocol |
+| Warm edit, LSP end to end | **100.2 µs** median (n=15, 19.0-142.0) | `didChange` written to the release `bestowen` binary over stdio, timed to the matching `publishDiagnostics` arriving — the round trip `tests/lsp.rs` measures, taken against this corpus |
+| Warm edit, query layer | **66.5 µs** median (n=7, 58.4-158.5) | The same one-character edit, timed at the salsa query boundary instead of across the protocol |
 | Semantic findings on valid code | **205** across 327 files | `reports_semantic_diagnostics` in `tests/corpus.rs`. Not a speed number but a correctness one: each finding is a function reported as undefined that exists in the file. This was 248 before `b4bf984`, which read a definition's arity from the first parenthesised group in its *body* rather than its head — 43 findings, ~17%, were false positives created by that one defect |
 
 Machine: Apple M2, 8 cores, 24 GiB, macOS 26.5.1. The host was heavily loaded
@@ -87,11 +87,17 @@ O(project) blow-up rather than proving the bar at scale; the corpus row covers
 scale and the LSP row covers the transport. Neither alone is the roadmap's
 50 ms bar, which is a target for every feature on every file.
 
-These figures are upper bounds and they move with machine load. On a quieter
-run of the same tests the cold index measured 91.2 ms and the query-layer edit
-49.5 µs, against 234.3 ms and 64.583 µs on the loaded run reported above. The
-load average was around 60 for the latter. Report the load with the number, or
-the number is not comparable to anything.
+Every figure is a **median with its observed spread**, never a single run. That
+is not decoration: on one fixture the same test measured 594.5 µs on a heavily
+loaded run and 19 µs on a quiet one, a 30x swing with no code change. A single
+sample from a shared machine is not a measurement, it is a rumour. Run each
+figure several times and publish the range alongside the median, and record the
+load average with it — on a box shared with other users the number without the
+load is not comparable to anything.
+
+The raw samples are reproducible: each row is the output of the committed test
+repeated N times. Roadmap 5.5 folds this into a single script that does the
+repeating and the median for you, so nobody has to remember to.
 
 Two things these numbers are not. They are not a comparison: `expert` was not
 measured on the same corpus, on the same day, by the same script, so nothing
