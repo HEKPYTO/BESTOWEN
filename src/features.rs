@@ -1026,9 +1026,13 @@ mod tests {
     ///
     /// The behaviour below is ours and is deliberate -- a call that only an
     /// import can satisfy is far more often a real call than a mistake. But it
-    /// is a **policy choice, not a fact**, and it is the largest known
-    /// contributor to the parity gap between a simple application and library
-    /// internals. Change it here deliberately if the evidence says so.
+    /// is a **policy choice, not a fact**. It was suspected of being a major
+    /// contributor to the parity gap and that is **refuted**: disabling the
+    /// import fallthrough in `candidate_modules` and re-scoring two corpora
+    /// where `expert` does answer changes nothing — `ecto/lib/ecto` stays at
+    /// 46.2% (18 of 39) and `ecto/repo` stays at 71.4% (40 of 56). The
+    /// divergence from `expert` is real and the behaviour stays, but it costs
+    /// no parity this corpus can see.
     #[test]
     fn a_bare_call_falls_through_to_an_imported_definition() {
         let helper = "defmodule Helper do\n  def shared(x), do: x\nend\n";
