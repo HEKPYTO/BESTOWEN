@@ -617,9 +617,19 @@ mod tests {
 
     #[test]
     fn a_column_past_the_end_of_a_line_clamps_to_that_line() {
+        // LSP positions are 1-based and an editor can send a column past the
+        // end of a line. It must resolve to the end of *that* line, not the
+        // start of the next one, or a request near a line boundary silently
+        // resolves in the wrong place.
         let src = "ab\ncd\n";
         let lines = LineIndex::new(src);
         let offset = lines.offset_of(src, 1, 999) as usize;
-        assert_eq!(&src[offset..], "ab\n");
+        assert_eq!(offset, 2, "clamps to the end of line 1's content");
+        assert!(
+            src[offset..].starts_with('\n'),
+            "still on line 1's terminator"
+        );
+        // And the round trip is what a caller actually does.
+        assert_eq!(lines.line_col(src, offset), (1, 3));
     }
 }
