@@ -158,17 +158,77 @@ use SyntaxKind::*;
 /// The parser indexes its lookahead table off this, and the `is_token` test
 /// below asserts the two stay consistent, so a kind inserted into the middle
 /// of the token range cannot silently escape the table.
+/// `InterpolationOpen` is `#{` opening a hole inside a string literal and
+/// `InterpolationClose` is the `}` closing it. They are tokens of their own
+/// rather than `LCurly`/`RCurly` so a hole cannot be confused with the braces of
+/// a map or a block. `InterpolationOpen` is currently unused: the lexer stops the
+/// string token *at* the `#{`, so the parser detects an opening hole by the
+/// token text rather than by a marker.
 pub const TOKENS: &[SyntaxKind] = &[
-    Whitespace, Comment, Shebang, Int, Float, Char, Atom, String, Charlist, Sigil, Heredoc,
-    Identifier, Alias, Fn, Do, End, After, Else, Catch, Rescue, True, False, Nil, When, And, Or,
-    Not, In, Stab, InMatch, Type, Pipe, Assoc, Capture, Ellipsis, Match, Comp, Rel, Arrow, Xor,
-    Ternary, Concat, Range, Dual, Mult, Power, Unary, At, Dot, Comma, Semicolon, LParen, RParen,
-    LBracket, RBracket, LCurly, RCurly, LBitstring, RBitstring, Percent,
-    // `#{` opening a hole inside a string literal. A token of its own so it
-    // cannot be confused with the `LCurly` of a map or block.
+    Whitespace,
+    Comment,
+    Shebang,
+    Int,
+    Float,
+    Char,
+    Atom,
+    String,
+    Charlist,
+    Sigil,
+    Heredoc,
+    Identifier,
+    Alias,
+    Fn,
+    Do,
+    End,
+    After,
+    Else,
+    Catch,
+    Rescue,
+    True,
+    False,
+    Nil,
+    When,
+    And,
+    Or,
+    Not,
+    In,
+    Stab,
+    InMatch,
+    Type,
+    Pipe,
+    Assoc,
+    Capture,
+    Ellipsis,
+    Match,
+    Comp,
+    Rel,
+    Arrow,
+    Xor,
+    Ternary,
+    Concat,
+    Range,
+    Dual,
+    Mult,
+    Power,
+    Unary,
+    At,
+    Dot,
+    Comma,
+    Semicolon,
+    LParen,
+    RParen,
+    LBracket,
+    RBracket,
+    LCurly,
+    RCurly,
+    LBitstring,
+    RBitstring,
+    Percent,
     InterpolationOpen,
-    // `}` closing that hole.
-    InterpolationClose, Eof, Error,
+    InterpolationClose,
+    Eof,
+    Error,
 ];
 
 impl SyntaxKind {

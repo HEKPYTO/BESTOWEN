@@ -1449,7 +1449,16 @@ mod tests {
         let l = lex(src);
         assert_eq!(
             kinds(src),
-            [String, Percent, LCurly, Identifier, Int, RCurly, InterpolationClose, String],
+            [
+                String,
+                Percent,
+                LCurly,
+                Identifier,
+                Int,
+                RCurly,
+                InterpolationClose,
+                String
+            ],
             "the hole is lexed as code: the map's braces nest and do not close it"
         );
         assert_eq!(l.text(0), r#""pre #{"#, "the string stops at the hole");
