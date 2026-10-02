@@ -1,0 +1,1267 @@
+{
+  "expert_binary": "/tmp/expert-bin/expert",
+  "expert_version": "0.1.11",
+  "fixture": "fixture",
+  "results": [
+    {
+      "kind": "probe",
+      "id": "local/step",
+      "expert": [
+        [
+          "lib/fixture/local_calls.ex",
+          6,
+          4
+        ]
+      ],
+      "bestowen": [
+        [
+          "lib/fixture/local_calls.ex",
+          6,
+          4
+        ]
+      ]
+    },
+    {
+      "kind": "probe",
+      "id": "local/run-outer",
+      "expert": [
+        [
+          "lib/fixture/local_calls.ex",
+          10,
+          4
+        ],
+        [
+          "lib/fixture/local_calls.ex",
+          10,
+          8
+        ],
+        [
+          "lib/fixture/local_calls.ex",
+          14,
+          33
+        ]
+      ],
+      "bestowen": [
+        [
+          "lib/fixture/local_calls.ex",
+          10,
+          4
+        ],
+        [
+          "lib/fixture/local_calls.ex",
+          10,
+          8
+        ],
+        [
+          "lib/fixture/local_calls.ex",
+          14,
+          33
+        ]
+      ]
+    },
+    {
+      "kind": "probe",
+      "id": "local/run-inner",
+      "expert": [
+        [
+          "lib/fixture/local_calls.ex",
+          10,
+          4
+        ],
+        [
+          "lib/fixture/local_calls.ex",
+          10,
+          8
+        ],
+        [
+          "lib/fixture/local_calls.ex",
+          14,
+          33
+        ]
+      ],
+      "bestowen": [
+        [
+          "lib/fixture/local_calls.ex",
+          10,
+          4
+        ],
+        [
+          "lib/fixture/local_calls.ex",
+          10,
+          8
+        ],
+        [
+          "lib/fixture/local_calls.ex",
+          14,
+          33
+        ]
+      ]
+    },
+    {
+      "kind": "probe",
+      "id": "local/run-in-map",
+      "expert": [
+        [
+          "lib/fixture/local_calls.ex",
+          10,
+          4
+        ],
+        [
+          "lib/fixture/local_calls.ex",
+          10,
+          8
+        ],
+        [
+          "lib/fixture/local_calls.ex",
+          14,
+          33
+        ]
+      ],
+      "bestowen": [
+        [
+          "lib/fixture/local_calls.ex",
+          10,
+          4
+        ],
+        [
+          "lib/fixture/local_calls.ex",
+          10,
+          8
+        ],
+        [
+          "lib/fixture/local_calls.ex",
+          14,
+          33
+        ]
+      ]
+    },
+    {
+      "kind": "probe",
+      "id": "local/add-them",
+      "expert": [
+        [
+          "lib/fixture/reporting.ex",
+          21,
+          4
+        ]
+      ],
+      "bestowen": [
+        [
+          "lib/fixture/reporting.ex",
+          21,
+          4
+        ]
+      ]
+    },
+    {
+      "kind": "probe",
+      "id": "local/describe",
+      "expert": [
+        [
+          "lib/fixture/mathy.ex",
+          10,
+          4
+        ]
+      ],
+      "bestowen": [
+        [
+          "lib/fixture/mathy.ex",
+          10,
+          4
+        ]
+      ]
+    },
+    {
+      "kind": "probe",
+      "id": "local/multiply",
+      "expert": [
+        [
+          "lib/fixture/macro_kit.ex",
+          9,
+          6
+        ],
+        [
+          "lib/fixture/mathy.ex",
+          10,
+          24
+        ],
+        [
+          "lib/fixture/reporting.ex",
+          17,
+          4
+        ]
+      ],
+      "bestowen": [
+        [
+          "lib/fixture/macro_kit.ex",
+          9,
+          20
+        ],
+        [
+          "lib/fixture/mathy.ex",
+          10,
+          24
+        ],
+        [
+          "lib/fixture/reporting.ex",
+          17,
+          10
+        ]
+      ]
+    },
+    {
+      "kind": "probe",
+      "id": "local/parts",
+      "expert": [
+        [
+          "lib/fixture/shapes.ex",
+          14,
+          4
+        ]
+      ],
+      "bestowen": [
+        [
+          "lib/fixture/shapes.ex",
+          14,
+          4
+        ]
+      ]
+    },
+    {
+      "kind": "probe",
+      "id": "local/label",
+      "expert": [
+        [
+          "lib/fixture/aliasing.ex",
+          13,
+          4
+        ],
+        [
+          "lib/fixture/reporting.ex",
+          9,
+          4
+        ],
+        [
+          "lib/fixture/shapes.ex",
+          14,
+          10
+        ]
+      ],
+      "bestowen": [
+        [
+          "lib/fixture/aliasing.ex",
+          13,
+          19
+        ],
+        [
+          "lib/fixture/reporting.ex",
+          9,
+          11
+        ],
+        [
+          "lib/fixture/shapes.ex",
+          14,
+          10
+        ]
+      ]
+    },
+    {
+      "kind": "probe",
+      "id": "local/surface",
+      "expert": [
+        [
+          "lib/fixture/aliasing.ex",
+          9,
+          4
+        ],
+        [
+          "lib/fixture/reporting.ex",
+          13,
+          4
+        ],
+        [
+          "lib/fixture/shapes.ex",
+          14,
+          24
+        ]
+      ],
+      "bestowen": [
+        [
+          "lib/fixture/aliasing.ex",
+          9,
+          6
+        ],
+        [
+          "lib/fixture/reporting.ex",
+          13,
+          19
+        ],
+        [
+          "lib/fixture/shapes.ex",
+          14,
+          24
+        ]
+      ]
+    },
+    {
+      "kind": "probe",
+      "id": "local/format",
+      "expert": [
+        [
+          "lib/fixture/interpolated.ex",
+          2,
+          14
+        ],
+        [
+          "lib/fixture/interpolated.ex",
+          14,
+          4
+        ]
+      ],
+      "bestowen": [
+        [
+          "lib/fixture/interpolated.ex",
+          14,
+          4
+        ]
+      ]
+    },
+    {
+      "kind": "probe",
+      "id": "aliased/add",
+      "expert": [
+        [
+          "lib/fixture/aliasing.ex",
+          5,
+          4
+        ],
+        [
+          "lib/fixture/macro_kit.ex",
+          3,
+          6
+        ],
+        [
+          "lib/fixture/macro_user.ex",
+          17,
+          6
+        ],
+        [
+          "lib/fixture/mathy.ex",
+          6,
+          44
+        ],
+        [
+          "lib/fixture/mathy.ex",
+          10,
+          13
+        ],
+        [
+          "lib/fixture/reporting.ex",
+          5,
+          4
+        ]
+      ],
+      "bestowen": [
+        [
+          "lib/fixture/aliasing.ex",
+          5,
+          10
+        ],
+        [
+          "lib/fixture/macro_kit.ex",
+          3,
+          20
+        ],
+        [
+          "lib/fixture/macro_user.ex",
+          17,
+          20
+        ],
+        [
+          "lib/fixture/mathy.ex",
+          6,
+          44
+        ],
+        [
+          "lib/fixture/mathy.ex",
+          10,
+          13
+        ],
+        [
+          "lib/fixture/reporting.ex",
+          5,
+          10
+        ]
+      ]
+    },
+    {
+      "kind": "probe",
+      "id": "aliased/add-reporting",
+      "expert": [
+        [
+          "lib/fixture/aliasing.ex",
+          5,
+          4
+        ],
+        [
+          "lib/fixture/macro_kit.ex",
+          3,
+          6
+        ],
+        [
+          "lib/fixture/macro_user.ex",
+          17,
+          6
+        ],
+        [
+          "lib/fixture/mathy.ex",
+          6,
+          44
+        ],
+        [
+          "lib/fixture/mathy.ex",
+          10,
+          13
+        ],
+        [
+          "lib/fixture/reporting.ex",
+          5,
+          4
+        ]
+      ],
+      "bestowen": [
+        [
+          "lib/fixture/aliasing.ex",
+          5,
+          10
+        ],
+        [
+          "lib/fixture/macro_kit.ex",
+          3,
+          20
+        ],
+        [
+          "lib/fixture/macro_user.ex",
+          17,
+          20
+        ],
+        [
+          "lib/fixture/mathy.ex",
+          6,
+          44
+        ],
+        [
+          "lib/fixture/mathy.ex",
+          10,
+          13
+        ],
+        [
+          "lib/fixture/reporting.ex",
+          5,
+          10
+        ]
+      ]
+    },
+    {
+      "kind": "probe",
+      "id": "aliased/label",
+      "expert": [
+        [
+          "lib/fixture/aliasing.ex",
+          13,
+          4
+        ],
+        [
+          "lib/fixture/reporting.ex",
+          9,
+          4
+        ],
+        [
+          "lib/fixture/shapes.ex",
+          14,
+          10
+        ]
+      ],
+      "bestowen": [
+        [
+          "lib/fixture/aliasing.ex",
+          13,
+          19
+        ],
+        [
+          "lib/fixture/reporting.ex",
+          9,
+          11
+        ],
+        [
+          "lib/fixture/shapes.ex",
+          14,
+          10
+        ]
+      ]
+    },
+    {
+      "kind": "probe",
+      "id": "aliased/surface",
+      "expert": [
+        [
+          "lib/fixture/aliasing.ex",
+          9,
+          4
+        ],
+        [
+          "lib/fixture/reporting.ex",
+          13,
+          4
+        ],
+        [
+          "lib/fixture/shapes.ex",
+          14,
+          24
+        ]
+      ],
+      "bestowen": [
+        [
+          "lib/fixture/aliasing.ex",
+          9,
+          6
+        ],
+        [
+          "lib/fixture/reporting.ex",
+          13,
+          19
+        ],
+        [
+          "lib/fixture/shapes.ex",
+          14,
+          24
+        ]
+      ]
+    },
+    {
+      "kind": "probe",
+      "id": "aliased/multiply",
+      "expert": [
+        [
+          "lib/fixture/macro_kit.ex",
+          9,
+          6
+        ],
+        [
+          "lib/fixture/mathy.ex",
+          10,
+          24
+        ],
+        [
+          "lib/fixture/reporting.ex",
+          17,
+          4
+        ]
+      ],
+      "bestowen": [
+        [
+          "lib/fixture/macro_kit.ex",
+          9,
+          20
+        ],
+        [
+          "lib/fixture/mathy.ex",
+          10,
+          24
+        ],
+        [
+          "lib/fixture/reporting.ex",
+          17,
+          10
+        ]
+      ]
+    },
+    {
+      "kind": "probe",
+      "id": "cross/label",
+      "expert": [
+        [
+          "lib/fixture/aliasing.ex",
+          13,
+          4
+        ],
+        [
+          "lib/fixture/reporting.ex",
+          9,
+          4
+        ],
+        [
+          "lib/fixture/shapes.ex",
+          14,
+          10
+        ]
+      ],
+      "bestowen": [
+        [
+          "lib/fixture/aliasing.ex",
+          13,
+          19
+        ],
+        [
+          "lib/fixture/reporting.ex",
+          9,
+          11
+        ],
+        [
+          "lib/fixture/shapes.ex",
+          14,
+          10
+        ]
+      ]
+    },
+    {
+      "kind": "probe",
+      "id": "cross/surface",
+      "expert": [
+        [
+          "lib/fixture/aliasing.ex",
+          9,
+          4
+        ],
+        [
+          "lib/fixture/reporting.ex",
+          13,
+          4
+        ],
+        [
+          "lib/fixture/shapes.ex",
+          14,
+          24
+        ]
+      ],
+      "bestowen": [
+        [
+          "lib/fixture/aliasing.ex",
+          9,
+          6
+        ],
+        [
+          "lib/fixture/reporting.ex",
+          13,
+          19
+        ],
+        [
+          "lib/fixture/shapes.ex",
+          14,
+          24
+        ]
+      ]
+    },
+    {
+      "kind": "probe",
+      "id": "interpolation/format",
+      "expert": [
+        [
+          "lib/fixture/interpolated.ex",
+          2,
+          14
+        ],
+        [
+          "lib/fixture/interpolated.ex",
+          14,
+          4
+        ]
+      ],
+      "bestowen": null
+    },
+    {
+      "kind": "probe",
+      "id": "interpolation/decorate",
+      "expert": [
+        [
+          "lib/fixture/interpolated.ex",
+          6,
+          8
+        ]
+      ],
+      "bestowen": null
+    },
+    {
+      "kind": "probe",
+      "id": "quote/add-in-macro-kit",
+      "expert": [
+        [
+          "lib/fixture/aliasing.ex",
+          5,
+          4
+        ],
+        [
+          "lib/fixture/macro_kit.ex",
+          3,
+          6
+        ],
+        [
+          "lib/fixture/macro_user.ex",
+          17,
+          6
+        ],
+        [
+          "lib/fixture/mathy.ex",
+          6,
+          44
+        ],
+        [
+          "lib/fixture/mathy.ex",
+          10,
+          13
+        ],
+        [
+          "lib/fixture/reporting.ex",
+          5,
+          4
+        ]
+      ],
+      "bestowen": [
+        [
+          "lib/fixture/aliasing.ex",
+          5,
+          10
+        ],
+        [
+          "lib/fixture/macro_kit.ex",
+          3,
+          20
+        ],
+        [
+          "lib/fixture/macro_user.ex",
+          17,
+          20
+        ],
+        [
+          "lib/fixture/mathy.ex",
+          6,
+          44
+        ],
+        [
+          "lib/fixture/mathy.ex",
+          10,
+          13
+        ],
+        [
+          "lib/fixture/reporting.ex",
+          5,
+          10
+        ]
+      ]
+    },
+    {
+      "kind": "probe",
+      "id": "quote/multiply-in-kit",
+      "expert": [
+        [
+          "lib/fixture/macro_kit.ex",
+          9,
+          6
+        ],
+        [
+          "lib/fixture/mathy.ex",
+          10,
+          24
+        ],
+        [
+          "lib/fixture/reporting.ex",
+          17,
+          4
+        ]
+      ],
+      "bestowen": [
+        [
+          "lib/fixture/macro_kit.ex",
+          9,
+          20
+        ],
+        [
+          "lib/fixture/mathy.ex",
+          10,
+          24
+        ],
+        [
+          "lib/fixture/reporting.ex",
+          17,
+          10
+        ]
+      ]
+    },
+    {
+      "kind": "probe",
+      "id": "quote/add-in-macro-user",
+      "expert": [
+        [
+          "lib/fixture/aliasing.ex",
+          5,
+          4
+        ],
+        [
+          "lib/fixture/macro_kit.ex",
+          3,
+          6
+        ],
+        [
+          "lib/fixture/macro_user.ex",
+          17,
+          6
+        ],
+        [
+          "lib/fixture/mathy.ex",
+          6,
+          44
+        ],
+        [
+          "lib/fixture/mathy.ex",
+          10,
+          13
+        ],
+        [
+          "lib/fixture/reporting.ex",
+          5,
+          4
+        ]
+      ],
+      "bestowen": [
+        [
+          "lib/fixture/aliasing.ex",
+          5,
+          10
+        ],
+        [
+          "lib/fixture/macro_kit.ex",
+          3,
+          20
+        ],
+        [
+          "lib/fixture/macro_user.ex",
+          17,
+          20
+        ],
+        [
+          "lib/fixture/mathy.ex",
+          6,
+          44
+        ],
+        [
+          "lib/fixture/mathy.ex",
+          10,
+          13
+        ],
+        [
+          "lib/fixture/reporting.ex",
+          5,
+          10
+        ]
+      ]
+    },
+    {
+      "kind": "probe",
+      "id": "macro/constant_sum",
+      "expert": [
+        [
+          "lib/fixture/macro_user.ex",
+          4,
+          4
+        ]
+      ],
+      "bestowen": null
+    },
+    {
+      "kind": "probe",
+      "id": "macro/double",
+      "expert": [
+        [
+          "lib/fixture/macro_kit.ex",
+          7,
+          11
+        ],
+        [
+          "lib/fixture/macro_user.ex",
+          8,
+          4
+        ]
+      ],
+      "bestowen": []
+    },
+    {
+      "kind": "probe",
+      "id": "macro/shout",
+      "expert": [
+        [
+          "lib/fixture/macro_kit.ex",
+          13,
+          11
+        ],
+        [
+          "lib/fixture/macro_user.ex",
+          12,
+          4
+        ]
+      ],
+      "bestowen": []
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.Mathy.add/2",
+      "expert": [
+        [
+          "lib/fixture/aliasing.ex",
+          5,
+          4
+        ],
+        [
+          "lib/fixture/macro_kit.ex",
+          3,
+          6
+        ],
+        [
+          "lib/fixture/macro_user.ex",
+          17,
+          6
+        ],
+        [
+          "lib/fixture/mathy.ex",
+          6,
+          44
+        ],
+        [
+          "lib/fixture/mathy.ex",
+          10,
+          13
+        ],
+        [
+          "lib/fixture/reporting.ex",
+          5,
+          4
+        ]
+      ],
+      "bestowen": null
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.Mathy.multiply/2",
+      "expert": [
+        [
+          "lib/fixture/macro_kit.ex",
+          9,
+          6
+        ],
+        [
+          "lib/fixture/mathy.ex",
+          10,
+          24
+        ],
+        [
+          "lib/fixture/reporting.ex",
+          17,
+          4
+        ]
+      ],
+      "bestowen": null
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.Mathy.total/1",
+      "expert": [],
+      "bestowen": null
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.Mathy.report/2",
+      "expert": [],
+      "bestowen": null
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.Mathy.describe/2",
+      "expert": [
+        [
+          "lib/fixture/mathy.ex",
+          10,
+          4
+        ]
+      ],
+      "bestowen": null
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.Shapes.surface/1",
+      "expert": [
+        [
+          "lib/fixture/aliasing.ex",
+          9,
+          4
+        ],
+        [
+          "lib/fixture/reporting.ex",
+          13,
+          4
+        ],
+        [
+          "lib/fixture/shapes.ex",
+          14,
+          24
+        ]
+      ],
+      "bestowen": null
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.Shapes.label/1",
+      "expert": [
+        [
+          "lib/fixture/aliasing.ex",
+          13,
+          4
+        ],
+        [
+          "lib/fixture/reporting.ex",
+          9,
+          4
+        ],
+        [
+          "lib/fixture/shapes.ex",
+          14,
+          10
+        ]
+      ],
+      "bestowen": null
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.Shapes.describe/1",
+      "expert": [],
+      "bestowen": null
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.Shapes.parts/2",
+      "expert": [
+        [
+          "lib/fixture/shapes.ex",
+          14,
+          4
+        ]
+      ],
+      "bestowen": null
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.LocalCalls.step/1",
+      "expert": [
+        [
+          "lib/fixture/local_calls.ex",
+          6,
+          4
+        ]
+      ],
+      "bestowen": null
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.LocalCalls.run/1",
+      "expert": [
+        [
+          "lib/fixture/local_calls.ex",
+          10,
+          4
+        ],
+        [
+          "lib/fixture/local_calls.ex",
+          10,
+          8
+        ],
+        [
+          "lib/fixture/local_calls.ex",
+          14,
+          33
+        ]
+      ],
+      "bestowen": null
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.LocalCalls.run_twice/1",
+      "expert": [],
+      "bestowen": null
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.LocalCalls.run_all/1",
+      "expert": [],
+      "bestowen": null
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.Aliasing.via_full_alias/2",
+      "expert": [],
+      "bestowen": null
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.Aliasing.via_short_alias/1",
+      "expert": [],
+      "bestowen": null
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.Aliasing.via_qualified/1",
+      "expert": [],
+      "bestowen": null
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.Reporting.combine/2",
+      "expert": [],
+      "bestowen": null
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.Reporting.shape_label/1",
+      "expert": [],
+      "bestowen": null
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.Reporting.shape_surface/1",
+      "expert": [],
+      "bestowen": null
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.Reporting.doubled/2",
+      "expert": [],
+      "bestowen": null
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.Reporting.sum_pair/2",
+      "expert": [],
+      "bestowen": null
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.Reporting.add_them/2",
+      "expert": [
+        [
+          "lib/fixture/reporting.ex",
+          21,
+          4
+        ]
+      ],
+      "bestowen": null
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.Interpolated.banner/1",
+      "expert": [],
+      "bestowen": null
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.Interpolated.tag/1",
+      "expert": [],
+      "bestowen": null
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.Interpolated.format/1",
+      "expert": [
+        [
+          "lib/fixture/interpolated.ex",
+          2,
+          14
+        ],
+        [
+          "lib/fixture/interpolated.ex",
+          14,
+          4
+        ]
+      ],
+      "bestowen": null
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.Interpolated.decorate/1",
+      "expert": [
+        [
+          "lib/fixture/interpolated.ex",
+          6,
+          8
+        ]
+      ],
+      "bestowen": null
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.MacroKit.constant_sum/0",
+      "expert": [
+        [
+          "lib/fixture/macro_user.ex",
+          4,
+          4
+        ]
+      ],
+      "bestowen": null
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.MacroKit.double/1",
+      "expert": [
+        [
+          "lib/fixture/macro_kit.ex",
+          7,
+          11
+        ],
+        [
+          "lib/fixture/macro_user.ex",
+          8,
+          4
+        ]
+      ],
+      "bestowen": null
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.MacroKit.shout/1",
+      "expert": [
+        [
+          "lib/fixture/macro_kit.ex",
+          13,
+          11
+        ],
+        [
+          "lib/fixture/macro_user.ex",
+          12,
+          4
+        ]
+      ],
+      "bestowen": null
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.MacroUser.sum/0",
+      "expert": [],
+      "bestowen": null
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.MacroUser.doubled/1",
+      "expert": [],
+      "bestowen": null
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.MacroUser.shouted/0",
+      "expert": [],
+      "bestowen": null
+    },
+    {
+      "kind": "definition",
+      "id": "Fixture.MacroUser.quoted/0",
+      "expert": [],
+      "bestowen": null
+    }
+  ]
+}

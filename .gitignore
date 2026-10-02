@@ -15,6 +15,7 @@ spike-report.md
 _build/
 deps/
 elixir-ls.log
+erl_crash.dump
 
 # Rust
 /target/

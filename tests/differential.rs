@@ -1,0 +1,440 @@
+//! Differential harness against `expert` (roadmap task 3.9).
+//!
+//! `spec/testing.md` Part 4: every claim we make has to survive comparison
+//! with the official Elixir language server. This test is the comparison. It
+//! reads `tests/differential/expert-oracle.json` -- what `expert` answered for
+//! an identical request sequence -- answers the same sequence through
+//! `features::references`, and reports agreement.
+//!
+//! The oracle is produced by `tests/differential/capture.py`, which drives
+//! both servers and needs the `expert` binary and Elixir. CI has neither, so
+//! the file is absent there and this test says so and returns rather than
+//! passing vacuously.
+//!
+//! ## What "agree" means
+//!
+//! One unit of agreement is one **probe**: a position in the fixture, asked
+//! about once. A probe agrees when our result set equals `expert`'s exactly,
+//! after removing macro-generated references from both sides. They come out of
+//! both because `architecture.md` records macro expansion as an accuracy
+//! ceiling: folding them in would describe an engine we do not ship, and
+//! dropping them silently would make the number too good. They are counted on
+//! their own row.
+//!
+//! Two normalisations are applied before anything is compared, and both are
+//! conventions rather than semantics:
+//!
+//! * **anchoring** -- `expert` anchors `Fixture.Mathy.add` at the `F`; we
+//!   anchor at the `a` of `add`. Both sides are moved to the name token.
+//! * **unanswerable positions** -- if we return no result at all where
+//!   `expert` does, the probe is a disagreement. Dropping it from the
+//!   denominator would be how a harness gets shaped to pass.
+//!
+//! Positions are otherwise compared as `(file, line, character)`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use bestowen::features;
+use bestowen::syntax::{parse_str, Bestowen, LineIndex};
+use serde_json::Value;
+
+type Hit = (String, u32, u32);
+type Tree = rowan::SyntaxNode<Bestowen>;
+type Workspace = Vec<(String, String, Tree)>;
+
+const FIXTURE: &str = "tests/differential/fixture";
+const ORACLE: &str = "tests/differential/expert-oracle.json";
+const SITES: &str = "tests/differential/sites.json";
+/// The bar `docs/roadmap.md` task 3.9 and `spec/testing.md` Part 2 set.
+const BAR_PERCENT: f64 = 95.0;
+const CATEGORIES: [&str; 7] = [
+    "local",
+    "cross-module",
+    "aliased",
+    "interpolation",
+    "macro-generated",
+    "macro-definition",
+    "unclassified",
+];
+
+fn json(path: &str) -> Value {
+    let text =
+        std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path} must be readable: {e}"));
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{path} must be JSON: {e}"))
+}
+
+fn position(site: &Value) -> Hit {
+    (
+        site["file"].as_str().expect("a file").to_string(),
+        site["line"].as_u64().expect("a line") as u32,
+        site["char"].as_u64().expect("a char") as u32,
+    )
+}
+
+fn show(hit: &Hit) -> String {
+    format!("{}:{}:{}", hit.0, hit.1, hit.2)
+}
+
+/// The source line a hit points at, or `""`.
+fn line_of(root: &Path, file: &str, line: u32) -> String {
+    std::fs::read_to_string(root.join(file))
+        .ok()
+        .and_then(|text| text.split('\n').nth(line as usize).map(str::to_string))
+        .unwrap_or_default()
+}
+
+/// Move a reported column onto the name token of a qualified call.
+///
+/// `expert` reports `Fixture.Mathy.add` at the `F`. The name is the last
+/// segment, so that is the column both sides are compared on.
+fn anchor(root: &Path, file: &str, line: u32, char: u32) -> u32 {
+    let source = line_of(root, file, line);
+    let rest: String = source.chars().skip(char as usize).collect();
+    let end = rest
+        .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.' || c == '?' || c == '!'))
+        .unwrap_or(rest.len());
+    match rest[..end].rfind('.') {
+        Some(dot) => char + dot as u32 + 1,
+        None => char,
+    }
+}
+
+/// The oracle's `[[file, line, char], ...]` form, moved onto name tokens.
+fn hits(value: Option<&Value>, root: &Path) -> Option<BTreeSet<Hit>> {
+    Some(
+        value?
+            .as_array()?
+            .iter()
+            .map(|hit| {
+                let file = hit[0].as_str().expect("a path").to_string();
+                let line = hit[1].as_u64().expect("a line") as u32;
+                let char = anchor(root, &file, line, hit[2].as_u64().expect("a char") as u32);
+                (file, line, char)
+            })
+            .collect(),
+    )
+}
+
+/// Does this column sit inside a `#{}` hole on its line?
+///
+/// `architecture.md` is silent about interpolation and the parser keeps a
+/// string as one opaque token, so a call inside `#{}` is invisible to every
+/// feature. It gets its own row rather than being filed under `local`.
+fn in_interpolation(source: &str, char: u32) -> bool {
+    let before: String = source.chars().take(char as usize).collect();
+    if !before.contains("#{") {
+        return false;
+    }
+    let mut depth = 0i32;
+    for c in before.chars() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            _ => {}
+        }
+    }
+    depth > 0
+}
+
+/// Classify a reference by how it is written, read off the fixture text.
+///
+/// `Alias.run` and `S.run` are aliased; `Fixture.Mathy.add` is cross-module;
+/// `run` on its own is local. Anything `macro_sites` names is macro-generated,
+/// because those positions only exist after expansion. Precedence is that
+/// order: a macro site is a macro site whatever else it looks like.
+fn category(root: &Path, macro_sites: &BTreeSet<Hit>, hit: &Hit) -> &'static str {
+    if macro_sites.contains(hit) {
+        return "macro-generated";
+    }
+    let source = line_of(root, &hit.0, hit.1);
+    if source.trim_start().starts_with("defmacro") {
+        // `expert` returns a macro's own `defmacro` line among its references
+        // even with `includeDeclaration: false`. We drop every definition, by
+        // design, so this is a named disagreement and not a mislabelled call.
+        return "macro-definition";
+    }
+    if in_interpolation(&source, hit.2) {
+        return "interpolation";
+    }
+    let before: String = source.chars().take(hit.2 as usize).collect();
+    let Some(dot) = before.strip_suffix('.') else {
+        return "local";
+    };
+    let qualifier: String = dot
+        .chars()
+        .rev()
+        .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '.')
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    if qualifier.is_empty() {
+        "unclassified"
+    } else if qualifier.contains('.') {
+        "cross-module"
+    } else {
+        "aliased"
+    }
+}
+
+/// Every `.ex` under the fixture, sorted so the workspace is the same on every
+/// machine and every run.
+fn workspace(root: &Path) -> Workspace {
+    let mut paths = walk(root);
+    paths.sort();
+    paths
+        .into_iter()
+        .map(|path| {
+            let src = std::fs::read_to_string(&path).expect("fixture source");
+            let tree = parse_str(&src).syntax;
+            (path.to_string_lossy().to_string(), src, tree)
+        })
+        .collect()
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(walk(&path));
+        } else if path.extension().is_some_and(|e| e == "ex") {
+            out.push(path);
+        }
+    }
+    out
+}
+
+/// What we answer at one position, through the library.
+///
+/// This is the exact chain `bestowen --stdio` runs: position to call site,
+/// call site to definition target, target to result set. Driving the library
+/// rather than a subprocess buys a test that runs in milliseconds; the
+/// subprocess path is covered by `tests/lsp.rs` and by `capture.py`, whose
+/// recorded `bestowen` answers are asserted against this one below.
+fn ours(files: &Workspace, root: &Path, hit: &Hit) -> Option<BTreeSet<Hit>> {
+    let (file, line, char) = hit;
+    // `sites.json` is relative to the fixture; the workspace holds real paths.
+    let wanted = root.join(file).to_string_lossy().to_string();
+    let (_, src, tree) = files.iter().find(|(path, _, _)| *path == wanted)?;
+    // `LineIndex` is 1-based; LSP positions are 0-based.
+    let offset = LineIndex::new(src).offset_of(src, line + 1, char + 1);
+    let site = features::site_under(tree, offset)?;
+    let (module, name, arity) = features::definition_target(files, tree, &site)?;
+    Some(
+        features::references(files, &module, &name, arity)
+            .iter()
+            .map(|r| {
+                (
+                    Path::new(&r.location.file)
+                        .strip_prefix(root)
+                        .unwrap_or_else(|_| Path::new(&r.location.file))
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                    r.location.line - 1,
+                    r.location.column - 1,
+                )
+            })
+            .collect(),
+    )
+}
+
+/// How many definition positions `bestowen` can answer at all.
+///
+/// An editor asks for references with the cursor on the *definition*. That is
+/// not the parity metric; it is the separate question of whether that request
+/// is supported at all.
+fn definition_sites_we_answer(files: &Workspace, root: &Path, sites: &Value) -> usize {
+    sites["definitions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|definition| ours(files, root, &position(definition)).is_some())
+        .count()
+}
+
+struct Tally {
+    reported: BTreeMap<&'static str, usize>,
+    agreed: BTreeMap<&'static str, usize>,
+    extra: BTreeMap<&'static str, usize>,
+}
+
+impl Tally {
+    fn new() -> Self {
+        Tally {
+            reported: CATEGORIES.iter().map(|c| (*c, 0)).collect(),
+            agreed: CATEGORIES.iter().map(|c| (*c, 0)).collect(),
+            extra: CATEGORIES.iter().map(|c| (*c, 0)).collect(),
+        }
+    }
+
+    fn add(&mut self, bucket: &'static str, expected: usize, agreed: usize) {
+        *self.reported.entry(bucket).or_default() += expected;
+        *self.agreed.entry(bucket).or_default() += agreed;
+    }
+
+    fn extra(&mut self, bucket: &'static str) {
+        *self.extra.entry(bucket).or_default() += 1;
+    }
+}
+
+#[test]
+fn references_parity_against_expert() {
+    if !Path::new(ORACLE).exists() {
+        eprintln!(
+            "{ORACLE} absent: run tests/differential/capture.py against an expert \
+             binary to measure parity. Differential test skipped."
+        );
+        return;
+    }
+    let root = Path::new(FIXTURE);
+    let sites = json(SITES);
+    let oracle = json(ORACLE);
+    let files = workspace(root);
+    let mut tally = Tally::new();
+
+    let macro_sites: BTreeSet<Hit> = sites["macro_sites"]
+        .as_array()
+        .expect("macro_sites")
+        .iter()
+        .map(position)
+        .collect();
+    let results = oracle["results"].as_array().expect("results");
+    let expert: BTreeMap<&str, &Value> = results
+        .iter()
+        .filter(|r| r["kind"] == "probe")
+        .map(|r| (r["id"].as_str().expect("an id"), r))
+        .collect();
+    let expert_definitions: Vec<&Value> =
+        results.iter().filter(|r| r["kind"] == "definition").collect();
+
+    let mut agree = 0usize;
+    let mut unresolved: Vec<String> = Vec::new();
+    let mut disagree: Vec<String> = Vec::new();
+
+    for probe in sites["probes"].as_array().expect("probes") {
+        let id = probe["id"].as_str().expect("an id");
+        let record = expert[id];
+        let expected: BTreeSet<Hit> = hits(record.get("expert"), root)
+            .unwrap_or_else(|| panic!("{id} has no expert answer"));
+        let expected_plain: BTreeSet<Hit> =
+            expected.difference(&macro_sites).cloned().collect();
+
+        let found = ours(&files, root, &position(probe));
+        // The library call must be the same thing the server does, or the
+        // number describes code no client ever runs.
+        if let Some(served) = hits(record.get("bestowen"), root) {
+            assert_eq!(
+                served,
+                found.clone().unwrap_or_default(),
+                "{id}: the server answered differently from the library"
+            );
+        }
+
+        // Macro-generated references are out of the headline, so they are
+        // counted here or not at all.
+        let macro_reported = expected.iter().filter(|h| macro_sites.contains(h)).count();
+        let macro_found = found
+            .as_ref()
+            .map(|f| f.iter().filter(|h| macro_sites.contains(h)).count())
+            .unwrap_or(0);
+        tally.add("macro-generated", macro_reported, macro_found);
+
+        let Some(found) = found else {
+            disagree.push(format!(
+                "  {id}\n    we returned no answer; expert returned {} reference(s)",
+                expected.len()
+            ));
+            unresolved.push(id.to_string());
+            for hit in &expected_plain {
+                let bucket = category(root, &macro_sites, hit);
+                tally.add(bucket, 1, 0);
+            }
+            continue;
+        };
+        let found_plain: BTreeSet<Hit> = found.difference(&macro_sites).cloned().collect();
+
+        if found_plain == expected_plain {
+            agree += 1;
+        } else {
+            let missed: Vec<String> = expected_plain.difference(&found_plain).map(show).collect();
+            let extra: Vec<String> = found_plain.difference(&expected_plain).map(show).collect();
+            disagree.push(format!("  {id}\n    missed: {missed:?}\n    extra:   {extra:?}"));
+        }
+
+        for hit in &expected_plain {
+            let bucket = category(root, &macro_sites, hit);
+            tally.add(bucket, 1, usize::from(found_plain.contains(hit)));
+        }
+        for hit in &found_plain {
+            if !expected_plain.contains(hit) {
+                tally.extra(category(root, &macro_sites, hit));
+            }
+        }
+    }
+
+    let measured = sites["probes"].as_array().expect("probes").len();
+    let percent = 100.0 * agree as f64 / measured as f64;
+
+    println!(
+        "references parity vs expert {} (roadmap 3.9)",
+        oracle["expert_version"].as_str().unwrap_or("?")
+    );
+    println!("  {agree} of {measured} probes agree on the full result set ({percent:.1}%)");
+    if !unresolved.is_empty() {
+        println!(
+            "  the denominator includes {} probe(s) we cannot answer at all: {unresolved:?}",
+            unresolved.len()
+        );
+    }
+    println!("\nper category; `expert` reported, of which we also reported");
+    println!(
+        "  {:<16}{:>9}{:>8}{:>8}{:>8}",
+        "category", "expert", "found", "missed", "extra"
+    );
+    for name in CATEGORIES {
+        let reported = tally.reported[name];
+        let found = tally.agreed[name];
+        println!(
+            "  {name:<16}{reported:>9}{found:>8}{:>8}{:>8}",
+            reported - found,
+            tally.extra[name]
+        );
+    }
+    println!(
+        "\nthe macro-generated row is excluded from the headline: architecture.md records\n  \
+         macro expansion as an accuracy ceiling, so a disagreement about one of those is a \
+         known gap,\n  not a parity failure."
+    );
+    if !disagree.is_empty() {
+        println!("\ndisagreements:\n{}", disagree.join("\n"));
+    }
+
+    let definitions_total = sites["definitions"].as_array().map_or(0, |d| d.len());
+    let expert_empty = expert_definitions
+        .iter()
+        .filter(|r| hits(r.get("expert"), root).is_some_and(|h| h.is_empty()))
+        .count();
+    println!(
+        "\nrequests with the cursor on the definition itself, which is what an editor sends:\n  \
+         expert answered {} of {} ({} of them empty: the definition has no callers); we \
+         answered {} of {}.\n  That is a support gap, not a result-set gap -- `site_under` \
+         reads the cursor as a call\n  and a `def` name is not one. Reported, not counted.",
+        expert_definitions.len(),
+        definitions_total,
+        expert_empty,
+        definition_sites_we_answer(&files, root, &sites),
+        definitions_total,
+    );
+
+    assert!(
+        percent >= BAR_PERCENT,
+        "references parity {percent:.1}% ({agree}/{measured}) is below the {BAR_PERCENT}% bar in \
+         docs/roadmap.md task 3.9.\n{}",
+        disagree.join("\n")
+    );
+}
