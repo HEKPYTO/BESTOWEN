@@ -290,21 +290,24 @@ fn nearest_module(node: &SyntaxNode<Bestowen>) -> SyntaxNode<Bestowen> {
 /// as the same name.
 fn struct_fields(def: &SyntaxNode<Bestowen>) -> Vec<String> {
     let mut fields = Vec::new();
-    for token in def
-        .descendants_with_tokens()
-        .filter_map(|c| c.into_token())
-        .skip_while(|t| t.kind() != SyntaxKind::LBracket)
-    {
+    let mut depth = 0usize;
+    for token in def.descendants_with_tokens().filter_map(|c| c.into_token()) {
         match token.kind() {
-            SyntaxKind::Identifier => {
-                // A keyword key carries its colon in the token text.
-                let text = token.text();
-                if let Some(name) = text.strip_suffix(':') {
+            SyntaxKind::LBracket => depth += 1,
+            SyntaxKind::RBracket => depth = depth.saturating_sub(1),
+            // Both forms name a field as a keyword key, and its trailing `:` is
+            // part of the token. A key beside the field list is a field; one
+            // deeper inside it belongs to a default value.
+            SyntaxKind::Identifier if depth <= 1 => {
+                if let Some(name) = token.text().strip_suffix(':') {
                     fields.push(name.to_string());
                 }
             }
-            SyntaxKind::Atom => fields.push(token.text().trim_start_matches(':').to_string()),
-            SyntaxKind::RBracket => break,
+            // An atom is a field only as an element of the list form. Outside
+            // the brackets it is a default value (`defstruct kind: :user`).
+            SyntaxKind::Atom if depth == 1 => {
+                fields.push(token.text().trim_start_matches(':').to_string())
+            }
             _ => {}
         }
     }
@@ -324,6 +327,26 @@ fn read_def(def: &SyntaxNode<Bestowen>, lines: &LineIndex, src: &str) -> Vec<Def
     let Some(kind) = DefKind::from_keyword(keyword.text()) else {
         return Vec::new();
     };
+
+    // A `defstruct` declares fields, not a function: it has no name and no
+    // arity, and in keyword form the parser hangs a `KeywordPair` node off the
+    // clause instead of a name token. Reading a name off it dropped a
+    // one-pair `defstruct` altogether and named a many-pair one after the
+    // comma between its pairs.
+    if kind == DefKind::Struct {
+        let range = def.text_range();
+        let (line, _) = lines.line_col(src, u32::from(range.start()) as usize);
+        return vec![DefEntry {
+            name: "defstruct".to_string(),
+            arity: 0,
+            clause_lines: vec![line],
+            clauses: 1,
+            kind,
+            line,
+            range,
+            doc: doc_above(def, src),
+        }];
+    }
 
     // Inside a `Def` the name is the first token of its single clause.
     let Some(clause) = def
@@ -1597,5 +1620,35 @@ mod tests {
     fn a_module_body_alias_is_still_recorded() {
         let index = index_of("defmodule A do\n  alias Foo.Bar\nend\n");
         assert_eq!(AliasTable::from_index(&index).entries.len(), 1);
+    }
+
+    #[test]
+    fn both_defstruct_forms_declare_fields() {
+        // `defstruct a: 1` hangs a `KeywordPair` node off the clause where
+        // `defstruct [:a]` hangs a name token, and reading a name off that node
+        // dropped the declaration: the tree had a `Def` the index did not
+        // account for.
+        let index = index_of(
+            "defmodule A do\n  defstruct min_query_length: 2\n  defstruct [:a, :b]\nend\n",
+        );
+        let module = &index.modules[0];
+        assert_eq!(module.struct_declarations, 2);
+        assert_eq!(module.struct_lines, [2, 3]);
+        assert_eq!(module.structs, ["min_query_length", "a", "b"]);
+        assert!(
+            module.defs.is_empty(),
+            "a struct is not a zero-arity function: {:?}",
+            module.defs
+        );
+    }
+
+    #[test]
+    fn a_keyword_form_defstruct_names_every_field() {
+        let index = index_of("defmodule A do\n  defstruct a: 1, b: :two\nend\n");
+        assert_eq!(
+            index.modules[0].structs,
+            ["a", "b"],
+            "a default value is a value, not a field name"
+        );
     }
 }

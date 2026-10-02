@@ -212,6 +212,10 @@ impl<'a> Parser<'a> {
                     | "defstruct"
                     | "defexception"
             )
+            // `for x <- xs, def <- defs do` names a generator `def`. Reading
+            // that as a definition invented a `def` function the source never
+            // declares.
+            && self.kind_at(1) != InMatch
     }
 
     // ---- emission -----------------------------------------------------
@@ -1169,6 +1173,27 @@ mod tests {
             })
             .collect();
         assert!(in_quote.is_empty(), "a def leaked out of a quote body");
+    }
+
+    #[test]
+    fn a_comprehension_generator_named_def_is_not_a_definition() {
+        // A `for` generator may be called anything, including `def`. Treating
+        // the keyword as a definition invented a `def` function the source
+        // never declares, and the index then had a `Def` node it could not
+        // account for.
+        let parse = parse_str(
+            "def fetch(specs) do\n  for {{name, arity}, defs} <- specs,\n      def <- defs do\n    {name, arity, def}\n  end\nend\n",
+        );
+        let defs: Vec<_> = parse
+            .syntax
+            .descendants()
+            .filter(|n| n.kind() == Def)
+            .collect();
+        assert_eq!(defs.len(), 1, "only `def fetch/1` is a definition");
+        assert!(
+            parse.syntax.descendants().all(|n| n.kind() != ErrorNode),
+            "the generator must still parse, not become an error"
+        );
     }
 
     /// Every construct below was a real corpus failure, found by parsing
