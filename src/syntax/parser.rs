@@ -783,11 +783,13 @@ impl<'a> Parser<'a> {
     /// The target of a dot: a name, or a bracketed expression.
     fn parse_postfix_arg(&mut self) {
         match self.kind() {
-            // The soft keywords are legal function names after a dot:
-            // `queue.in/2`, `:erlang.and/2`, `Map.not/2`. They only act as
-            // operators in operator position, which is why the lexer keeps
-            // them distinct rather than reserving them.
-            Identifier | Alias | True | False | Nil | In | And | Or | Not | When => {
+            // After a dot the grammar is `dot_identifier`: any name at all,
+            // including one that is otherwise a keyword. `range.end.line`,
+            // `map.end_column` and `queue.in/2` are all ordinary code, and
+            // the keywords matter most precisely because `end` and `start` are
+            // what range structs are written with.
+            Identifier | Alias | True | False | Nil | In | And | Or | Not | When | End | Do
+            | After | Else | Catch | Rescue | Fn => {
                 self.bump();
                 if self.at(LParen) && !self.at_line_start() {
                     self.parse_paren_args();
