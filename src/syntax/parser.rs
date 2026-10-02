@@ -658,24 +658,30 @@ impl<'a> Parser<'a> {
             // statements.
             let is_stab = class == InfixClass::Stab;
             let is_pipe = class == InfixClass::Pipe && self.text().starts_with("|>");
-            let next_min = if is_stab {
-                // A clause body is a whole expression, not a tighter one.
-                0
-            } else {
-                match class.assoc() {
-                    // Right-associative: the right side may take the same
-                    // operator again, so the floor drops by one.
-                    super::kind::Assoc::Right => bp - 1,
-                    // `Nonassoc` is treated as left here. The grammar forbids
-                    // `& &x`, but accepting it is the error-tolerant choice,
-                    // and it cannot mis-parse anything already valid.
-                    _ => bp,
-                }
+            let next_min = match class.assoc() {
+                // Right-associative: the right side may take the same
+                // operator again, so the floor drops by one.
+                super::kind::Assoc::Right => bp - 1,
+                // `Nonassoc` is treated as left here. The grammar forbids
+                // `& &x`, but accepting it is the error-tolerant choice,
+                // and it cannot mis-parse anything already valid.
+                _ => bp,
             };
             let cp = self.builder.checkpoint();
             let before = self.emitted;
             self.bump();
-            self.parse_binary(next_min);
+            // A `->` right-hand side is a clause *body*: `case x do :a ->
+            // defp branch, do: 1 end` declares `branch/0`, because a case
+            // clause is not a scope boundary and `def` is a contextual
+            // keyword. Only `parse_item` consults `at_def`, so parsing the
+            // body as a plain expression turned the definition into a call
+            // and dropped it with no diagnostic. `fn` never reaches here: it
+            // consumes its own `->` and already goes through `parse_item`.
+            if is_stab {
+                self.parse_item();
+            } else {
+                self.parse_binary(next_min);
+            }
             if self.emitted > before {
                 let node = if is_stab {
                     StabClause
