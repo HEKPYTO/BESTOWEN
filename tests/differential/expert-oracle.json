@@ -320,6 +320,11 @@
       "bestowen": [
         [
           "lib/fixture/interpolated.ex",
+          2,
+          14
+        ],
+        [
+          "lib/fixture/interpolated.ex",
           14,
           4
         ]
@@ -666,7 +671,18 @@
           4
         ]
       ],
-      "bestowen": null
+      "bestowen": [
+        [
+          "lib/fixture/interpolated.ex",
+          2,
+          14
+        ],
+        [
+          "lib/fixture/interpolated.ex",
+          14,
+          4
+        ]
+      ]
     },
     {
       "kind": "probe",
@@ -678,7 +694,13 @@
           8
         ]
       ],
-      "bestowen": null
+      "bestowen": [
+        [
+          "lib/fixture/interpolated.ex",
+          6,
+          8
+        ]
+      ]
     },
     {
       "kind": "probe",
@@ -864,7 +886,7 @@
           4
         ]
       ],
-      "bestowen": null
+      "bestowen": []
     },
     {
       "kind": "probe",
