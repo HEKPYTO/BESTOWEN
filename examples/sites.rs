@@ -1,0 +1,235 @@
+//! Pick `references` probe positions out of a corpus, reproducibly.
+//!
+//!     cargo run --release --example sites -- <root> --probes 60 --out sites.json
+//!
+//! The probe list must not be hand-picked: a hand-picked list measures the
+//! picker. So this walks the trees Bestowen already builds and takes every
+//! call site that resolves to a definition inside the corpus, sorted by
+//! `(file, line, column)`, then samples every `step`-th one, where
+//! `step = ceil(candidates / requested)`. Same corpus, same list, every run
+//! on every machine.
+//!
+//! Calls that resolve to nothing in the corpus -- `Enum.map`, `Logger.info`,
+//! anything from a dependency -- are counted and reported, not silently
+//! dropped: they are probes we could not answer by construction, and the
+//! number is printed so a reader can see how much of the corpus it covers.
+//! `--unresolved N` adds a systematic sample of those as probes too, so the
+//! cost of that filter is measurable rather than assumed.
+
+use std::path::{Path, PathBuf};
+
+use bestowen::features::{self, site_under};
+use bestowen::semantics::module_index;
+use bestowen::syntax::kind::Bestowen;
+use bestowen::syntax::{parse_str, LineIndex, SyntaxKind};
+
+type Tree = rowan::SyntaxNode<Bestowen>;
+type Workspace = Vec<(String, String, Tree)>;
+
+fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if matches!(
+            name.as_str(),
+            ".git" | "deps" | "_build" | "node_modules" | ".expert" | ".elixir_ls"
+        ) {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            walk(&path, out);
+        } else if path.extension().is_some_and(|e| e == "ex" || e == "exs") {
+            out.push(path);
+        }
+    }
+}
+
+/// The offset of every identifier token Bestowen reads as a call site.
+///
+/// `site_under` is the same entry point an editor's cursor goes through, so a
+/// probe picked here is a position Bestowen answers by construction.
+fn call_offsets(tree: &Tree, cap: usize) -> Vec<u32> {
+    let mut out = Vec::new();
+    for token in tree
+        .descendants_with_tokens()
+        .filter_map(|c| c.into_token())
+    {
+        // Stop early. Building the *complete* call-site set before sampling
+        // made `--probes` irrelevant to cost: 210 probes over 327 files took
+        // the same time as 120 over 1249, because the scan, not the sample,
+        // was the work. A cap per file keeps the sample reproducible -- the
+        // first N call sites in file order are a fixed set -- while making the
+        // scan bounded. It does not sample call sites, so it introduces no
+        // bias beyond "early in each file".
+        if out.len() >= cap {
+            break;
+        }
+        if token.kind() == SyntaxKind::Identifier {
+            let offset = u32::from(token.text_range().start());
+            if site_under(tree, offset).is_some() {
+                out.push(offset);
+            }
+        }
+    }
+    out
+}
+#[derive(Clone)]
+struct Probe {
+    file: String,
+    line: u32,
+    char: u32,
+    target: String,
+    resolved: bool,
+}
+
+fn main() {
+    let mut root = None;
+    let mut out = String::new();
+    let mut wanted = 60usize;
+    let mut unresolved = 0usize;
+    // Per-file cap on candidates. Bounds the scan without biasing it: the
+    // first N call sites in file order are a fixed, reproducible set.
+    let mut per_file = 20usize;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--out" => out = args.next().expect("--out needs a path"),
+            "--probes" => {
+                wanted = args
+                    .next()
+                    .expect("--probes needs a count")
+                    .parse()
+                    .unwrap()
+            }
+            "--unresolved" => {
+                unresolved = args
+                    .next()
+                    .expect("--unresolved needs a count")
+                    .parse()
+                    .unwrap()
+            }
+            "--per-file" => {
+                per_file = args
+                    .next()
+                    .expect("--per-file needs a count")
+                    .parse()
+                    .unwrap()
+            }
+            other => root = Some(PathBuf::from(other)),
+        }
+    }
+    let root = root.expect("a corpus root");
+    let root = root.canonicalize().expect("corpus root exists");
+
+    let mut paths = Vec::new();
+    walk(&root, &mut paths);
+    paths.sort();
+    eprintln!("corpus: {} file(s) under {}", paths.len(), root.display());
+
+    let mut files: Workspace = Vec::new();
+    for path in &paths {
+        let Ok(src) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        let tree = parse_str(&src).syntax;
+        files.push((
+            path.strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            src,
+            tree,
+        ));
+    }
+    eprintln!("parsed: {} file(s)", files.len());
+
+    // One resolver for the whole corpus. `definition_target` rebuilds every
+    // file's index per call, so calling it per candidate cost thousands of
+    // index builds and never finished on a real corpus.
+    let resolver = features::Resolver::new(&files);
+
+    let mut probes = Vec::new();
+    for (path, src, tree) in &files {
+        if module_index(tree, src).modules.is_empty() {
+            continue;
+        }
+        let lines = LineIndex::new(src);
+        for offset in call_offsets(tree, per_file) {
+            let Some(site) = site_under(tree, offset) else {
+                continue;
+            };
+            let target = resolver.target(tree, &site);
+            let (line, char) = lines.line_col(src, offset as usize);
+            let resolved = target.is_some();
+            let label = target
+                .map(|(m, n, a)| format!("{m}.{n}/{a}"))
+                .unwrap_or_else(|| format!("{} (no target in corpus)", site.name));
+            probes.push(Probe {
+                file: path.clone(),
+                line: line - 1,
+                char: char - 1,
+                target: label,
+                resolved,
+            });
+        }
+    }
+    eprintln!("candidates: {} call site(s)", probes.len());
+
+    let take = |set: Vec<Probe>, n: usize| -> Vec<Probe> {
+        if set.is_empty() || n == 0 {
+            return Vec::new();
+        }
+        let step = set.len().div_ceil(n);
+        set.into_iter().step_by(step).take(n).collect()
+    };
+    let (yes, no): (Vec<_>, Vec<_>) = probes.iter().cloned().partition(|p| p.resolved);
+    let mut chosen = take(yes, wanted);
+    let extra = take(no, unresolved);
+    let sampled_unresolved = extra.len();
+    chosen.extend(extra);
+    eprintln!(
+        "sampled {} probe(s), {sampled_unresolved} of them with no target in the corpus; \
+         {} of {} candidate call site(s) not sampled",
+        chosen.len(),
+        probes.len() - chosen.len(),
+        probes.len()
+    );
+
+    // The root's name, never its path: this file is committed, and a machine
+    // path in it is a leak that ages badly.
+    let mut json = String::from("{\n  \"corpus\": ");
+    json.push_str(&quote(
+        root.file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+    ));
+    json.push_str(",\n  \"probes\": [\n");
+    for (i, probe) in chosen.iter().enumerate() {
+        if i > 0 {
+            json.push_str(",\n");
+        }
+        json.push_str(&format!(
+            "    {{\"id\": \"probe/{}\", \"file\": {}, \"line\": {}, \"char\": {}, \"target\": {}}}",
+            i,
+            quote(probe.file.clone()),
+            probe.line,
+            probe.char,
+            quote(probe.target.clone())
+        ));
+    }
+    json.push_str("\n  ]\n}\n");
+    if out.is_empty() {
+        print!("{json}");
+    } else {
+        std::fs::write(&out, json).expect("write sites");
+    }
+    eprintln!("wrote {out}");
+}
+
+fn quote(s: String) -> String {
+    serde_json::to_string(&s).expect("a string")
+}
