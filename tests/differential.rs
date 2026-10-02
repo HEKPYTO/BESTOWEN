@@ -459,13 +459,16 @@ impl Tally {
 /// `examples/sites.rs` derives one from the trees instead; see
 /// `tests/differential/README.md`.
 ///
-/// It is `#[ignore]`d rather than made to pass, because a suite that is red at
-/// baseline cannot signal a regression: every later change lands on red and a
-/// real one disappears. Run it deliberately with `cargo test --test
-/// differential -- --ignored` to see where parity stands. It returns to
-/// unignored when parity reaches 95%.
+/// It was `#[ignore]`d while the fixture sat below the bar, on the reasoning
+/// that a suite red at baseline cannot signal a regression: every later change
+/// lands on red and a real one disappears. The fixture now agrees on the full
+/// result set, so it runs in the ordinary suite and any regression is visible.
+///
+/// **This is the committed fixture, not a corpus.** Roadmap 3.9's bar is stated
+/// for the owner corpus, and no corpus-level oracle is checked in -- `expert`'s
+/// answers for one were captured to `/tmp` and are gone. The figure below
+/// describes 26 probes over 7 modules and nothing wider.
 #[test]
-#[ignore = "known-red roadmap bar: 83.3% spec-defined, 95% required"]
 fn references_parity_against_expert() {
     let oracle_file = oracle_path();
     if !Path::new(&oracle_file).exists() {

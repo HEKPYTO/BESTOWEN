@@ -48,9 +48,16 @@ cargo test --test differential -- --nocapture
 ## The recorded result
 
 Against `expert` 0.1.11 on Elixir 1.20.4 / OTP 29, on the committed fixture:
-**20 of 26 probes agree on the full result set (76.9%)**, and **20 of 24
-(83.3%)** once the spec's own exclusion for quote/unquote and macro-expansion
-probes is applied. The bar in `roadmap.md` 3.9 is 95%, so `cargo test --test
+**All 26 probes agree on the full result set**, and **all 24** once the spec's
+own exclusion for quote/unquote and macro-expansion probes is applied. The
+fixture is no longer red, so the test runs in the ordinary suite instead of
+behind `--ignored`.
+
+**This is the committed fixture, not a corpus.** Roadmap 3.9's bar is stated for
+the owner corpus. No corpus-level oracle is checked in -- `expert`'s answers for
+one were captured to `/tmp` and did not survive -- so the corpus figure is
+currently unmeasured rather than met. The bar in `roadmap.md` 3.9 is 95%, and
+`cargo test --test
 differential` fails on that assertion, by design.
 
 Twenty-six probes on a hand-written fixture is a smoke test with teeth, not a

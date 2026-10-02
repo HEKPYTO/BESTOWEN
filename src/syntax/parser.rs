@@ -202,6 +202,18 @@ impl<'a> Parser<'a> {
     fn quote_block_follows(&self) -> bool {
         let mut depth = 0i32;
         for n in 1..64usize {
+            // A quote's options cannot cross a line. Without this bail a bare
+            // `quote x` on one line would scan into the next construct and read
+            // its `do` as the block opener, which is how a file with a
+            // variable named `quote` would lose its module body. This is the
+            // same rule `can_start_call_arg` uses to end a no-parens call.
+            //
+            // A newline right after a comma is a continuation, not an end:
+            // `quote bind_quoted: [opts: opts],\n  generated: true do` is one
+            // construct spread over two lines.
+            if self.line_start_at(n) && !(n > 1 && self.kind_at(n - 1) == Comma) {
+                return false;
+            }
             match self.kind_at(n) {
                 LParen | LBracket | LCurly | LBitstring => depth += 1,
                 RParen | RBracket | RCurly => depth = (depth - 1).max(0),
@@ -211,6 +223,13 @@ impl<'a> Parser<'a> {
             }
         }
         false
+    }
+
+    fn line_start_at(&self, n: usize) -> bool {
+        self.sig_line_start
+            .get(self.pos + n)
+            .copied()
+            .unwrap_or(true)
     }
 
     /// True for the keywords that introduce a module body.
@@ -1484,6 +1503,45 @@ end
             !names.contains(&"inner"),
             "a definition inside a quoted body is a phantom: {names:?}"
         );
+    }
+
+    /// Options may wrap onto the next line, and `quote` may be a variable.
+    ///
+    /// The scan that recognises `quote ... do` stops at a newline, because
+    /// otherwise a bare `quote x` on one line would reach into the next
+    /// construct and read its `do`. A newline directly after a comma is a
+    /// continuation, so a wrapped option list is still one construct.
+    #[test]
+    fn quote_options_may_wrap_and_quote_may_be_a_variable() {
+        for (label, src) in [
+            (
+                "wrapped options",
+                "defmodule C do\n  defmacro __using__(o) do\n    quote bind_quoted: [o: o],\n      generated: true do\n      def inner, do: :ok\n    end\n  end\n  def outer, do: :ok\nend\n",
+            ),
+            (
+                "a variable named quote",
+                "defmodule D do\n  def f(quote), do: quote\n  def outer, do: :ok\nend\n",
+            ),
+        ] {
+            let parse = parse_str(src);
+            assert!(
+                parse.diagnostics.is_empty(),
+                "{label} produced {:?}",
+                parse.diagnostics
+            );
+            let index = crate::semantics::module_index(&parse.syntax, src);
+            let names: Vec<&str> = index
+                .modules
+                .iter()
+                .flat_map(|m| m.defs.iter())
+                .map(|d| d.name.as_str())
+                .collect();
+            assert!(names.contains(&"outer"), "{label} lost `outer`: {names:?}");
+            assert!(
+                !names.contains(&"inner"),
+                "{label} indexed a definition inside a quoted body: {names:?}"
+            );
+        }
     }
 
     /// `...` is a complete term in a typespec, not a prefix operator.

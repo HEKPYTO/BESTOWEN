@@ -8,6 +8,7 @@ shipped in the crate.
 | `validate-sarif.sh` | Runs `bestowen-cli check` over a project and validates the emitted log against the published SARIF 2.1.0 schema with `ajv`. |
 | `hooks/pre-commit` | The pre-commit gate. `cargo fmt --check`, then `cargo clippy -D warnings`. No tests. |
 | `benchmark.sh` | Measures Bestowen against `expert` on this machine, today: cold and warm separately, every figure a median with its spread, the load average printed, and the references parity figure printed next to the timings. |
+| `refresh_oracle_answers.py` | Re-records **only** the `bestowen` answers in `tests/differential/expert-oracle.json`, by driving the release server over the committed probe list. It never touches an `expert` answer and refuses to write if one would change. Run it after any parser or resolution change, or the differential test fails on its own stale recording rather than on the code. |
 | `benchmark_lsp.py` | The LSP half of `benchmark.sh`. Imports `Server` from `tests/differential/capture.py` rather than driving a second protocol of its own. |
 
 `hooks/` is not on `PATH` and git does not read it until you point it there,

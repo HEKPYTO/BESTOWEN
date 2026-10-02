@@ -39,23 +39,24 @@ the SARIF output against what the schema requires; `scripts/validate-sarif.sh`
 runs `ajv` against the published draft-07 schema for the rest.
 
 Built since: a `cargo-fuzz` target for the parser (4.1) and a differential
-harness against `expert` (3.9). **The harness exists; the parity bar is not
-met.** Measured on real code it reports two very different numbers, and quoting
-only the first would misrepresent the engine:
+harness against `expert` (3.9). **The fixture agrees completely; the bar is
+still not met.**
 
 | Corpus | Probes agreeing | Rule |
 |---|---:|---|
-| `EXAMPLE_CLOUDS/controller` | **48 of 48 (100%)** | full result set |
-| `ecto/lib/ecto` | **33 of 40 (82.5%)** | full result set |
-| `ecto/lib/ecto` | **32 of 39 (82.1%)** | the exclusion rule in `docs/spec/testing.md` |
+| committed fixture, 7 modules | **26 of 26 (100%)** | full result set |
+| `EXAMPLE_CLOUDS/controller` | 48 of 48 (100%) | full result set, measured before three parser fixes |
+| `ecto/lib/ecto` | 33 of 40 (82.5%) | full result set, measured before three parser fixes |
 
-The bar is 95% and it is not cleared across both. A part of the residual gap is
-`expert`'s, not this engine's: three distinct oracle deviations are documented in
-`docs/spec/testing.md`, including one probe answered with the call sites of a
-*private* same-named function of a different arity, and one answered for a
-`/5` definition that has four parameters. Those are recorded as oracle defects
-and are not subtracted from the headline — the number above is what the harness
-reports as-is.
+Roadmap 3.9's bar is 95% **on the owner corpus**, and that figure is currently
+unmeasured rather than met. The two corpus rows are the last measurements taken
+before three parser defects were fixed -- `...` in a typespec, a zero-arity
+arrow type, and `quote` with options -- each of which silently dropped
+definitions from the index. Those defects were found by a def-count oracle
+cross-checked against `Code.string_to_quoted`, and each one passed every corpus
+assertion that existed at the time, so those figures are stale in the direction
+that matters and are not quoted here as current. A corpus oracle has to be
+re-captured against a real `expert` before 3.9 can be judged.
 
 **No comparison against any other tool has been run at corpus scale**, so this
 README makes no parity, ranking or speed claim about one, and `expert` may well
