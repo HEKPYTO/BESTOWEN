@@ -208,48 +208,61 @@ fn parses_the_corpus_without_losing_a_byte() {
             .descendants()
             .filter(|n| n.kind() == SyntaxKind::Def)
             .count();
-        // Lines whose content is data, not code. A `defmodule` or `def`
-        // written inside a heredoc, a `~S` sigil or a `quote` body is a
-        // fixture or generated source, so the tree correctly holds no node for
-        // it and the source-text count must not promise one.
+        // Byte ranges whose content is data, not code: a heredoc, a `~S`
+        // sigil or a `quote` body. A `defmodule` or `def` written inside one
+        // is a fixture or generated source, so the tree correctly holds no node
+        // for it and the source-text count must not promise one.
         //
-        // Two different element types are in play and both are needed. `Quote`
-        // is a *node* (`src/semantics.rs:128`); `String`, `Sigil`, `Heredoc`
-        // and `Charlist` are leaf *tokens* that `descendants()` never returns,
-        // so a node-only walk excludes sigils and a token-only walk excludes
-        // quotes. Keeping only one silently under-counts the source.
-        let line_span = |r: rowan::TextRange| -> Vec<u32> {
-            let a = u32::from(r.start()) as usize;
-            let mut b = u32::from(r.end()) as usize;
-            // `end` is exclusive, but if the range's last byte is the newline
-            // terminating the literal's final line, counting newlines through
-            // it lands one line past the literal, and that unrelated line is
-            // then dropped from the source count as well. Stop before it.
-            if b > a && src.as_bytes().get(b - 1) == Some(&b'\n') {
-                b -= 1;
-            }
-            let first = src[..a].matches('\n').count() as u32;
-            let last = src[..b].matches('\n').count() as u32;
-            (first..=last).collect()
-        };
-        let mut quoted_lines: std::collections::BTreeSet<u32> = parse
+        // RANGES, not lines. `defp validate_envelope(x) when y in ~w(q r e)`
+        // has a real definition and a sigil on the same line; excluding the
+        // whole line for the sigil deletes the definition too, which is how a
+        // correct file reports one fewer definition than it declares.
+        //
+        // Both element types are needed. `Quote` is a *node*; `String`, `Sigil`,
+        // `Heredoc` and `Charlist` are leaf *tokens* that `descendants()` never
+        // returns, so a node-only walk excludes nothing and a token-only walk
+        // excludes nothing either.
+        let mut opaque: Vec<(usize, usize)> = parse
             .syntax
             .descendants_with_tokens()
-            .filter(|t| matches!(t.kind(), SyntaxKind::Sigil))
-            .flat_map(|t| line_span(t.text_range()))
+            .filter(|t| {
+                matches!(
+                    t.kind(),
+                    SyntaxKind::String
+                        | SyntaxKind::Sigil
+                        | SyntaxKind::Heredoc
+                        | SyntaxKind::Charlist
+                )
+            })
+            .map(|t| {
+                let r = t.text_range();
+                (u32::from(r.start()) as usize, u32::from(r.end()) as usize)
+            })
+            .chain(
+                parse
+                    .syntax
+                    .descendants()
+                    .filter(|n| n.kind() == SyntaxKind::Quote)
+                    .map(|n| {
+                        let r = n.text_range();
+                        (u32::from(r.start()) as usize, u32::from(r.end()) as usize)
+                    }),
+            )
             .collect();
-        quoted_lines.extend(
-            parse
-                .syntax
-                .descendants()
-                .filter(|n| n.kind() == SyntaxKind::Quote)
-                .flat_map(|n| line_span(n.text_range())),
-        );
+        opaque.sort_unstable();
+
         let declared = |pred: fn(&str) -> bool| -> usize {
-            src.lines()
-                .enumerate()
-                .filter(|(i, l)| !quoted_lines.contains(&(*i as u32)) && pred(l))
-                .count()
+            let mut n = 0;
+            let mut offset = 0;
+            for line in src.split_inclusive('\n') {
+                // `pred` matches only a line that *begins* with the keyword, so
+                // the line start is the offset of the keyword itself.
+                if pred(line) && !opaque.iter().any(|&(a, b)| offset >= a && offset < b) {
+                    n += 1;
+                }
+                offset += line.len();
+            }
+            n
         };
         let src_modules = declared(declares_module);
         let src_defs = declared(declares_def);
