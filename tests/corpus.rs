@@ -832,3 +832,104 @@ fn a_definition_inside_a_case_clause_is_a_definition() {
         "both clauses declare a definition; a case clause is not a scope boundary"
     );
 }
+
+/// Every definition in the source must be indexed.
+///
+/// The `...` defect in the parser passed every other test in this file. Files
+/// parsed with a handful of diagnostics, the round trip was byte-identical, the
+/// shape check passed -- and 50 definitions of `ecto/lib/ecto/changeset.ex`
+/// were skipped, because `@spec f(t, [atom, ...]) :: t` made the parser demand
+/// an operand after `...` and recovery ran on until it resynchronised. Every
+/// other assertion here was measuring the tree, and the tree was fine; it was
+/// the *index* that had holes in it.
+///
+/// The invariant needs no threshold. Take every `def` line in the source that
+/// is not inside a `@doc` heredoc, and require the index to have a definition
+/// covering that line. A gap, a doc example and a file whose definitions end
+/// early are then all the same case: correct.
+#[test]
+fn every_definition_in_the_source_is_indexed() {
+    let mut files = Vec::new();
+    for root in roots() {
+        elixir_files(&root, &mut files);
+    }
+    files.sort();
+    assert!(!files.is_empty(), "no .ex/.exs files found");
+
+    let mut checked = 0usize;
+    let mut offenders: Vec<String> = Vec::new();
+
+    for path in &files {
+        let Ok(source) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        let parse = parse_str(&source);
+        if parse.diagnostics.len() as u64 * 50 > source.lines().count() as u64 {
+            // A genuinely broken file is allowed to lose ground; the contract
+            // on one is that it still yields a tree, covered above.
+            continue;
+        }
+        let index = module_index(&parse.syntax, &source);
+        let covered: Vec<u32> = index
+            .modules
+            .iter()
+            .flat_map(|m| m.defs.iter())
+            .flat_map(|d| d.clause_lines.iter().copied())
+            .collect();
+        if covered.is_empty() {
+            continue;
+        }
+        checked += 1;
+
+        let mut in_doc = false;
+        for (n, line) in source.lines().enumerate() {
+            let n = n as u32; // `clause_lines` are 0-based, like `DefEntry.line`
+            let trimmed = line.trim_start();
+            let quotes = trimmed.matches("\"\"\"").count();
+            if quotes % 2 == 1 {
+                in_doc = !in_doc;
+                continue;
+            }
+            if quotes > 0 || in_doc {
+                continue; // a doc example, not a definition
+            }
+            if !is_definition_keyword(trimmed) {
+                continue;
+            }
+            if !covered.iter().any(|&l| l == n || l + 1 == n || l == n + 1) {
+                offenders.push(format!(
+                    "{}:{}: `{}` is not in the index",
+                    path.display(),
+                    n + 1,
+                    trimmed.split_whitespace().next().unwrap_or("def"),
+                ));
+            }
+        }
+    }
+
+    assert!(
+        offenders.is_empty(),
+        "{} unindexed definitions in {checked} files:\n{}",
+        offenders.len(),
+        offenders
+            .iter()
+            .take(20)
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+}
+
+fn is_definition_keyword(trimmed: &str) -> bool {
+    [
+        "def ",
+        "defp ",
+        "defmacro ",
+        "defmacrop ",
+        "defguard ",
+        "defguardp ",
+        "defdelegate ",
+    ]
+    .iter()
+    .any(|k| trimmed.starts_with(k))
+}

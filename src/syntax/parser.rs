@@ -926,6 +926,16 @@ impl<'a> Parser<'a> {
             Fn => self.parse_fn(),
             LParen => {
                 self.bump();
+                if self.at(Stab) {
+                    // A zero-arity function type: `@type f :: (-> result)` and
+                    // `@callback c((-> result), opts :: Keyword.t())`. The `->`
+                    // opens the type and is followed by its return type. A
+                    // clause head cannot reach here -- `fn ->` goes through
+                    // `parse_fn`, `x -> y` through the infix arm -- so this is
+                    // unambiguous, and without it recovery ran on and cost the
+                    // rest of `ecto/lib/ecto/repo.ex` its definitions.
+                    self.bump();
+                }
                 self.parse_expr(0);
                 self.eat_or_recover(RParen, "`)`");
             }
