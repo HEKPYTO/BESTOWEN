@@ -715,35 +715,78 @@ pub fn definition_target(
     from: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
     site: &CallSite,
 ) -> Option<(String, String, u32)> {
-    let path = files
-        .iter()
-        .find(|(_, _, t)| t == from)
-        .map(|(p, _, _)| p)?;
-    let modules = candidate_modules(files, site, path);
-    for module in modules {
-        for (_, _, tree) in files {
-            let index = module_index(tree, src_of(files, tree));
-            if index.find(&module, &site.name, site.arity).is_some() {
-                return Some((module, site.name.clone(), site.arity));
-            }
-        }
-    }
-    None
+    let resolved = Resolver::new(files);
+    resolved.target(from, site)
 }
 
-fn src_of<'a>(
+/// Module indexes built once and reused across many lookups.
+///
+/// `definition_target` used to rebuild every file's `ModuleIndex` for every
+/// candidate module of every call site, and `src_of` was an O(files)
+/// tree-equality scan on top. Over 2680 files each probe cost thousands of
+/// index builds, so a corpus probe set did not finish in 25 minutes. The
+/// editor pays this once per request, which is why the 100 µs warm path never
+/// showed it.
+pub struct Resolver<'a> {
     files: &'a [(
         String,
         String,
         rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
     )],
-    tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
-) -> &'a str {
-    files
-        .iter()
-        .find(|(_, _, t)| t == tree)
-        .map(|(_, s, _)| s.as_str())
-        .unwrap_or_default()
+    /// One index per file, in file order.
+    indexes: Vec<crate::semantics::ModuleIndex>,
+    /// Tree to its position, so the `from` lookup is a single scan and not a
+    /// repeated one.
+    by_tree: std::collections::HashMap<usize, usize>,
+}
+
+impl<'a> Resolver<'a> {
+    pub fn new(
+        files: &'a [(
+            String,
+            String,
+            rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+        )],
+    ) -> Self {
+        let mut indexes = Vec::with_capacity(files.len());
+        let mut by_tree = std::collections::HashMap::with_capacity(files.len());
+        for (i, (_, src, tree)) in files.iter().enumerate() {
+            indexes.push(module_index(tree, src));
+            by_tree.insert(tree_key(tree), i);
+        }
+        Resolver {
+            files,
+            indexes,
+            by_tree,
+        }
+    }
+
+    pub fn target(
+        &self,
+        from: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+        site: &CallSite,
+    ) -> Option<(String, String, u32)> {
+        let &i = self.by_tree.get(&tree_key(from))?;
+        let path = &self.files[i].0;
+        for module in candidate_modules(self.files, site, path) {
+            for index in &self.indexes {
+                if index.find(&module, &site.name, site.arity).is_some() {
+                    return Some((module, site.name.clone(), site.arity));
+                }
+            }
+        }
+        None
+    }
+}
+
+/// A tree's identity, stable across every handle to it.
+///
+/// `green()` is the immutable root shared by every `SyntaxNode` built from one
+/// tree, so its address identifies the file. Keying on anything derived from
+/// the node's own range would collide across files and, for a subtree, differ
+/// between the handle held in `files` and the one passed in by the caller.
+fn tree_key(tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>) -> usize {
+    std::ptr::from_ref(tree.green()) as usize
 }
 
 // ---------------------------------------------------------------------------
