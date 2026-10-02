@@ -161,53 +161,6 @@ fn in_interpolation(source: &str, char: u32) -> bool {
 /// `run` on its own is local. Anything `macro_sites` names is macro-generated,
 /// because those positions only exist after expansion. Precedence is that
 /// order: a macro site is a macro site whatever else it looks like.
-/// The byte ranges every `FunctionClause` head spans, per file.
-///
-/// A clause, not the `Def`: a `Def` spans `def ... do ... end` including the
-/// body, so matching against it would call every call inside a function a
-/// definition site.
-///
-/// One parse per file, not per hit: the classification runs once per reference
-/// and re-parsing on each would dominate the run.
-fn def_ranges(root: &Path, file: &str) -> &'static [(u32, u32)] {
-    use std::cell::RefCell;
-    use std::collections::HashMap;
-    thread_local! {
-        static CACHE: RefCell<HashMap<PathBuf, &'static [(u32, u32)]>> =
-            RefCell::new(HashMap::new());
-    }
-    let key = root.join(file);
-    CACHE.with(|c| {
-        let mut c = c.borrow_mut();
-        *c.entry(key.clone()).or_insert_with(|| {
-            let Ok(src) = std::fs::read_to_string(&key) else {
-                return &[][..];
-            };
-            let tree = parse_str(&src);
-            let v: Vec<(u32, u32)> = tree
-                .syntax
-                .descendants()
-                .filter(|n| n.kind() == SyntaxKind::FunctionClause)
-                .map(|n| {
-                    let start = u32::from(n.text_range().start());
-                    // The head ends at its `do`. A clause node spans the body as
-                    // well, so matching against the whole node would call every
-                    // call inside a function a definition site. `def f(a), do: x`
-                    // has no block, and the clause end is the head.
-                    let end = n
-                        .descendants_with_tokens()
-                        .filter_map(|c| c.into_token())
-                        .find(|t| t.kind() == SyntaxKind::Do)
-                        .map(|t| u32::from(t.text_range().start()))
-                        .unwrap_or_else(|| u32::from(n.text_range().end()));
-                    (start, end)
-                })
-                .collect();
-            Box::leak(v.into_boxed_slice())
-        })
-    })
-}
-
 /// The byte offset a `(line, char)` hit names.
 ///
 /// Both are counts of characters from the start of the file, which is what the
@@ -231,14 +184,50 @@ fn byte_offset(root: &Path, hit: &Hit) -> Option<u32> {
     None
 }
 
-/// Does this hit sit inside a definition head?
+/// Is this hit *the declaration itself* -- the name token of a definition?
+///
+/// Not merely "somewhere in a head". A multi-line head carries real calls
+/// (`def f(x), do: g(y)` has `g` inside the head), and those are references,
+/// not declarations. `includeDeclaration` excludes the declaration and nothing
+/// else, so the test has to be exactly that narrow or it deletes real data.
 fn in_def(root: &Path, hit: &Hit) -> bool {
     let Some(offset) = byte_offset(root, hit) else {
         return false;
     };
-    def_ranges(root, &hit.0)
-        .iter()
-        .any(|&(a, b)| offset >= a && offset < b)
+    declaration_starts(root, &hit.0).contains(&offset)
+}
+
+/// Byte offsets of each definition's own name token.
+fn declaration_starts(root: &Path, file: &str) -> &'static [u32] {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    thread_local! {
+        static CACHE: RefCell<HashMap<PathBuf, &'static [u32]>> = RefCell::new(HashMap::new());
+    }
+    let key = root.join(file);
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        *c.entry(key.clone()).or_insert_with(|| {
+            let Ok(src) = std::fs::read_to_string(&key) else {
+                return &[][..];
+            };
+            let tree = parse_str(&src);
+            let v: Vec<u32> = tree
+                .syntax
+                .descendants()
+                .filter(|n| n.kind() == SyntaxKind::FunctionClause)
+                .filter_map(|n| {
+                    // The clause's own children begin with the name; the `def`
+                    // keyword is on the Def, not the clause.
+                    n.children_with_tokens()
+                        .filter_map(|c| c.into_token())
+                        .find(|t| t.kind() == SyntaxKind::Identifier)
+                        .map(|t| u32::from(t.text_range().start()))
+                })
+                .collect();
+            Box::leak(v.into_boxed_slice())
+        })
+    })
 }
 
 fn category(root: &Path, macro_sites: &BTreeSet<Hit>, hit: &Hit) -> &'static str {
@@ -524,8 +513,15 @@ fn references_parity_against_expert() {
     for probe in sites["probes"].as_array().expect("probes") {
         let id = probe["id"].as_str().expect("an id");
         let record = expert[id];
-        let expected: BTreeSet<Hit> =
+        // `capture.py` sends `includeDeclaration: false`, so a conformant
+        // oracle contains no hit on a definition's own head. `expert` returns
+        // them anyway (`c528c0e`), which is the oracle being wrong, not this
+        // engine. Correct the *data* rather than relaxing the comparison: set
+        // equality is unforgiving, and one forbidden hit fails a whole probe,
+        // which would make the headline a measure of a protocol violation.
+        let raw: BTreeSet<Hit> =
             hits(record.get("expert"), root).unwrap_or_else(|| panic!("{id} has no expert answer"));
+        let expected: BTreeSet<Hit> = raw.iter().filter(|h| !in_def(root, h)).cloned().collect();
         let expected_plain: BTreeSet<Hit> = expected.difference(&macro_sites).cloned().collect();
 
         let found = ours(&files, root, &position(probe));
