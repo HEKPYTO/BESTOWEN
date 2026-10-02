@@ -267,6 +267,7 @@ def main():
     sources = sources_of(root)
     print("%d source file(s) under %s" % (len(sources), root.name))
     results = [{"kind": kind, "id": site["id"]} for kind, site in sequence]
+    degenerate = {"checked": False}
 
     def write():
         Path(args.out).write_text(json.dumps({
@@ -301,6 +302,27 @@ def main():
             ours.kill()
 
     write()
+    # An oracle in which `expert` answered nothing is not a measurement. On
+    # example it returns `[]` for every probe because it cannot index that
+    # project, and writing it produces a log that scores 0.0% -- a number
+    # describing the oracle's failure dressed as the engine's. Refuse to write it.
+    answered = [r for r in results if r["kind"] == "probe" and r.get("expert") is not None]
+    nonempty = [r for r in answered if r.get("expert")]
+    if answered and not nonempty:
+        sys.stderr.write(
+            "UNMEASURABLE: expert returned no references for any of the %d probes "
+            "on %s. It cannot index this project, so no parity number from it "
+            "would mean anything. Refusing to write the oracle.\n"
+            % (len(answered), root.name))
+        # The checkpoint written after each server is still on disk, and it
+        # holds expert's all-empty answers. Anything that reads it would score
+        # 0.0% and look like a real measurement, so it goes too.
+        try:
+            Path(args.out).unlink()
+        except OSError:
+            pass
+        return 1
+
     print("wrote " + args.out)
 
 
