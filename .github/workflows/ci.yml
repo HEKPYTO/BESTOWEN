@@ -1,0 +1,37 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# One job, three gates. Clippy and the tests share a target directory, so
+# splitting them into parallel jobs would compile the crate twice for nothing.
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # rust-toolchain.toml pins the channel and installs rustfmt and clippy
+      # with it, so `rustup show` is the whole toolchain step. No third-party
+      # action is involved.
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      # The corpus sweep in tests/corpus.rs needs BESTOWEN_CORPUS, a
+      # colon-separated list of real Elixir project roots. That corpus is the
+      # owner's private code and is never committed or uploaded, so CI does not
+      # set it. With the variable unset every test in that file prints
+      # "BESTOWEN_CORPUS unset; corpus test skipped" to stderr and returns
+      # before doing any work, so the run stays green and checks nothing. That
+      # is deliberate: `cargo test` must pass on a machine with no corpus.
+      # See CONTRIBUTING.md for how to run it locally against real projects.
+      - name: Test
+        run: cargo test --locked

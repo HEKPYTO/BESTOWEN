@@ -1,0 +1,14 @@
+version: 2
+
+updates:
+  # Rust dependencies, including the dev-free set in Cargo.toml. Cargo.lock is
+  # committed, so Dependabot opens a pull request with the lock update in it.
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    # The dependency tree is four direct crates and their closure. Grouping
+    # keeps a routine bump from opening one pull request per transitive crate.
+    groups:
+      cargo-dependencies:
+        patterns: ["*"]
