@@ -72,7 +72,7 @@ const CATEGORIES: [&str; 7] = [
     "aliased",
     "interpolation",
     "macro-generated",
-    "macro-definition",
+    "definition-site",
     "unclassified",
 ];
 
@@ -166,11 +166,27 @@ fn category(root: &Path, macro_sites: &BTreeSet<Hit>, hit: &Hit) -> &'static str
         return "macro-generated";
     }
     let source = line_of(root, &hit.0, hit.1);
-    if source.trim_start().starts_with("defmacro") {
-        // `expert` returns a macro's own `defmacro` line among its references
-        // even with `includeDeclaration: false`. We drop every definition, by
-        // design, so this is a named disagreement and not a mislabelled call.
-        return "macro-definition";
+    // `expert` returns the definition's own line among its references, for
+    // every keyword and not just macros. We drop every definition, by design,
+    // so these are a named disagreement and must not be charged to the
+    // `local` bucket -- doing so understates ordinary resolution by however
+    // many definitions a corpus happens to declare.
+    let trimmed = source.trim_start();
+    if [
+        "def ",
+        "defp ",
+        "defmacro ",
+        "defmacrop ",
+        "defguard ",
+        "defguardp ",
+        "defdelegate ",
+        "defexception ",
+        "defstruct ",
+    ]
+    .iter()
+    .any(|k| trimmed.starts_with(k))
+    {
+        return "definition-site";
     }
     if in_interpolation(&source, hit.2) {
         return "interpolation";

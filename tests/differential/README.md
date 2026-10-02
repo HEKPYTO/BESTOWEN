@@ -138,7 +138,7 @@ rather than a semantic difference:
 
 References are then bucketed by how they are written, read off the corpus source:
 `local`, `cross-module`, `aliased`, `interpolation`, `macro-generated`,
-`macro-definition`, `unclassified`. `unclassified` is printed rather than
+`definition-site`, `unclassified`. `unclassified` is printed rather than
 dropped, so a new shape cannot hide in it.
 
 The recorded `bestowen` answers are asserted against the library call the test
