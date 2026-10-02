@@ -404,11 +404,24 @@ fn arity_range(clause: &SyntaxNode<Bestowen>) -> (u32, u32) {
     // Flat, not direct children: a default value is parsed as an expression,
     // so the `\\` sits inside a `BinaryOp` rather than beside the parameter.
     // Walking only direct children misses every default.
-    for token in clause
-        .descendants_with_tokens()
-        .filter_map(|c| c.into_token())
-        .filter(|t| !t.kind().is_trivia())
-    {
+    //
+    // The head ends where the body begins: a `do` block, or the `, do:` keyword
+    // form. Both hang directly off the clause, so depth 0 is what tells them
+    // from the `%{a: b}` and `[k: v]` patterns inside a head -- same nodes,
+    // one level down. Everything past the body is code, and the first call in
+    // a body is not a parameter list: reading one gave every parameterless
+    // definition the arity of whatever its body happened to call first, and
+    // that broke goto-definition and references for all of them.
+    for element in clause.descendants_with_tokens() {
+        if depth == 0 && matches!(element.kind(), SyntaxKind::Block | SyntaxKind::KeywordPair) {
+            break;
+        }
+        let Some(token) = element.into_token() else {
+            continue;
+        };
+        if token.kind().is_trivia() {
+            continue;
+        }
         match token.kind() {
             SyntaxKind::LParen if depth == 0 => depth = 1,
             SyntaxKind::LParen
@@ -1172,6 +1185,77 @@ mod tests {
             [1, 2],
             "the comma inside g(x, y) belongs to g, not to f"
         );
+    }
+
+    #[test]
+    fn a_call_in_a_body_is_not_a_parameter_list() {
+        // A head with no parentheses has no parameter list at all, so every
+        // one of these defines arity 0. Reading the first parenthesised group
+        // anywhere in the clause found the body's first call instead and gave
+        // `no_args` the arity of `M.add/2` -- which then made goto-definition
+        // and references miss every parameterless definition.
+        for (src, what) in [
+            (
+                "defmodule A do\n  def no_args do\n    M.add(1, 2)\n  end\nend\n",
+                "a `do` body calling a two-argument function",
+            ),
+            (
+                "defmodule A do\n  def no_args do\n    M.add()\n  end\nend\n",
+                "a `do` body calling a nullary function",
+            ),
+            (
+                "defmodule A do\n  def no_args, do: M.add(1, 2)\nend\n",
+                "a keyword-form body calling a two-argument function",
+            ),
+            (
+                "defmodule A do\n  defmacro no_args do\n    :ok\n  end\nend\n",
+                "a body with no call at all",
+            ),
+            (
+                "defmodule A do\n  defmacro no_args do\n    quote do\n      M.add(1, 2)\n    end\n\
+                 end\nend\n",
+                "a quoted body, which is opaque to the semantic layer",
+            ),
+            (
+                "defmodule A do\n  defmacro no_args do\n    quote do\n      M.add()\n    end\n\
+                 end\nend\n",
+                "a quoted body with a nullary call",
+            ),
+        ] {
+            assert_eq!(arities_of(src, "no_args"), [0], "{what}");
+        }
+    }
+
+    #[test]
+    fn a_body_does_not_disturb_a_defaulted_parameter_list() {
+        // The dangerous shape: a real head with a default *and* a body call.
+        // `M.add(1, 2)` must not turn `f/1..2` into `f/2..3`.
+        let src = "defmodule A do\n  def f(a, b \\\\ 1) do\n    M.add(1, 2)\n  end\nend\n";
+        assert_eq!(arities_of(src, "f"), [1, 2], "the head still defines f/1 and f/2");
+
+        // And a default that is itself a call, with another call in the body.
+        let src = "defmodule A do\n  def f(a, b \\\\ g(1, 2)) do\n    M.add(1, 2)\n  end\nend\n";
+        assert_eq!(arities_of(src, "f"), [1, 2], "a call default is still one parameter");
+    }
+
+    #[test]
+    fn a_map_pattern_in_a_head_is_not_the_body() {
+        // `%{a: b}` and `[k: v]` parse as KeywordPair, the same node the
+        // `, do:` body form uses. Reading one of those as the body truncated
+        // these to arity 0 -- a real bug on real corpus files, not a
+        // hypothetical one.
+        let src = "defmodule A do\n  def f(%{id: id, ip: ip}), do: {id, ip}\n  \
+                   def g(%{id: id}, %{x: x}), do: {id, x}\n  \
+                   def h(a, [uri: uri, diagnostics: ds], b), do: {a, b}\n  \
+                   def k({:insert, %{id: id} = node}, from, state), do: {node, from, state}\n\
+                   def l({event, %{name: name}}, state) when event in [:a, :b] do\n\
+                     {:noreply, state}\n                   end\n\
+                 end\n";
+        assert_eq!(arities_of(src, "f"), [1], "one map pattern is one parameter");
+        assert_eq!(arities_of(src, "g"), [2]);
+        assert_eq!(arities_of(src, "h"), [3]);
+        assert_eq!(arities_of(src, "k"), [3]);
+        assert_eq!(arities_of(src, "l"), [2], "a guard does not hide the parameter list");
     }
 
     #[test]
