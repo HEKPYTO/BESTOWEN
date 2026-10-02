@@ -5,6 +5,12 @@ spike-report.md
 *.beam
 *.plt
 
+# Elixir's Apache-2.0 grammar and tokenizer, read as a spec. The copies in
+# notes/ are ignored by the rule above; this catches one that gets moved
+# elsewhere, because nothing in this Rust project is ever .erl or .yrl.
+*.erl
+*.yrl
+
 # Elixir and Erlang build output
 _build/
 deps/

@@ -1,6 +1,9 @@
 # Bestowen
 
-An IDE-grade semantic engine for Elixir, written from ground up in Rust. It answers *what is under here* in under 50ms, on code that does not compile.
+A semantic engine for Elixir, written from scratch in Rust. It answers *what
+is under here* — definitions, references, signatures, symbols, diagnostics —
+and it keeps answering while a file has syntax errors, because a broken file
+is recovered into a tree rather than thrown away.
 
 ## What it does
 
@@ -27,42 +30,69 @@ Type checking is deliberately out of scope. Two attempts at a Rust Dialyzer exis
 
 ## Status
 
-**In progress.** The front end, the query layer, the semantic layer and the
-language server are built and measured against 357 files of real,
-third-party Elixir, and the server is exercised end to end by a test that
-speaks the real protocol to the real binary. SARIF output, the differential
-harness against `expert`, and the publication work are not built yet.
+**Pre-release, and not finished.** The syntax layer, the salsa query layer,
+the semantic layer, the language server and the CLI are built and in the tree.
+The test suite drives the real server binary over the real protocol, sweeps a
+real Elixir corpus for parse failures and byte loss (skipped unless
+`BESTOWEN_CORPUS` is set, so a green run never passes vacuously), and checks
+the SARIF output against what the schema requires; `scripts/validate-sarif.sh`
+runs `ajv` against the published draft-07 schema for the rest.
 
-Measured on that corpus, in release:
+Not built: the differential harness against `expert` (roadmap 3.9), the fuzz
+target (4.1), and the committed benchmark script (5.5). **No comparison
+against any other tool has been run**, so this README makes no parity, ranking
+or speed claim about one, and `expert` may well handle macros better than this
+does — it runs inside the Elixir compiler, and this does not.
 
-| | |
-|---|---:|
-| Files parsed with an error | **0 of 357** |
-| Bytes lost in the tree | **0** |
-| Diagnostics on valid code | **0** |
-| Cold parse, whole corpus (1.26 MiB) | ~33-40 ms |
-| After a one-character edit | ~22 µs |
+## Benchmarks
 
-Those are upper bounds, not baselines: the machine is often loaded and
-frequently building during a run. See `docs/roadmap.md` for what is done and
-what is not.
+Measured 2026-10-02 on the development machine, release profile (`lto = "fat"`,
+`codegen-units = 1`), rustc 1.98.1. Corpus: **1,249 `.ex`/`.exs` files,
+5.67 MiB** — a public Phoenix application, the `expert` server's own source, and
+the 357-file owner corpus the test suite uses. The owner corpus is real private
+code; it is read from an absolute path and never committed.
+
+| Measurement | Result | How it was measured |
+|---|---:|---|
+| Cold index of the whole corpus | **91.2 ms** | The corpus sweep in `tests/corpus.rs`, run with `BESTOWEN_CORPUS` pointed at this population: walk, read, lex, parse and index every file, timed around the whole loop. Cold — one run, no warm repeat |
+| Files parsed with an error | **2.40%** | The same sweep, counting files that contain an `ErrorNode`. The bar is ≤ 5% of files, and `tests/corpus.rs` asserts it |
+| Warm edit, LSP end to end | **594.542 µs** | `didChange` written to the release `bestowen` binary over stdio, timed to the matching `publishDiagnostics` arriving — the round trip `tests/lsp.rs` measures, taken against this corpus |
+| Warm edit, query layer | **49.5 µs** | The same one-character edit, timed at the salsa query boundary instead of across the protocol |
+
+Machine: Apple M2, 8 cores, 24 GiB, macOS 26.5.1. The host was heavily loaded
+throughout — load average around 60 — so read every number as an upper bound,
+not a floor.
+
+Where the numbers come from, precisely. The two corpus rows are the output of
+the harness in the tree. The two warm-edit rows are not: `tests/lsp.rs` times
+that same round trip against a small fixture, and the query-layer figure has
+no committed harness at all. Both were taken by hand on the loaded host above,
+which is why the method column describes the measurement rather than a command
+you can paste. Roadmap 5.5 replaces all four with a script anyone can re-run.
+
+Two things these numbers are not. They are not a comparison: `expert` was not
+measured on the same corpus, on the same day, by the same script, so nothing
+here says how this compares to it. And they are not a substitute for the
+roadmap's 50 ms warm-path bar, which is a target for every feature on every
+file, not the two operations timed above.
 
 ## Using it
 
-Not usable yet. Once built:
-
-As a language server, pointed at a project root:
+Nothing is published yet — no release, no package, no registry entry. From a
+clone:
 
 ```bash
-bestowen
+cargo build --release
 ```
 
-It indexes every `.ex` and `.exs` under the root on startup, answers
-`documentSymbol`, `definition`, `references` and `hover`, and publishes
-diagnostics. It keeps answering while a file does not compile; a truncated
-`def` produces a squiggle and every other feature keeps working.
+Two binaries land in `target/release`:
 
-From the command line:
+- `bestowen`, the language server. It speaks LSP over stdio, indexes every
+  `.ex` and `.exs` under the `rootUri` on `initialize`, answers
+  `documentSymbol`, `definition`, `references` and `hover`, and publishes
+  diagnostics on open, change and save. Put it on the editor's `PATH` and point
+  the editor at it; there is no editor extension to install.
+- `bestowen-cli`, the batch and debug entry point.
 
 ```bash
 # the module table for a project
@@ -73,10 +103,13 @@ bestowen-cli parse lib/my_app/worker.ex
 
 # the same tree, machine-readable
 bestowen-cli parse lib/my_app/worker.ex --json
+
+# every finding across a project, as SARIF 2.1.0
+bestowen-cli check ./lib > findings.sarif
 ```
 
-`bestowen-cli check ./lib > findings.sarif` is roadmap task 3.8 and is not
-built yet.
+`check` exits 1 when anything is reported at or above `--fail-on` (default
+`error`), so it works as a CI step as it stands.
 
 ## Documentation
 
@@ -86,3 +119,6 @@ built yet.
 | `docs/roadmap.md` | Phases 0 through 5, fifty-one tasks, an owner gate at each phase |
 | `docs/spec/README.md` | Architecture, testing bars, publication |
 | `docs/research/README.md` | Handoff state, evidence, and verdicts not to re-litigate |
+| `CONTRIBUTING.md` | Running the corpus tests locally, and why the corpus stays uncommitted |
+| `CHANGELOG.md` | User-visible changes, per release |
+| `LICENSE`, `NOTICE` | Apache-2.0, and the third-party attribution behind it |
