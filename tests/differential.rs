@@ -36,12 +36,30 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use bestowen::features;
-use bestowen::syntax::{parse_str, Bestowen, LineIndex};
+use bestowen::syntax::{parse_str, Bestowen, LineIndex, SyntaxKind};
 use serde_json::Value;
 
 type Hit = (String, u32, u32);
 type Tree = rowan::SyntaxNode<Bestowen>;
 type Workspace = Vec<(String, String, Tree)>;
+
+/// The corpus the comparison runs over.
+///
+/// Defaults to the committed fixture, so an ordinary `cargo test` measures
+/// the same thing it always did. The three overrides exist because the
+/// interesting corpus is a checkout that is not in this repository: point
+/// them at it and the identical comparison runs over real code.
+fn corpus_root() -> String {
+    std::env::var("BESTOWEN_DIFF_ROOT").unwrap_or_else(|_| FIXTURE.to_string())
+}
+
+fn oracle_path() -> String {
+    std::env::var("BESTOWEN_DIFF_ORACLE").unwrap_or_else(|_| ORACLE.to_string())
+}
+
+fn sites_path() -> String {
+    std::env::var("BESTOWEN_DIFF_SITES").unwrap_or_else(|_| SITES.to_string())
+}
 
 const FIXTURE: &str = "tests/differential/fixture";
 const ORACLE: &str = "tests/differential/expert-oracle.json";
@@ -178,31 +196,86 @@ fn category(root: &Path, macro_sites: &BTreeSet<Hit>, hit: &Hit) -> &'static str
     }
 }
 
-/// Every `.ex` under the fixture, sorted so the workspace is the same on every
-/// machine and every run.
+/// The text range of every `Quote` node in every file, keyed by path.
+///
+/// The parser keeps a quoted body as one `Quote` node, so membership is a
+/// range lookup rather than a guess. `spec/testing.md` Part 4 puts these
+/// results outside the headline by rule: they exist only after expansion.
+fn quote_ranges(files: &Workspace) -> BTreeMap<String, Vec<rowan::TextRange>> {
+    files
+        .iter()
+        .map(|(path, _, tree)| {
+            let ranges = tree
+                .descendants()
+                .filter(|n| n.kind() == SyntaxKind::Quote)
+                .map(|n| n.text_range())
+                .collect();
+            (path.clone(), ranges)
+        })
+        .collect()
+}
+
+/// Does this reported hit fall inside a `quote`/`unquote` body?
+fn in_quote_body(
+    files: &Workspace,
+    quotes: &BTreeMap<String, Vec<rowan::TextRange>>,
+    root: &Path,
+    hit: &Hit,
+) -> bool {
+    let Some(offset) = offset_of(files, root, hit) else {
+        return false;
+    };
+    quotes.get(&hit.0).is_some_and(|ranges| {
+        ranges
+            .iter()
+            .any(|r| r.contains(rowan::TextSize::from(offset)))
+    })
+}
+
+/// The byte offset a reported hit points at.
+fn offset_of(files: &Workspace, root: &Path, hit: &Hit) -> Option<u32> {
+    let wanted = root.join(&hit.0).to_string_lossy().to_string();
+    let (_, src, _) = files.iter().find(|(path, _, _)| *path == wanted)?;
+    Some(LineIndex::new(src).offset_of(src, hit.1 + 1, hit.2 + 1))
+}
+
+/// Every Elixir source under the corpus, sorted so the workspace is the same
+/// on every machine and every run.
+///
+/// `.exs` counts. In a real project half the references to a function live in
+/// its tests, and a harness that reads only `lib` would measure a project
+/// nobody ships. Build output and dependency trees are skipped: they are not
+/// the project.
 fn workspace(root: &Path) -> Workspace {
-    let mut paths = walk(root);
+    // `.muse` holds agent worktrees: byte-identical copies of the same source,
+    // so including them made Bestowen report references in trees expert never
+    // opens. They are not the project.
+    const SKIP: [&str; 6] = ["_build", "deps", "node_modules", ".git", ".expert", ".muse"];
+    let mut paths = walk(root, &SKIP);
     paths.sort();
     paths
         .into_iter()
         .map(|path| {
-            let src = std::fs::read_to_string(&path).expect("fixture source");
+            let src = std::fs::read_to_string(&path).expect("corpus source");
             let tree = parse_str(&src).syntax;
             (path.to_string_lossy().to_string(), src, tree)
         })
         .collect()
 }
 
-fn walk(dir: &Path) -> Vec<PathBuf> {
+fn walk(dir: &Path, skip: &[&str]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let Ok(entries) = std::fs::read_dir(dir) else {
         return out;
     };
     for entry in entries.flatten() {
+        if skip.contains(&entry.file_name().to_string_lossy().as_ref()) {
+            continue;
+        }
         let path = entry.path();
         if path.is_dir() {
-            out.extend(walk(&path));
-        } else if path.extension().is_some_and(|e| e == "ex") {
+            out.extend(walk(&path, skip));
+        } else if path.extension().is_some_and(|e| e == "ex" || e == "exs") {
             out.push(path);
         }
     }
@@ -285,9 +358,15 @@ impl Tally {
 /// Ignored by default, deliberately.
 ///
 /// This asserts the roadmap's 95% bar and **fails today**: 20 of 26 probes
-/// agree on the full result set (76.9%), and 20 of 23 (87.0%) once the
-/// spec's own exclusion for macro-expansion and interpolation probes is
-/// applied. Both are below the bar.
+/// agree on the full result set (76.9%), and 20 of 24 (83.3%) once the spec's
+/// own exclusion for quote/unquote and macro-expansion probes is applied. Both
+/// are below the bar.
+///
+/// `BESTOWEN_DIFF_ROOT`, `BESTOWEN_DIFF_SITES` and `BESTOWEN_DIFF_ORACLE` point
+/// the identical comparison at another corpus -- the default is the committed
+/// fixture. A probe list hand-picked from a corpus measures the picker, so
+/// `examples/sites.rs` derives one from the trees instead; see
+/// `tests/differential/README.md`.
 ///
 /// It is `#[ignore]`d rather than made to pass, because a suite that is red at
 /// baseline cannot signal a regression: every later change lands on red and a
@@ -295,24 +374,29 @@ impl Tally {
 /// differential -- --ignored` to see where parity stands. It returns to
 /// unignored when parity reaches 95%.
 #[test]
-#[ignore = "known-red roadmap bar: 87.0% spec-defined, 95% required"]
+#[ignore = "known-red roadmap bar: 83.3% spec-defined, 95% required"]
 fn references_parity_against_expert() {
-    if !Path::new(ORACLE).exists() {
+    let oracle_file = oracle_path();
+    if !Path::new(&oracle_file).exists() {
         eprintln!(
-            "{ORACLE} absent: run tests/differential/capture.py against an expert \
+            "{oracle_file} absent: run tests/differential/capture.py against an expert \
              binary to measure parity. Differential test skipped."
         );
         return;
     }
-    let root = Path::new(FIXTURE);
-    let sites = json(SITES);
-    let oracle = json(ORACLE);
+    let root_path = corpus_root();
+    let root = Path::new(&root_path);
+    let sites = json(&sites_path());
+    let oracle = json(&oracle_file);
     let files = workspace(root);
     let mut tally = Tally::new();
 
-    let macro_sites: BTreeSet<Hit> = sites["macro_sites"]
-        .as_array()
-        .expect("macro_sites")
+    // The fixture names its macro sites by hand. A corpus cannot, so the key
+    // is optional and the cause classifier below reads the source instead.
+    let macro_sites: BTreeSet<Hit> = sites
+        .get("macro_sites")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice)
         .iter()
         .map(position)
         .collect();
@@ -327,7 +411,11 @@ fn references_parity_against_expert() {
         .filter(|r| r["kind"] == "definition")
         .collect();
 
+    let quotes = quote_ranges(&files);
     let mut agree = 0usize;
+    let mut spec_agree = 0usize;
+    let mut spec_measured = 0usize;
+    let mut excluded: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
     let mut unresolved: Vec<String> = Vec::new();
     let mut disagree: Vec<String> = Vec::new();
 
@@ -358,30 +446,53 @@ fn references_parity_against_expert() {
             .unwrap_or(0);
         tally.add("macro-generated", macro_reported, macro_found);
 
-        let Some(found) = found else {
-            disagree.push(format!(
-                "  {id}\n    we returned no answer; expert returned {} reference(s)",
-                expected.len()
-            ));
-            unresolved.push(id.to_string());
-            for hit in &expected_plain {
-                let bucket = category(root, &macro_sites, hit);
-                tally.add(bucket, 1, 0);
+        let matched = match &found {
+            None => {
+                disagree.push(format!(
+                    "  {id}\n    we returned no answer; expert returned {} reference(s)",
+                    expected.len()
+                ));
+                unresolved.push(id.to_string());
+                for hit in &expected_plain {
+                    let bucket = category(root, &macro_sites, hit);
+                    tally.add(bucket, 1, 0);
+                }
+                false
             }
-            continue;
+            Some(found) => {
+                let found_plain: BTreeSet<Hit> = found.difference(&macro_sites).cloned().collect();
+                if found_plain == expected_plain {
+                    true
+                } else {
+                    let missed: Vec<String> =
+                        expected_plain.difference(&found_plain).map(show).collect();
+                    let extra: Vec<String> =
+                        found_plain.difference(&expected_plain).map(show).collect();
+                    disagree.push(format!(
+                        "  {id}\n    missed: {missed:?}\n    extra:   {extra:?}"
+                    ));
+                    false
+                }
+            }
         };
-        let found_plain: BTreeSet<Hit> = found.difference(&macro_sites).cloned().collect();
+        agree += usize::from(matched);
 
-        if found_plain == expected_plain {
-            agree += 1;
-        } else {
-            let missed: Vec<String> = expected_plain.difference(&found_plain).map(show).collect();
-            let extra: Vec<String> = found_plain.difference(&expected_plain).map(show).collect();
-            disagree.push(format!(
-                "  {id}\n    missed: {missed:?}\n    extra:   {extra:?}"
-            ));
+        // The spec-defined figure: agreement outside `quote`/`unquote` bodies,
+        // counting macro bodies separately and never as failures. Only probes
+        // we cannot answer at all without macro expansion leave the
+        // denominator, and each one is named, so the denominator can be
+        // audited rather than trusted.
+        let answered = found.is_some();
+        match probe_class(&files, &quotes, root, &position(probe), answered) {
+            Some(reason) => excluded.entry(reason).or_default().push(id.to_string()),
+            None => {
+                spec_measured += 1;
+                spec_agree += usize::from(matched);
+            }
         }
 
+        let Some(found) = found else { continue };
+        let found_plain: BTreeSet<Hit> = found.difference(&macro_sites).cloned().collect();
         for hit in &expected_plain {
             let bucket = category(root, &macro_sites, hit);
             tally.add(bucket, 1, usize::from(found_plain.contains(hit)));
@@ -395,15 +506,30 @@ fn references_parity_against_expert() {
 
     let measured = sites["probes"].as_array().expect("probes").len();
     let percent = 100.0 * agree as f64 / measured as f64;
+    let spec_percent = 100.0 * spec_agree as f64 / spec_measured.max(1) as f64;
 
     println!(
         "references parity vs expert {} (roadmap 3.9)",
         oracle["expert_version"].as_str().unwrap_or("?")
     );
-    println!("  {agree} of {measured} probes agree on the full result set ({percent:.1}%)");
+    println!("  corpus: {}", root.display());
+    if let Some(files) = oracle.get("source_files").and_then(Value::as_u64) {
+        println!("  source files: {files}");
+    }
+    println!("\n  full result set: {agree}/{measured} = {percent:.1}%");
+    println!(
+        "  spec-defined:    {spec_agree}/{spec_measured} = {spec_percent:.1}%  \
+         (excludes quote/unquote and macro-expansion probes)"
+    );
+    if !excluded.is_empty() {
+        println!("\n  probes excluded from the spec-defined figure, by cause:");
+        for (reason, ids) in &excluded {
+            println!("    {:>3}  {reason}: {ids:?}", ids.len());
+        }
+    }
     if !unresolved.is_empty() {
         println!(
-            "  the denominator includes {} probe(s) we cannot answer at all: {unresolved:?}",
+            "\n  probes we cannot answer at all, which stay in the full denominator: {}",
             unresolved.len()
         );
     }
@@ -447,10 +573,82 @@ fn references_parity_against_expert() {
         definitions_total,
     );
 
+    // Both figures, and both must clear the bar. Keeping the full-set
+    // assertion from before means the quote-body exclusion cannot be used to
+    // hide a real regression; adding the spec-defined one asserts the bar the
+    // way `spec/testing.md` actually words it.
     assert!(
         percent >= BAR_PERCENT,
-        "references parity {percent:.1}% ({agree}/{measured}) is below the {BAR_PERCENT}% bar in \
-         docs/roadmap.md task 3.9.\n{}",
+        "references parity on the full result set is {percent:.1}% ({agree}/{measured}), below \
+         the {BAR_PERCENT}% bar in docs/roadmap.md task 3.9.\n{}",
         disagree.join("\n")
     );
+    assert!(
+        spec_percent >= BAR_PERCENT,
+        "references parity outside quote/unquote bodies is {spec_percent:.1}% \
+         ({spec_agree}/{spec_measured}), below the {BAR_PERCENT}% bar.\n{}",
+        disagree.join("\n")
+    );
+}
+
+/// Why the spec puts this probe outside the headline, or `None` if it counts.
+///
+/// `spec/testing.md` Part 4: agreement is measured "outside `quote`/`unquote`
+/// bodies; macro bodies counted separately, never as failures". The exclusion
+/// is for probes that *cannot be answered at all* without macro expansion --
+/// which `architecture.md` records as an accuracy ceiling -- not for probes we
+/// answer and merely disagree about. Every exclusion is named so the
+/// denominator can be audited rather than trusted.
+fn probe_class(
+    files: &Workspace,
+    quotes: &BTreeMap<String, Vec<rowan::TextRange>>,
+    root: &Path,
+    probe: &Hit,
+    answered: bool,
+) -> Option<&'static str> {
+    if in_quote_body(files, quotes, root, probe) {
+        return Some("inside a quote/unquote body");
+    }
+    if in_interpolation(&line_of(root, &probe.0, probe.1), probe.2) {
+        return Some("inside a #{} interpolation");
+    }
+    // A call to a macro, which we could not resolve: what it means is only
+    // known after expansion. A call to a macro we *did* resolve stays in the
+    // denominator -- we answered it, so the result set has to match.
+    if answered || !names_a_macro(files, root, probe) {
+        return None;
+    }
+    Some("calls a macro, which needs expansion")
+}
+
+/// Does this position call something defined by `defmacro` or `defguard`?
+///
+/// Looked up by name and arity across the corpus rather than through
+/// `definition_target`, because the case that matters is precisely the one
+/// where resolution fails: a bare call to an imported macro.
+fn names_a_macro(files: &Workspace, root: &Path, probe: &Hit) -> bool {
+    let Some(site) = site_at(files, root, probe) else {
+        return false;
+    };
+    files.iter().any(|(_, src, tree)| {
+        bestowen::semantics::module_index(tree, src)
+            .defs()
+            .any(|def| {
+                def.name == site.name
+                    && def.arity == site.arity
+                    && matches!(
+                        def.kind,
+                        bestowen::semantics::DefKind::Defmacro
+                            | bestowen::semantics::DefKind::Defguard
+                    )
+            })
+    })
+}
+
+/// The call site at a reported position.
+fn site_at(files: &Workspace, root: &Path, probe: &Hit) -> Option<features::CallSite> {
+    let wanted = root.join(&probe.0).to_string_lossy().to_string();
+    let (_, src, tree) = files.iter().find(|(path, _, _)| *path == wanted)?;
+    let offset = LineIndex::new(src).offset_of(src, probe.1 + 1, probe.2 + 1);
+    features::site_under(tree, offset)
 }
