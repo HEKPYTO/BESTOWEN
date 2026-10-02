@@ -228,7 +228,6 @@ def main():
             ours.kill()
 
     Path(args.out).write_text(json.dumps({
-        "expert_binary": args.expert,
         "expert_version": subprocess.run([args.expert, "--version"],
                                          capture_output=True, text=True
                                          ).stdout.strip().split("\n")[-1],

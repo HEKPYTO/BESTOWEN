@@ -1,5 +1,8 @@
 # Real code, real names. Never committed.
-corpus/
+# Anchored: the private corpus is this directory and no other. Unanchored, it
+# also swallowed the fuzz seeds in `fuzz/corpus/`, which are hand-written
+# Elixir and have to be reviewable.
+/corpus/
 notes/
 spike-report.md
 *.beam
@@ -17,6 +20,11 @@ deps/
 elixir-ls.log
 erl_crash.dump
 
+# The expert language server writes logs, a build tree and ETS indexes here,
+# and its logs carry absolute paths. It self-ignores through an untracked
+# `.expert/.gitignore`, which a fresh clone does not have.
+.expert/
+
 # Rust
 /target/
 **/*.rs.bk
@@ -32,6 +40,3 @@ erl_crash.dump
 # Generated local output
 /outputs/
 
-# Added by cargo
-
-/target

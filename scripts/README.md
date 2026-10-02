@@ -6,6 +6,18 @@ shipped in the crate.
 | Script | What it does |
 |---|---|
 | `validate-sarif.sh` | Runs `bestowen-cli check` over a project and validates the emitted log against the published SARIF 2.1.0 schema with `ajv`. |
+| `hooks/pre-commit` | The pre-commit gate. `cargo fmt --check`, then `cargo clippy -D warnings`. No tests. |
+| `benchmark.sh` | Measures Bestowen against `expert` on this machine, today: cold and warm separately, load average printed, parity printed next to the timings. |
+| `benchmark_lsp.py` | The LSP half of `benchmark.sh`. Imports `Server` from `tests/differential/capture.py` rather than driving a second protocol of its own. |
+
+`hooks/` is not on `PATH` and git does not read it until you point it there,
+which is the whole install:
+
+```sh
+git config core.hooksPath scripts/hooks
+```
+
+See `CONTRIBUTING.md`.
 
 ## Prerequisites
 
@@ -17,6 +29,25 @@ npm i -g ajv-cli     # or: npx ajv-cli
 `https://json.schemastore.org/sarif-2.1.0.json` on each run, so the script
 needs network access. The invariants that matter offline are pinned in
 `tests/sarif.rs`, which needs no tooling.
+
+`benchmark.sh` needs `python3`, the `expert` binary and Elixir. Point it at a
+corpus the way `tests/corpus.rs` does:
+
+```sh
+scripts/benchmark.sh                                   # the default list
+BESTOWEN_CORPUS=/path/to/a:/path/to/b scripts/benchmark.sh
+```
+
+The default list is the committed differential fixture, whatever
+`BESTOWEN_CORPUS` names, and `/tmp/expert` when it is readable. The last one is
+the adversarial corpus: the `expert` source tree, macro-heavy real-world
+Elixir, on the list because it is the corpus most likely to beat us.
+
+It exits non-zero when a corpus is unreadable or a tool could not be run. A
+comparison with no `expert` in it measures nothing, and a benchmark that
+quietly drops the corpus it loses on is the marketing kind
+`docs/spec/publication.md` Part 4 rules out. Raw numbers and each tool's
+stderr land in `/tmp/bestowen-benchmark/`.
 
 ## Why an external validator
 
