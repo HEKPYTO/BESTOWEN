@@ -1,0 +1,130 @@
+//! Roadmap 3.8: `check` emits SARIF 2.1.0.
+//!
+//! The bar is that the log *validates against the SARIF 2.1.0 schema*, not
+//! merely that it is JSON with the right keys. This test pins the invariants
+//! the schema requires, so a regression names itself without needing a
+//! validator on the machine. Full schema validation is a separate step:
+//! `scripts/validate-sarif.sh` runs `ajv` against the published draft-07
+//! schema over the output of the same command this test drives.
+
+use std::process::Command;
+
+use serde_json::Value;
+
+/// Drive `bestowen-cli check` over a project and return the parsed SARIF log.
+fn check(dir: &str) -> Value {
+    let out = Command::new(env!("CARGO_BIN_EXE_bestowen-cli"))
+        .args(["check", dir])
+        .output()
+        .expect("bestowen-cli runs");
+    assert!(
+        out.status.success(),
+        "check exited {:?}: {}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).expect("check emits JSON")
+}
+
+fn fixture() -> String {
+    // A tiny project written into the target directory: the test needs a real
+    // directory of real files, and committing a corpus to assert on would be
+    // worse than writing two modules here.
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("sarif-fixture");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("target.ex"),
+        "defmodule Target do\n  def present(a), do: a\nend\n",
+    )
+    .unwrap();
+    // A qualified call to a module that *is* in the workspace but does not
+    // define the function. An unqualified call resolves against Kernel and is
+    // not reported, which is why a finding needs two modules to fire.
+    std::fs::write(
+        dir.join("caller.ex"),
+        "defmodule Caller do\n  def go(a), do: Target.missing(a)\nend\n",
+    )
+    .unwrap();
+    dir.display().to_string()
+}
+
+#[test]
+fn check_emits_a_sarif_2_1_0_log() {
+    let log = check(&fixture());
+    assert_eq!(
+        log["version"], "2.1.0",
+        "SARIF requires the exact version string"
+    );
+
+    let run = &log["runs"][0];
+    let driver = &run["tool"]["driver"];
+    assert_eq!(driver["name"], "bestowen");
+
+    // Every result must carry a message and a physical location with a URI.
+    // A log that validates and points nowhere is the failure mode this test
+    // exists to prevent: the URI is what makes a finding actionable in CI.
+    let results = run["results"].as_array().expect("results is an array");
+    assert!(
+        !results.is_empty(),
+        "the fixture calls an undefined function"
+    );
+    for r in results {
+        assert!(
+            r["message"]["text"].as_str().is_some_and(|t| !t.is_empty()),
+            "result has no message text: {r}"
+        );
+        let loc = &r["locations"][0]["physicalLocation"];
+        let uri = loc["artifactLocation"]["uri"].as_str();
+        assert!(
+            uri.is_some_and(|u| !u.is_empty()),
+            "result has no artifact uri, so nothing can open it: {r}"
+        );
+        // Repo-relative, never absolute. GitHub code scanning drops an absolute
+        // uri, so an absolute one yields a log that validates and shows nothing.
+        assert!(
+            uri.is_some_and(|u| !u.starts_with('/')),
+            "artifact uri must be relative to the check root, got {uri:?}"
+        );
+        // SARIF regions are 1-based. A zero here silently shifts every
+        // finding up a line in whatever consumes the log.
+        assert!(
+            loc["region"]["startLine"].as_u64().is_some_and(|l| l >= 1),
+            "startLine must be 1-based: {r}"
+        );
+        assert!(
+            loc["region"]["startColumn"]
+                .as_u64()
+                .is_some_and(|c| c >= 1),
+            "startColumn must be 1-based: {r}"
+        );
+    }
+    // Every ruleId used must be declared by the driver. CI dashboards group by
+    // rule, and an undeclared one is dropped on the floor.
+    let declared: Vec<&str> = driver["rules"]
+        .as_array()
+        .expect("rules is an array")
+        .iter()
+        .filter_map(|r| r["id"].as_str())
+        .collect();
+    for r in results {
+        let id = r["ruleId"].as_str().expect("ruleId");
+        assert!(declared.contains(&id), "ruleId {id:?} is not declared");
+    }
+}
+
+#[test]
+fn fail_on_error_exits_zero_when_only_notes_are_reported() {
+    // The engine reports unresolved calls at Information severity, which SARIF
+    // calls "note". A CI job that gates on errors must not fail on them, or
+    // the first run turns every project red and nobody reads the log.
+    let dir = fixture();
+    let out = Command::new(env!("CARGO_BIN_EXE_bestowen-cli"))
+        .args(["check", &dir, "--fail-on", "error"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "notes must not fail an --fail-on error gate"
+    );
+}

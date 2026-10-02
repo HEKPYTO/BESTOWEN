@@ -10,7 +10,8 @@
 use std::io::Write;
 use std::process::ExitCode;
 
-use bestowen::semantics::module_index;
+use bestowen::features::{semantic_diagnostics, Severity};
+use bestowen::semantics::{file_facts, module_index, Workspace};
 use bestowen::syntax::kind::Bestowen;
 use bestowen::syntax::parse_str;
 use bestowen::syntax::SyntaxKind;
@@ -22,20 +23,26 @@ bestowen-cli -- batch and debug entry points
 USAGE:
     bestowen-cli parse <file> [--json] [--no-trivia]
     bestowen-cli index <dir> [--json]
+    bestowen-cli check <dir> [--format sarif|json|text] [--fail-on <level>]
     bestowen-cli --help
 
 COMMANDS:
     parse <file>    Parse one file and print its syntax tree.
     index <dir>     Walk a directory and print the module table.
+    check <dir>     Report every finding across a project. SARIF by default,
+                    for CI to ingest.
 
 OPTIONS:
     --json          Machine-readable output.
     --no-trivia     Omit whitespace and comment tokens from the tree.
+    --format <fmt>  check only. One of sarif, json, text. Default sarif.
+    --fail-on <lvl> check only. Exit 1 at or above this severity. One of
+                    error, warning, note. Default error.
 
 EXIT STATUS:
-    0  parsed with no diagnostics
-    1  parsed, but the file has diagnostics
-    2  usage error, or the file could not be read
+    0  nothing to report, or nothing at or above --fail-on
+    1  findings at or above --fail-on, or a file that has diagnostics
+    2  usage error, or a path could not be read
 ";
 
 fn main() -> ExitCode {
@@ -62,6 +69,7 @@ fn run(args: &[String]) -> Result<ExitCode, std::string::String> {
         }
         "parse" => parse_command(&args[1..]),
         "index" => index_command(&args[1..]),
+        "check" => check_command(&args[1..]),
         other => Err(format!("unknown command {other:?}\n\n{USAGE}")),
     }
 }
@@ -308,4 +316,212 @@ fn print_node(node: &rowan::SyntaxNode<Bestowen>, depth: usize, trivia: bool) {
             }
         }
     }
+}
+
+/// `check`: every finding in a project, as SARIF by default.
+///
+/// The path travels with each finding so the log points at the file, which is
+/// what makes it ingestible; a SARIF log whose results carry no
+/// `artifactLocation` validates against the schema and is still useless.
+fn check_command(args: &[String]) -> Result<ExitCode, std::string::String> {
+    let mut format = "sarif".to_string();
+    let mut fail_on = "error".to_string();
+    let mut root: Option<&str> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--format" => {
+                i += 1;
+                format = args
+                    .get(i)
+                    .cloned()
+                    .ok_or("--format needs a value\n\n".to_string() + USAGE)?;
+            }
+            "--fail-on" => {
+                i += 1;
+                fail_on = args
+                    .get(i)
+                    .cloned()
+                    .ok_or("--fail-on needs a value\n\n".to_string() + USAGE)?;
+            }
+            "--help" | "-h" => {
+                print!("{USAGE}");
+                return Ok(ExitCode::SUCCESS);
+            }
+            other => root = Some(other),
+        }
+        i += 1;
+    }
+
+    let Some(root) = root else {
+        return Err("check needs a directory\n\n".to_string() + USAGE);
+    };
+    let threshold = match fail_on.as_str() {
+        "error" => 0u8,
+        "warning" => 1,
+        "note" => 2,
+        other => {
+            return Err(format!(
+                "unknown --fail-on {other:?}; use error, warning or note"
+            ))
+        }
+    };
+    let root_path = std::path::PathBuf::from(root);
+    if !root_path.is_dir() {
+        return Err(format!("{} is not a directory", root_path.display()));
+    }
+
+    let mut files = Vec::new();
+    collect(&root_path, &mut files);
+    files.sort();
+
+    // SARIF paths are repo-root-relative. GitHub code scanning drops an
+    // absolute URI on the floor, so a log full of `/Users/you/...` validates
+    // against the schema and still shows nothing in the PR.
+    let files: Vec<std::path::PathBuf> = files
+        .iter()
+        .map(|p| p.strip_prefix(&root_path).unwrap_or(p).to_path_buf())
+        .collect();
+
+    let mut trees = Vec::new();
+    let mut facts = Vec::new();
+    let mut parse_errors = 0usize;
+    for path in &files {
+        let Ok(source) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        let parse = parse_str(&source);
+        if !parse.diagnostics.is_empty() {
+            parse_errors += 1;
+        }
+        facts.push((
+            path.display().to_string(),
+            file_facts(&parse.syntax, &source),
+        ));
+        trees.push((path.display().to_string(), source, parse.syntax));
+    }
+    let workspace = Workspace::from_files(facts);
+    let found = semantic_diagnostics(&workspace, &trees);
+
+    let level = |s: Severity| match s {
+        Severity::Error => "error",
+        Severity::Warning => "warning",
+        Severity::Information => "note",
+    };
+    let rank = |s: Severity| match s {
+        Severity::Error => 0u8,
+        Severity::Warning => 1,
+        Severity::Information => 2,
+    };
+    // Two checks exist today, so two rules. A rule is what a CI dashboard
+    // groups by, and one bucket per message string would be useless.
+    let rule = |m: &str| {
+        if m.contains("defined more than once") {
+            "duplicate-definition"
+        } else if m.contains("is not defined") || m.contains("does not define") {
+            "unknown-function"
+        } else {
+            "bestowen.finding"
+        }
+    };
+
+    let failing = found.iter().any(|(_, d)| rank(d.severity) <= threshold)
+        || (threshold == 0 && parse_errors > 0);
+
+    match format.as_str() {
+        "sarif" => {
+            let mut rules: Vec<&str> = found.iter().map(|(_, d)| rule(&d.message)).collect();
+            rules.sort_unstable();
+            rules.dedup();
+            let rules: Vec<Value> = rules
+                .into_iter()
+                .map(|id| json!({"id": id, "shortDescription": {"text": id}}))
+                .collect();
+            let results: Vec<Value> = found
+                .iter()
+                .map(|(path, d)| {
+                    json!({
+                        "ruleId": rule(&d.message),
+                        "level": level(d.severity),
+                        "message": {"text": d.message},
+                        "locations": [{
+                            "physicalLocation": {
+                                "artifactLocation": {"uri": path},
+                                "region": {
+                                    "startLine": d.line + 1,
+                                    "startColumn": d.column + 1,
+                                    "endLine": d.line + 1,
+                                    "endColumn": d.column + 1 + (d.end - d.start).max(1),
+                                }
+                            }
+                        }]
+                    })
+                })
+                .collect();
+            let log = json!({
+                "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+                "version": "2.1.0",
+                "runs": [{
+                    "tool": {"driver": {
+                        "name": "bestowen",
+                        "informationUri": "https://github.com/HEKPYTO/BESTOWEN",
+                        "rules": rules,
+                    }},
+                    "results": results,
+                }]
+            });
+            writeln!(
+                std::io::stdout().lock(),
+                "{}",
+                serde_json::to_string_pretty(&log).map_err(|e| e.to_string())?
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        "json" => {
+            let out: Vec<Value> = found
+                .iter()
+                .map(|(path, d)| {
+                    json!({
+                        "file": path,
+                        "line": d.line + 1,
+                        "column": d.column + 1,
+                        "severity": level(d.severity),
+                        "message": d.message,
+                    })
+                })
+                .collect();
+            writeln!(
+                std::io::stdout().lock(),
+                "{}",
+                serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        "text" => {
+            let mut out = std::io::stdout().lock();
+            for (path, d) in &found {
+                writeln!(
+                    out,
+                    "{}:{}:{}: {} {}",
+                    path,
+                    d.line + 1,
+                    d.column + 1,
+                    level(d.severity),
+                    d.message
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        other => {
+            return Err(format!(
+                "unknown --format {other:?}; use sarif, json or text"
+            ))
+        }
+    }
+
+    Ok(if failing {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    })
 }
