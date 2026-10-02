@@ -1,22 +1,18 @@
 src = System.argv() |> hd() |> to_string() |> File.read!()
 name_of = fn node ->
   try do
-    head = case tuple_size(node) do
-      3 -> elem(node, 2)
-      4 -> elem(node, 2)
-      _ -> nil
-    end
-    inner =
-      head =
-        case head do
-          [h | _] when is_tuple(h) -> h
-          h -> h
-        end
+    head = elem(node, 2)
+    head =
+      case head do
+        [h | _] when is_tuple(h) -> h
+        h -> h
+      end
+    head =
       case head do
         {:when, _, [h | _]} -> h
         h -> h
       end
-    case inner do
+    case head do
       {nm, _, _} when is_atom(nm) -> Atom.to_string(nm)
       {nm, _, _, _} when is_atom(nm) -> Atom.to_string(nm)
       _ -> "?"

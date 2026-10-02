@@ -713,7 +713,11 @@ impl<'a> Parser<'a> {
             // `Dual` covers a leading `-` and `+`. `-1` is a negation, and
             // without this arm every negative literal and every `do: -1`
             // was a syntax error.
-            Unary | Not | Ellipsis | InMatch | Dual => {
+            // `...` is deliberately absent. It is a complete term in a
+            // typespec (`@spec f(...) :: t`, `[atom, ...]`), so it must reach
+            // `parse_primary` rather than claiming an operand here. When this
+            // arm took it, every definition after such a spec was lost.
+            Unary | Not | InMatch | Dual => {
                 self.wrap(UnaryOp, |p| {
                     p.bump();
                     p.parse_expr(PREFIX_BP);
@@ -931,7 +935,13 @@ impl<'a> Parser<'a> {
             Percent => self.parse_percent(),
             At => self.parse_attribute(),
             Capture => self.parse_capture(),
-            Unary | Not | Ellipsis | InMatch => {
+            // `...` is a complete term in a typespec: `@spec f(...) :: t`
+            // and `[atom, ...]` both end the ellipsis with nothing after it.
+            // Treating it as a prefix operator demanded an operand that never
+            // came, and the recovery cascaded until every definition in the
+            // file was lost.
+            Ellipsis => self.bump(),
+            Unary | Not | InMatch => {
                 self.wrap(UnaryOp, |p| {
                     p.bump();
                     p.parse_expr(PREFIX_BP);
@@ -1394,5 +1404,39 @@ end
             lines + 1,
             "wrong line in a {lines}-line file: {d:?}"
         );
+    }
+
+    /// `...` is a complete term in a typespec, not a prefix operator.
+    ///
+    /// Both arms that claimed it as a prefix demanded an operand that never
+    /// came, so recovery ran on and every definition in the file was lost --
+    /// 50 of them in one `ecto/lib/ecto/changeset.ex`, which is 1,720 lines
+    /// of its body unreachable from the index.
+    #[test]
+    fn an_ellipsis_in_a_typespec_does_not_swallow_the_file() {
+        for spec in [
+            "@spec f(...) :: t",
+            "@spec f(t, [atom, ...]) :: t",
+            "@spec f(t, atom | [atom, ...], Ecto.Repo.t(), Keyword.t()) :: t",
+        ] {
+            let src = format!("defmodule M do\n  {spec}\n  def after_the_spec, do: :ok\nend\n");
+            let parse = parse_str(&src);
+            assert!(
+                parse.diagnostics.is_empty(),
+                "{spec} produced {:?}",
+                parse.diagnostics
+            );
+            let index = crate::semantics::module_index(&parse.syntax, &src);
+            let names: Vec<&str> = index
+                .modules
+                .iter()
+                .flat_map(|m| m.defs.iter())
+                .map(|d| d.name.as_str())
+                .collect();
+            assert!(
+                names.contains(&"after_the_spec"),
+                "{spec} lost the definition that follows it: {names:?}"
+            );
+        }
     }
 }
