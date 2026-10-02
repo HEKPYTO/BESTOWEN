@@ -880,6 +880,13 @@ impl<'a> Parser<'a> {
 
     fn parse_paren_args(&mut self) {
         self.bump(); // (
+                     // A zero-arity arrow can also arrive here rather than through the
+                     // `LParen` primary: after `when` in a typespec, `fun:` is taken as a
+                     // name and its `(` as a call's parentheses, so `fun: (-> result)` is
+                     // parsed as arguments. Both paths need it.
+        if self.at(Stab) {
+            self.bump();
+        }
         while !self.at(RParen) && !self.at_eof() {
             let before = self.pos;
             if self.at_kw_key() {
@@ -1569,6 +1576,28 @@ end
             assert!(
                 names.contains(&"after_the_spec"),
                 "{spec} lost the definition that follows it: {names:?}"
+            );
+        }
+    }
+
+    /// A zero-arity arrow reaches `parse_paren_args`, not just the `LParen`
+    /// primary.
+    ///
+    /// After `when` in a typespec, `fun:` is taken as a name and its `(` as a
+    /// call's parentheses, so `fun: (-> result)` arrives as an *argument*.
+    /// `ecto_sql/lib/ecto/adapter/migration.ex` failed on exactly that line.
+    #[test]
+    fn a_zero_arity_arrow_parses_as_a_call_argument() {
+        for src in [
+            "defmodule A do\n  @callback f(x) :: result\n            when fun: (-> result)\nend\n",
+            "defmodule B do\n  @callback f(x) :: result when fun: (-> result)\nend\n",
+        ] {
+            let parse = parse_str(src);
+            assert_eq!(
+                parse.diagnostics.len(),
+                0,
+                "expected no diagnostics:\n{}",
+                src
             );
         }
     }
