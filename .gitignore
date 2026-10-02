@@ -40,3 +40,6 @@ erl_crash.dump
 # Generated local output
 /outputs/
 
+
+# Python bytecode from the differential capture script
+__pycache__/
