@@ -972,7 +972,7 @@ mod tests {
         assert_eq!(sites[0].qualifier.as_deref(), Some("Enum"));
     }
 
-    /// A call inside a string interpolation is currently invisible.
+    /// A call inside a string interpolation should be a call site.
     ///
     /// This is the largest known gap: on `ecto/lib/ecto`, `expert` reports
     /// 192 references inside `#{}` holes and we find **none**, which is 82% of
@@ -981,11 +981,15 @@ mod tests {
     /// `scan_interpolation` walks the hole with `bump()` on raw bytes and emits
     /// no tokens for the code inside.
     ///
-    /// The assertion records the *current* behaviour. It should start failing
-    /// when interpolation is parsed, which is when this test is deleted; it
-    /// must not be weakened to make it pass either way.
+    /// Ignored because the behaviour is wrong today. It asserts what *should*
+    /// happen, so removing the attribute is the visible signal that
+    /// interpolation parsing landed. Asserting the current behaviour instead
+    /// would pass now and fail the moment the fix arrived, which either blocks
+    /// the fix or gets the test deleted -- the same pattern as the parity bar
+    /// and the corpus known-defect tests.
     #[test]
-    fn a_call_inside_an_interpolation_is_invisible_today() {
+    #[ignore = "known defect: on ecto/lib/ecto we find 0 of the 192 references expert reports inside #{} holes, which is 82% of every disagreement there"]
+    fn a_call_inside_an_interpolation_is_a_call_site() {
         let target = "defmodule Target do\n  def helper(x), do: x\nend\n";
         let caller = "defmodule Caller do\n  def go(x) do\n    msg = \"value: #{Target.helper(x)}\"\n    msg\n  end\nend\n";
         let files = [
@@ -1005,9 +1009,8 @@ mod tests {
         // The offset names a real call in the source, and there is no Call
         // node for it: the hole is string content.
         assert!(
-            !site_under(tree, offset).is_some(),
-            "a call inside a string hole is not a call site today; this \
-             assertion flips when interpolation is parsed"
+            site_under(tree, offset).is_some(),
+            "a call inside a string hole is a call site like any other"
         );
     }
 
