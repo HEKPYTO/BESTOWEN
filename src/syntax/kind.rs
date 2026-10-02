@@ -15,7 +15,7 @@
 //! carries the class, and the text tells the spelling apart.
 
 /// First discriminant reserved for nodes. Tokens are everything below this.
-pub const FIRST_NODE: u16 = 62;
+pub const FIRST_NODE: u16 = 64;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 #[repr(u16)]
 pub enum SyntaxKind {
@@ -101,6 +101,12 @@ pub enum SyntaxKind {
     RBitstring, // >>
     Percent,    // %
 
+    /// `#{` opening a hole inside a string literal. A token of its own so it
+    /// cannot be confused with the `LCurly` of a map or a block.
+    InterpolationOpen,
+    /// `}` closing that hole.
+    InterpolationClose,
+
     /// End of input. Carries no text.
     Eof,
 
@@ -157,7 +163,12 @@ pub const TOKENS: &[SyntaxKind] = &[
     Identifier, Alias, Fn, Do, End, After, Else, Catch, Rescue, True, False, Nil, When, And, Or,
     Not, In, Stab, InMatch, Type, Pipe, Assoc, Capture, Ellipsis, Match, Comp, Rel, Arrow, Xor,
     Ternary, Concat, Range, Dual, Mult, Power, Unary, At, Dot, Comma, Semicolon, LParen, RParen,
-    LBracket, RBracket, LCurly, RCurly, LBitstring, RBitstring, Percent, Eof, Error,
+    LBracket, RBracket, LCurly, RCurly, LBitstring, RBitstring, Percent,
+    // `#{` opening a hole inside a string literal. A token of its own so it
+    // cannot be confused with the `LCurly` of a map or block.
+    InterpolationOpen,
+    // `}` closing that hole.
+    InterpolationClose, Eof, Error,
 ];
 
 impl SyntaxKind {

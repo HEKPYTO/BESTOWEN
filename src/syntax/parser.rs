@@ -886,7 +886,35 @@ impl<'a> Parser<'a> {
     fn parse_primary(&mut self) {
         match self.kind() {
             Int | Float | Char | Atom | String | Charlist | Sigil | Heredoc => {
+                // A literal whose text ends at a `#{` is the *prefix* of an
+                // interpolation: the lexer stopped there so the enclosed code
+                // would be lexed as code. Parse that code, then the close, then
+                // the suffix, and fold all of it into this one literal.
+                let opens = self.text().ends_with("#{");
                 self.bump();
+                if opens {
+                    // A string can hold several holes, and each resumed suffix
+                    // can open another: `"a#{x}b#{y}c"` arrives as
+                    // String, code, close, String, code, close, String.
+                    loop {
+                        if !self.at(InterpolationClose) {
+                            self.parse_expr(0);
+                        }
+                        if !self.at(InterpolationClose) {
+                            break;
+                        }
+                        self.bump();
+                        if self.at(String) || self.at(Heredoc) {
+                            let more = self.text().ends_with("#{");
+                            self.bump();
+                            if !more {
+                                break;
+                            }
+                            continue;
+                        }
+                        break;
+                    }
+                }
             }
             Identifier | Alias | True | False | Nil => {
                 self.bump();

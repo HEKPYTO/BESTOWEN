@@ -988,7 +988,6 @@ mod tests {
     /// the fix or gets the test deleted -- the same pattern as the parity bar
     /// and the corpus known-defect tests.
     #[test]
-    #[ignore = "known defect: on ecto/lib/ecto we find 0 of the 192 references expert reports inside #{} holes, which is 82% of every disagreement there"]
     fn a_call_inside_an_interpolation_is_a_call_site() {
         let target = "defmodule Target do\n  def helper(x), do: x\nend\n";
         let caller = "defmodule Caller do\n  def go(x) do\n    msg = \"value: #{Target.helper(x)}\"\n    msg\n  end\nend\n";
@@ -1005,7 +1004,7 @@ mod tests {
             ),
         ];
         let tree = &files[1].2;
-        let offset = caller.find("Target.helper").unwrap() as u32;
+        let offset = caller.find("helper(x)").unwrap() as u32;
         // The offset names a real call in the source, and there is no Call
         // node for it: the hole is string content.
         assert!(

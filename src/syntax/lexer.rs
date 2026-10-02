@@ -59,6 +59,18 @@ struct Lexer<'a> {
     diagnostics: Vec<Diagnostic>,
     /// Built on the first diagnostic and handed to the parser afterwards.
     lines: Option<LineIndex>,
+    /// How many `#{` holes are open. Each one made the string that contained it
+    /// stop early so the enclosed code would go through the normal token path.
+    interp_depth: usize,
+    /// `{` seen inside the innermost hole. A map or a block has braces of its
+    /// own and its `}` must not be taken for the hole's.
+    brace_depth: usize,
+    /// The strings that were interrupted, innermost last, so each can resume
+    /// when its hole closes. A stack, not a slot: a hole inside a hole leaves
+    /// the outer string waiting for the outer close.
+    resume: Vec<(u8, bool)>,
+    /// Strings whose hole has closed and whose suffix is the next token.
+    pending: Vec<(u8, bool)>,
 }
 
 impl<'a> Lexer<'a> {
@@ -66,6 +78,10 @@ impl<'a> Lexer<'a> {
         Lexer {
             src,
             pos: 0,
+            interp_depth: 0,
+            brace_depth: 0,
+            resume: Vec::new(),
+            pending: Vec::new(),
             diagnostics: Vec::new(),
             lines: None,
         }
@@ -145,6 +161,52 @@ impl<'a> Lexer<'a> {
             self.pos = self.src.len();
             return Eof;
         };
+
+        // A hole just closed; the rest of the string that was interrupted is
+        // the next token.
+        if let Some((quote, heredoc)) = self.pending.pop() {
+            if heredoc {
+                let _ = self.scan_sigil_heredoc_interpolating(quote);
+                return Heredoc;
+            }
+            let _ = self.scan_to_closing_quote(quote);
+            return String;
+        }
+
+        // Inside a `#{...}` hole the code is ordinary Elixir, so it is lexed
+        // as such. Without this the whole hole went through
+        // `scan_interpolation`, which walks it with `bump()` on raw bytes and
+        // emits no tokens for the code inside -- which is why every reference
+        // inside an interpolation was invisible, 192 of them on `ecto/lib/ecto`
+        // alone.
+        if self.interp_depth > 0 {
+            match b {
+                b'{' => {
+                    self.bump();
+                    self.brace_depth += 1;
+                    return LCurly;
+                }
+                b'}' if self.brace_depth > 0 => {
+                    self.bump();
+                    self.brace_depth -= 1;
+                    return RCurly;
+                }
+                b'}' => {
+                    // The closing brace is its own token. Emitting the resumed
+                    // string from here instead would fold the brace into the
+                    // string's span, because the lex loop measures a token from
+                    // the position before `next_token` ran.
+                    self.bump();
+                    self.interp_depth -= 1;
+                    self.brace_depth = 0;
+                    if let Some(state) = self.resume.pop() {
+                        self.pending.push(state);
+                    }
+                    return InterpolationClose;
+                }
+                _ => {}
+            }
+        }
 
         let kind = match b {
             b' ' | b'\t' | b'\r' | b'\n' | 0x0b | 0x0c => {
@@ -569,6 +631,15 @@ impl<'a> Lexer<'a> {
             self.error(start, "unterminated string literal");
             return Error;
         }
+        // Did this literal stop at a `#{` hole rather than end here?
+        //
+        // It matters: `"...:#{...}"` looks exactly like a quoted keyword key,
+        // `"key":`, and the key-colon rule below would swallow the atom's `:`
+        // and call the whole thing an identifier. The literal is unfinished
+        // here, so the rule does not apply.
+        if self.interp_depth > 0 {
+            return if quote == b'\'' { Charlist } else { String };
+        }
         // A quoted string can be a keyword key: `["ecto.create": [...]]` in
         // an `aliases` list. Same rule as a bare identifier, so the colon
         // rides along and the token reads as a key.
@@ -600,11 +671,15 @@ impl<'a> Lexer<'a> {
                     return true;
                 }
                 Some(b'#') if self.peek_at(1) == Some(b'{') => {
+                    // Stop here rather than consuming the hole. The string
+                    // token ends at the `#{` and the enclosed code is lexed
+                    // normally; `resume` remembers the quote so the suffix can
+                    // be scanned when the hole closes.
                     self.bump();
                     self.bump();
-                    if !self.scan_interpolation() {
-                        return false;
-                    }
+                    self.resume.push((quote, false));
+                    self.interp_depth += 1;
+                    return true;
                 }
                 Some(b) => {
                     if b >= 0x80 {
@@ -904,10 +979,9 @@ impl<'a> Lexer<'a> {
                     at_line_start = false;
                     if self.starts_with("#{") {
                         self.pos += 2;
-                        if !self.scan_interpolation() {
-                            return false;
-                        }
-                        continue;
+                        self.resume.push((quote, true));
+                        self.interp_depth += 1;
+                        return true;
                     }
                     self.bump_char();
                 }
@@ -1351,21 +1425,59 @@ mod tests {
             .any(|d| d.message.contains("unterminated sigil")));
     }
 
+    /// The tokens of `src`, trivia dropped, as `(index, kind)` so the index can
+    /// still be used against the full token list.
+    fn significant(src: &str) -> Vec<(usize, SyntaxKind)> {
+        // The index must be into the *full* token list, because that is what
+        // `Lexed::text` indexes. `kinds` drops trivia, so enumerating it would
+        // hand back positions that address the wrong token.
+        lex(src)
+            .tokens
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| !t.kind().is_trivia())
+            .map(|(i, t)| (i, t.kind()))
+            .collect()
+    }
+
     #[test]
     fn interpolation_depth_survives_struct_literals() {
-        // The `}` of `%{a: 1}` inside a hole must not close the hole. If it
-        // did, the string would end early and `rest` would lex as code.
+        // The `}` of `%{a: 1}` inside a hole must not close the hole. The hole
+        // is real code now, so this asserts both that the braces nest and that
+        // the text after the hole is still string content rather than code.
         let src = r#""pre #{%{a: 1}} post""#;
         let l = lex(src);
-        assert_eq!(l.text(0), src, "string span ended inside the interpolation");
-        assert_eq!(kinds(src), [String]);
+        assert_eq!(
+            kinds(src),
+            [String, Percent, LCurly, Identifier, Int, RCurly, InterpolationClose, String],
+            "the hole is lexed as code: the map's braces nest and do not close it"
+        );
+        assert_eq!(l.text(0), r#""pre #{"#, "the string stops at the hole");
+        assert_eq!(l.text(8), r#" post""#, "the rest is still string content");
     }
 
     #[test]
     fn nested_interpolation_is_scanned_to_the_right_depth() {
+        // A string inside a hole is itself a string, with its own hole. The
+        // outer hole must close at its own `}` and the trailing text must be
+        // string content.
         let src = r#""a #{ "b #{ c } d" } e""#;
         let l = lex(src);
-        assert_eq!(l.text(0), src);
+        let k = kinds(src);
+        // The nested string is lexed as a string, its own hole as code, and the
+        // outer hole closes at the right brace.
+        assert_eq!(
+            k.iter().filter(|x| **x == InterpolationClose).count(),
+            2,
+            "one close for the inner hole, one for the outer"
+        );
+        let sig = significant(src);
+        let last_string = sig.iter().rev().find(|(_, x)| *x == String).unwrap().0;
+        assert_eq!(
+            l.text(last_string),
+            r#" e""#,
+            "the outer hole closed correctly and the rest is string content"
+        );
     }
 
     #[test]
