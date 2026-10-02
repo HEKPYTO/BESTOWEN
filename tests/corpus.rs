@@ -225,11 +225,24 @@ fn parses_the_corpus_without_losing_a_byte() {
         // function in the index, so it is added back here. Counting it as a
         // zero-arity function would put a struct in `references` for `%Foo{}`.
         let defstruct_nodes: usize = index.modules.iter().map(|m| m.struct_declarations).sum();
-        let indexed_defs: usize =
-            index.defs().map(|d| d.clauses as usize).sum::<usize>() + defstruct_nodes;
+        // Count *distinct* clause sites, not entries and not the clause sum.
+        // A `\\` default makes one `Def` node produce one entry per arity, so
+        // summing over-counts; a multi-clause function produces one entry from
+        // several nodes, so it under-counts. The set of (module, line) pairs
+        // is the only quantity that matches either way.
+        let mut clause_sites: std::collections::BTreeSet<(String, u32)> =
+            std::collections::BTreeSet::new();
+        for module in &index.modules {
+            for def in &module.defs {
+                for line in &def.clause_lines {
+                    clause_sites.insert((module.name.clone(), *line));
+                }
+            }
+        }
+        let indexed_defs = clause_sites.len() + defstruct_nodes;
         if indexed_defs != tree_defs {
             index_mismatches.push(format!(
-                "{}: ModuleIndex holds {indexed_defs} def clauses, the tree has {tree_defs}",
+                "{}: ModuleIndex accounts for {indexed_defs} definitions, the tree has {tree_defs}",
                 path.display()
             ));
         }

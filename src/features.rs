@@ -218,7 +218,7 @@ pub fn references(
         let lines = LineIndex::new(src);
         let local_module = owns_module(&index, module);
 
-        for call in call_sites(tree, name, arity) {
+        for call in call_sites(tree, name, Some(arity)) {
             let written = call.name.clone();
             // Decide whether this call site means the module asked about.
             let target = match call.qualifier.as_deref() {
@@ -277,7 +277,10 @@ pub fn owns_module(index: &ModuleIndex, module: &str) -> bool {
     index.declares(module)
 }
 
-/// Find every call site in one file that names `name` with `arity`.
+/// Find every call site in one file that names `name`.
+///
+/// `arity` of `None` matches any arity, which is what "what is under this
+/// cursor" needs: the cursor has not told us how many arguments there are.
 ///
 /// The name and arity are matched **textually against the tree**, never
 /// against a resolved symbol, because that is the whole design: no types, no
@@ -285,7 +288,7 @@ pub fn owns_module(index: &ModuleIndex, module: &str) -> bool {
 pub fn call_sites(
     tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
     name: &str,
-    arity: u32,
+    arity: Option<u32>,
 ) -> Vec<CallSite> {
     let mut out = Vec::new();
     let tokens: Vec<_> = tree
@@ -322,12 +325,12 @@ pub fn call_sites(
         let Some(found) = next_is_call.then(|| arity_at(&tokens, i + 1)).flatten() else {
             continue;
         };
-        if found != arity {
+        if arity.is_some_and(|want| want != found) {
             continue;
         }
         out.push(CallSite {
             name: name.to_string(),
-            arity,
+            arity: found,
             qualifier,
             range: token.text_range(),
         });
@@ -674,6 +677,75 @@ fn all_call_sites(tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>) -> Ve
     out
 }
 
+/// The call site whose name token covers `offset`, if there is one.
+///
+/// The entry point an editor needs: it has a position and wants to know what
+/// the token under it names.
+pub fn site_under(
+    tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+    offset: u32,
+) -> Option<CallSite> {
+    // The last token that *starts* at or before the offset. An end-inclusive
+    // `find` would match the preceding token's end boundary first -- at the
+    // `Helper.run` call the `.` ends exactly where `run` starts, and taking it
+    // made every dot-call unresolvable.
+    let token = tree
+        .descendants_with_tokens()
+        .filter_map(|c| c.into_token())
+        .filter(|t| u32::from(t.text_range().start()) <= offset)
+        .last()?;
+    if token.kind() != SyntaxKind::Identifier {
+        return None;
+    }
+    // Reuse the flat scan `call_sites` already does, then keep the one that
+    // covers this offset, so the two paths cannot disagree about what a call
+    // site is.
+    call_sites(tree, token.text(), None)
+        .into_iter()
+        .find(|s| u32::from(s.range.start()) == u32::from(token.text_range().start()))
+}
+
+/// What a call site resolves to: the module, name and arity it names.
+pub fn definition_target(
+    files: &[(
+        String,
+        String,
+        rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+    )],
+    from: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+    site: &CallSite,
+) -> Option<(String, String, u32)> {
+    let path = files
+        .iter()
+        .find(|(_, _, t)| t == from)
+        .map(|(p, _, _)| p)?;
+    let modules = candidate_modules(files, site, path);
+    for module in modules {
+        for (_, _, tree) in files {
+            let index = module_index(tree, src_of(files, tree));
+            if index.find(&module, &site.name, site.arity).is_some() {
+                return Some((module, site.name.clone(), site.arity));
+            }
+        }
+    }
+    None
+}
+
+fn src_of<'a>(
+    files: &'a [(
+        String,
+        String,
+        rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+    )],
+    tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+) -> &'a str {
+    files
+        .iter()
+        .find(|(_, _, t)| t == tree)
+        .map(|(_, s, _)| s.as_str())
+        .unwrap_or_default()
+}
+
 // ---------------------------------------------------------------------------
 // goto-definition (roadmap 3.3, 3.4)
 // ---------------------------------------------------------------------------
@@ -811,7 +883,7 @@ mod tests {
     #[test]
     fn call_sites_match_on_name_and_arity() {
         let src = "defmodule A do\n  def run(a), do: :ok\n  def run(a, b), do: :ok\n  def go, do: run(1) + run(1, 2) + run(1, 2, 3)\nend\n";
-        let sites = call_sites(&tree_of(src), "run", 1);
+        let sites = call_sites(&tree_of(src), "run", Some(1));
         // Only the one real call. `def run(a)` is a definition rather than a
         // reference to itself, and the 2- and 3-argument calls are a
         // different function that merely shares a name.
@@ -821,7 +893,7 @@ mod tests {
     #[test]
     fn a_qualified_call_carries_its_qualifier() {
         let src = "defmodule A do\n  def go, do: Enum.map(list, & &1)\nend\n";
-        let sites = call_sites(&tree_of(src), "map", 2);
+        let sites = call_sites(&tree_of(src), "map", Some(2));
         assert_eq!(sites.len(), 1);
         assert_eq!(sites[0].qualifier.as_deref(), Some("Enum"));
     }
@@ -876,7 +948,7 @@ mod tests {
             ("lib.ex".to_string(), lib.to_string(), tree_of(lib)),
             ("caller.ex".to_string(), caller.to_string(), tree_of(caller)),
         ];
-        let site = call_sites(&tree_of(caller), "run", 1).remove(0);
+        let site = call_sites(&tree_of(caller), "run", Some(1)).remove(0);
         let found = goto_definition(&files, &site, "caller.ex").expect("no definition");
         assert_eq!(found.module, "W");
         assert_eq!(found.location.file, "lib.ex");
@@ -886,7 +958,7 @@ mod tests {
     fn goto_definition_returns_nothing_for_an_unknown_name() {
         let src = "defmodule A do\n  def go, do: Nothing.here(1)\nend\n";
         let files = vec![("a.ex".to_string(), src.to_string(), tree_of(src))];
-        let site = call_sites(&tree_of(src), "here", 1).remove(0);
+        let site = call_sites(&tree_of(src), "here", Some(1)).remove(0);
         assert_eq!(goto_definition(&files, &site, "a.ex"), None);
     }
 
@@ -929,7 +1001,7 @@ mod tests {
             ("lib.ex".to_string(), lib.to_string(), tree_of(lib)),
             ("caller.ex".to_string(), caller.to_string(), tree_of(caller)),
         ];
-        let site = call_sites(&tree_of(caller), "run", 1).remove(0);
+        let site = call_sites(&tree_of(caller), "run", Some(1)).remove(0);
         assert!(site.qualifier.is_none(), "the call is unqualified");
         let found = goto_definition(&files, &site, "caller.ex").expect("no definition");
         assert_eq!(found.module, "Helper");
@@ -944,7 +1016,7 @@ mod tests {
             ("lib.ex".to_string(), lib.to_string(), tree_of(lib)),
             ("caller.ex".to_string(), caller.to_string(), tree_of(caller)),
         ];
-        let site = call_sites(&tree_of(caller), "run", 1).remove(0);
+        let site = call_sites(&tree_of(caller), "run", Some(1)).remove(0);
         assert_eq!(
             goto_definition(&files, &site, "caller.ex"),
             None,
@@ -960,7 +1032,7 @@ mod tests {
             ("lib.ex".to_string(), lib.to_string(), tree_of(lib)),
             ("caller.ex".to_string(), caller.to_string(), tree_of(caller)),
         ];
-        let site = call_sites(&tree_of(caller), "run", 1).remove(0);
+        let site = call_sites(&tree_of(caller), "run", Some(1)).remove(0);
         let found = goto_definition(&files, &site, "caller.ex").expect("no definition");
         assert_eq!(
             found.module, "Caller",
@@ -977,7 +1049,7 @@ mod tests {
             ("lib.ex".to_string(), lib.to_string(), tree_of(lib)),
             ("caller.ex".to_string(), caller.to_string(), tree_of(caller)),
         ];
-        let site = call_sites(&tree_of(caller), "run", 1).remove(0);
+        let site = call_sites(&tree_of(caller), "run", Some(1)).remove(0);
         let found = goto_definition(&files, &site, "caller.ex").expect("no definition");
         assert_eq!(found.module, "Deep.Nested.Helper");
     }

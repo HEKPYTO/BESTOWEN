@@ -27,9 +27,11 @@ Type checking is deliberately out of scope. Two attempts at a Rust Dialyzer exis
 
 ## Status
 
-**In progress.** The front end, the query layer and the semantic layer are
-built and measured against 357 files of real, third-party Elixir; the LSP
-server that sits on top of them is not written yet.
+**In progress.** The front end, the query layer, the semantic layer and the
+language server are built and measured against 357 files of real,
+third-party Elixir, and the server is exercised end to end by a test that
+speaks the real protocol to the real binary. SARIF output, the differential
+harness against `expert`, and the publication work are not built yet.
 
 Measured on that corpus, in release:
 
@@ -49,6 +51,19 @@ what is not.
 
 Not usable yet. Once built:
 
+As a language server, pointed at a project root:
+
+```bash
+bestowen
+```
+
+It indexes every `.ex` and `.exs` under the root on startup, answers
+`documentSymbol`, `definition`, `references` and `hover`, and publishes
+diagnostics. It keeps answering while a file does not compile; a truncated
+`def` produces a squiggle and every other feature keeps working.
+
+From the command line:
+
 ```bash
 # the module table for a project
 bestowen-cli index ./lib
@@ -60,8 +75,8 @@ bestowen-cli parse lib/my_app/worker.ex
 bestowen-cli parse lib/my_app/worker.ex --json
 ```
 
-`bestowen check ./lib > findings.sarif` and the `bestowen` language server
-are roadmap tasks 3.8 and 3.1, not yet built.
+`bestowen-cli check ./lib > findings.sarif` is roadmap task 3.8 and is not
+built yet.
 
 ## Documentation
 

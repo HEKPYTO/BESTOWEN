@@ -7,6 +7,7 @@ description = "IDE-grade incremental semantic engine for Elixir"
 license = "Apache-2.0"
 
 [dependencies]
+lsp-server = "0.10.0"
 # Lossless red-green CST. Same crate rust-analyzer uses.
 rowan = "0.17"
 # Query invalidation. Per-file syntax, per-module semantics.

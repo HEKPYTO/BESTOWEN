@@ -132,6 +132,28 @@ impl LineIndex {
     pub fn line_index(&self, src: &str, offset: usize) -> usize {
         self.line_col(src, offset).0 as usize - 1
     }
+
+    /// The inverse of `line_col`: a 1-based line and byte column to an offset.
+    ///
+    /// Columns beyond the end of their line clamp to the line end rather than
+    /// spilling into the next one, which is what a client that reports a
+    /// position past the end of a line means.
+    pub fn offset_of(&self, src: &str, line: u32, column: u32) -> u32 {
+        let idx = (line.max(1) - 1) as usize;
+        let Some(start) = self.starts.get(idx).copied() else {
+            return src.len() as u32;
+        };
+        let start = start as usize;
+        let end = self
+            .starts
+            .get(idx + 1)
+            .map(|&n| n as usize)
+            .unwrap_or(src.len());
+        let line_text = &src[start..end];
+        let trimmed = line_text.trim_end_matches('\n').trim_end_matches('\r');
+        let col = (column.max(1) - 1) as usize;
+        (start + col.min(trimmed.len())) as u32
+    }
 }
 
 /// A user-visible problem. An `Error` node with no diagnostic is silent,
