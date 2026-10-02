@@ -83,6 +83,11 @@ impl<'a> Lexer<'a> {
         self.rest().as_bytes().first().copied()
     }
 
+    /// Does a heredoc open here?
+    fn starts_with_heredoc(&self, quote: u8) -> bool {
+        self.peek_at(1) == Some(quote) && self.peek_at(2) == Some(quote)
+    }
+
     #[inline]
     fn peek_at(&self, n: usize) -> Option<u8> {
         self.rest().as_bytes().get(n).copied()
@@ -545,7 +550,13 @@ impl<'a> Lexer<'a> {
         // Three in a row is a heredoc, which has different closing rules.
         if self.peek_at(1) == Some(quote) && self.peek_at(2) == Some(quote) {
             self.pos += 3;
-            let closed = self.scan_heredoc(quote);
+            // A triple-quoted string heredoc interpolates like any other
+            // string, so it needs the interpolating scanner. Phoenix's module
+            // docs put a conditional holding another heredoc inside one, and a
+            // raw scanner terminates at the inner delimiter and then swallows
+            // the rest of the file.
+            let closed = self.scan_sigil_heredoc_interpolating(quote);
+
             if !closed {
                 self.error(start, "unterminated heredoc");
             }
@@ -627,6 +638,15 @@ impl<'a> Lexer<'a> {
                         return true;
                     }
                     depth -= 1;
+                }
+                Some(q @ (b'"' | b'\'')) if self.starts_with_heredoc(q) => {
+                    // A heredoc inside a hole. Its contents are text, and its
+                    // closing delimiter sits on its own line, so stepping over
+                    // it whole is the only way to keep the hole balanced.
+                    self.pos += 3;
+                    if !self.scan_sigil_heredoc_interpolating(q) {
+                        return false;
+                    }
                 }
                 Some(b'"') => {
                     self.bump();
