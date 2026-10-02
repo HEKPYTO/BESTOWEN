@@ -40,11 +40,22 @@ runs `ajv` against the published draft-07 schema for the rest.
 
 Built since: a `cargo-fuzz` target for the parser (4.1) and a differential
 harness against `expert` (3.9). **The harness exists; the parity bar is not
-met.** Measured on a committed 7-module fixture it reports 20 of 26 probes
-agreeing on the full result set (76.9%), and 20 of 24 (83.3%) under the
-exclusion rule in `docs/spec/testing.md`. The bar is 95%. No parity number on
-a real corpus has been measured yet, so that 83.3% describes a fixture, not
-the language.
+met.** Measured on real code it reports two very different numbers, and quoting
+only the first would misrepresent the engine:
+
+| Corpus | Probes agreeing | Rule |
+|---|---:|---|
+| `EXAMPLE_CLOUDS/controller` | **48 of 48 (100%)** | full result set |
+| `ecto/lib/ecto` | **33 of 40 (82.5%)** | full result set |
+| `ecto/lib/ecto` | **32 of 39 (82.1%)** | the exclusion rule in `docs/spec/testing.md` |
+
+The bar is 95% and it is not cleared across both. A part of the residual gap is
+`expert`'s, not this engine's: three distinct oracle deviations are documented in
+`docs/spec/testing.md`, including one probe answered with the call sites of a
+*private* same-named function of a different arity, and one answered for a
+`/5` definition that has four parameters. Those are recorded as oracle defects
+and are not subtracted from the headline — the number above is what the harness
+reports as-is.
 
 **No comparison against any other tool has been run at corpus scale**, so this
 README makes no parity, ranking or speed claim about one, and `expert` may well
@@ -95,9 +106,19 @@ figure several times and publish the range alongside the median, and record the
 load average with it — on a box shared with other users the number without the
 load is not comparable to anything.
 
-The raw samples are reproducible: each row is the output of the committed test
-repeated N times. Roadmap 5.5 folds this into a single script that does the
-repeating and the median for you, so nobody has to remember to.
+The raw samples are reproducible. `scripts/benchmark.sh` (roadmap 5.5) is the
+committed script that does the repeating, the medians, the load recording and
+the `expert` comparison, so nobody has to remember to:
+
+```sh
+BESTOWEN_CORPUS=/path/to/a:/path/to/b scripts/benchmark.sh
+```
+
+It prints every corpus it was asked to measure **including the ones it could not
+read**, cold and warm separately, and the parity figure alongside the timings,
+because a benchmark that quietly drops the corpus it loses on is the marketing
+kind `docs/spec/publication.md` forbids. It exits non-zero rather than printing
+an empty comparison when `expert` cannot be run.
 
 Two things these numbers are not. They are not a comparison: `expert` was not
 measured on the same corpus, on the same day, by the same script, so nothing
