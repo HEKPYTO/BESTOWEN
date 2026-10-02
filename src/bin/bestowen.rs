@@ -121,7 +121,11 @@ impl Server {
         };
         let parsed = parse(&self.db, *input);
         let mut out = features::diagnostics(&source, &parsed.diagnostics);
-        out.extend(features::semantic_diagnostics(workspace, files));
+        out.extend(
+            features::semantic_diagnostics(workspace, files)
+                .into_iter()
+                .map(|(_, d)| d),
+        );
         out.sort_by_key(|d| (d.start, d.end));
         out
     }

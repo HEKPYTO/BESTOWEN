@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use bestowen::features::structural_problems;
+use bestowen::features::LocatedDiagnostic;
 use bestowen::semantics::module_index;
 use bestowen::syntax::{parse_str, SyntaxKind};
 
@@ -696,7 +697,12 @@ fn reports_semantic_diagnostics() {
         trees.push((path.display().to_string(), source, tree));
     }
     let workspace = Workspace::from_files(facts);
-    let found = semantic_diagnostics(&workspace, &trees);
+    // Discard the path; this test asserts on findings, not on where they came
+    // from. `check --format sarif` is the consumer of that pairing.
+    let found: Vec<LocatedDiagnostic> = semantic_diagnostics(&workspace, &trees)
+        .into_iter()
+        .map(|(_, d)| d)
+        .collect();
 
     eprintln!(
         "semantic diagnostics: {} across {} files",

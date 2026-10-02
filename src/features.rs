@@ -496,7 +496,7 @@ pub fn semantic_diagnostics(
         String,
         rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
     )],
-) -> Vec<LocatedDiagnostic> {
+) -> Vec<(String, LocatedDiagnostic)> {
     let mut out: Vec<(String, LocatedDiagnostic)> = Vec::new();
 
     // Modules whose contents may be macro-generated. `use Ecto.Repo` defines
@@ -603,7 +603,7 @@ pub fn semantic_diagnostics(
     // Sorted per file, then by position within it, so a client sees them in
     // reading order rather than in whatever order the walk found them.
     out.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.start.cmp(&b.1.start)));
-    out.into_iter().map(|(_, d)| d).collect()
+    out
 }
 
 /// Which module in `index` a byte range sits inside, innermost first.
@@ -1091,9 +1091,9 @@ mod tests {
         )]);
         let found = semantic_diagnostics(&ws, &files);
         assert_eq!(found.len(), 1, "{found:?}");
-        assert!(found[0].message.contains("run/1"));
-        assert!(found[0].message.contains("def"));
-        assert!(found[0].message.contains("defp"));
+        assert!(found[0].1.message.contains("run/1"));
+        assert!(found[0].1.message.contains("def"));
+        assert!(found[0].1.message.contains("defp"));
     }
 
     #[test]
@@ -1119,10 +1119,10 @@ mod tests {
         ]);
         let found = semantic_diagnostics(&ws, &files);
         assert_eq!(found.len(), 1, "{found:?}");
-        assert!(found[0].message.contains("does not define missing/1"));
-        assert!(found[0].message.contains("Helper"));
+        assert!(found[0].1.message.contains("does not define missing/1"));
+        assert!(found[0].1.message.contains("Helper"));
         assert_eq!(
-            found[0].severity,
+            found[0].1.severity,
             Severity::Information,
             "an unknown function is a hint, not an error: macros may have defined it"
         );
