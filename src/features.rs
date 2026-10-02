@@ -972,6 +972,46 @@ mod tests {
         assert_eq!(sites[0].qualifier.as_deref(), Some("Enum"));
     }
 
+    /// A call inside a string interpolation is currently invisible.
+    ///
+    /// This is the largest known gap: on `ecto/lib/ecto`, `expert` reports
+    /// 192 references inside `#{}` holes and we find **none**, which is 82% of
+    /// every disagreement on that corpus. Local recall is 360 of 400 and
+    /// cross-module is 24 of 24, so resolution itself is not the problem --
+    /// `scan_interpolation` walks the hole with `bump()` on raw bytes and emits
+    /// no tokens for the code inside.
+    ///
+    /// The assertion records the *current* behaviour. It should start failing
+    /// when interpolation is parsed, which is when this test is deleted; it
+    /// must not be weakened to make it pass either way.
+    #[test]
+    fn a_call_inside_an_interpolation_is_invisible_today() {
+        let target = "defmodule Target do\n  def helper(x), do: x\nend\n";
+        let caller = "defmodule Caller do\n  def go(x) do\n    msg = \"value: #{Target.helper(x)}\"\n    msg\n  end\nend\n";
+        let files = vec![
+            (
+                "target.ex".to_string(),
+                target.to_string(),
+                parse_str(target).syntax,
+            ),
+            (
+                "caller.ex".to_string(),
+                caller.to_string(),
+                parse_str(caller).syntax,
+            ),
+        ];
+        let tree = &files[1].2;
+        let offset = caller.find("Target.helper").unwrap() as u32;
+        // The offset names a real call in the source, and there is no Call
+        // node for it: the hole is string content.
+        assert_eq!(
+            site_under(tree, offset).is_some(),
+            false,
+            "a call inside a string hole is not a call site today; this \
+             assertion flips when interpolation is parsed"
+        );
+    }
+
     #[test]
     fn references_resolve_a_qualified_call_across_files() {
         let lib = "defmodule MyApp.Worker do\n  def run(x), do: x\nend\n";
