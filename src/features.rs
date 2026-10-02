@@ -319,10 +319,30 @@ pub fn call_sites(
         } else {
             None
         };
+        // `x |> f()` is `f(x)`: the pipe supplies the argument the parens do
+        // not. Counting the parens alone gives arity 0, so every piped call was
+        // invisible to `references` -- and piping is idiomatic Elixir.
+        let piped = tokens
+            .get(i.wrapping_sub(1))
+            .is_some_and(|t| t.kind() == SyntaxKind::Pipe);
         let next_is_call = tokens
             .get(i + 1)
             .is_some_and(|t| t.kind() == SyntaxKind::LParen);
-        let Some(found) = next_is_call.then(|| arity_at(&tokens, i + 1)).flatten() else {
+        let found: u32 = if next_is_call {
+            match arity_at(&tokens, i + 1) {
+                Some(a) => {
+                    if piped {
+                        a + 1
+                    } else {
+                        a
+                    }
+                }
+                None => continue,
+            }
+        } else if piped {
+            // `x |> f` has no parens at all and still takes the piped value.
+            1
+        } else {
             continue;
         };
         if arity.is_some_and(|want| want != found) {
@@ -1101,6 +1121,31 @@ mod tests {
             Some(("Helper".to_string(), "shared".to_string(), 1)),
             "a bare call with no local definition resolves through the import"
         );
+    }
+
+    /// A piped call is a call.
+    ///
+    /// `x |> f()` is `f(x)`: the pipe supplies the argument the parens do not,
+    /// so counting the parens alone gives arity 0 and the reference is never
+    /// found. Piping is idiomatic Elixir, so this hid a large share of
+    /// references on real code -- it was the largest single class of miss on
+    /// `ecto/lib/ecto`.
+    #[test]
+    fn a_piped_call_is_a_reference() {
+        for (label, body, expected) in [
+            ("with parens", "y |> f()", 1),
+            ("without parens", "y |> f", 1),
+            ("direct", "f(y)", 1),
+            ("piped twice", "y |> f() |> f()", 2),
+        ] {
+            let src = format!("defmodule P do\n  def f(x), do: x\n  def g(y), do: {body}\nend\n");
+            let files = vec![("p.ex".to_string(), src.clone(), parse_str(&src).syntax)];
+            assert_eq!(
+                references(&files, "P", "f", 1).len(),
+                expected,
+                "{label}: {body}"
+            );
+        }
     }
 
     /// The uncontested half of the precedence: a definition in the enclosing
