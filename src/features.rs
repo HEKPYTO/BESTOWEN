@@ -1014,6 +1014,50 @@ mod tests {
         assert_eq!(found[0].location.file, "lib.ex");
     }
 
+    /// What a bare call inside a module names, when the enclosing module does
+    /// not define it.
+    ///
+    /// This is the one place the two engines disagree, found on
+    /// `<example_project>/apps/engine/lib/example/bencode.ex`, whose `case parse(bin) do`
+    /// calls a `parse/1` that module never defines. `candidate_modules` puts
+    /// the enclosing module first and then everything it imported, so we resolve
+    /// it to an imported `parse/1`. `expert` stops at the enclosing module and
+    /// reports no target at all.
+    ///
+    /// The behaviour below is ours and is deliberate -- a call that only an
+    /// import can satisfy is far more often a real call than a mistake. But it
+    /// is a **policy choice, not a fact**, and it is the largest known
+    /// contributor to the parity gap between a simple application and library
+    /// internals. Change it here deliberately if the evidence says so.
+    #[test]
+    fn a_bare_call_falls_through_to_an_imported_definition() {
+        let helper = "defmodule Helper do\n  def shared(x), do: x\nend\n";
+        let caller = "defmodule Caller do\n  import Helper\n  def go(x), do: shared(x)\nend\n";
+        let files = vec![
+            (
+                "helper.ex".to_string(),
+                helper.to_string(),
+                parse_str(helper).syntax,
+            ),
+            (
+                "caller.ex".to_string(),
+                caller.to_string(),
+                parse_str(caller).syntax,
+            ),
+        ];
+        let tree = &files[1].2;
+        let offset = caller.find("shared").unwrap() as u32;
+        let site = site_under(tree, offset).expect("a call site");
+
+        // `Caller` does not define `shared/1`, so this can only resolve
+        // through the import.
+        assert_eq!(
+            Resolver::new(&files).target(tree, &site),
+            Some(("Helper".to_string(), "shared".to_string(), 1)),
+            "a bare call with no local definition resolves through the import"
+        );
+    }
+
     #[test]
     fn goto_definition_finds_the_defining_module() {
         let lib = "defmodule W do\n  def run(x), do: x\nend\n";
