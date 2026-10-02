@@ -887,6 +887,7 @@ impl<'a> Lexer<'a> {
             && self.peek_at(1) == Some(delim)
         {
             self.pos += 2;
+            let depth_before = self.interp_depth;
             let closed = if interpolates {
                 self.scan_sigil_heredoc_interpolating(delim)
             } else {
@@ -895,7 +896,16 @@ impl<'a> Lexer<'a> {
             if !closed {
                 self.error(start, "unterminated sigil heredoc");
             }
-            self.scan_modifiers();
+            // Modifiers are letters after the closing delimiter. When the scan
+            // stopped at a `#{` hole instead, the next byte is the first
+            // character of the enclosed *code*, and consuming it as a modifier
+            // made the sigil token end on `x` rather than on `#{` -- so
+            // `parse_primary`, which folds a hole only when the token ends with
+            // `#{`, never folded it. `~s"""` templates were the visible
+            // symptom.
+            if self.interp_depth == depth_before {
+                self.scan_modifiers();
+            }
             return Sigil;
         }
 
@@ -1645,6 +1655,37 @@ mod tests {
                 "expected no diagnostics:\n{}",
                 src
             );
+        }
+    }
+
+    /// A triple-quoted sigil keeps its hole opener at the end of the token.
+    ///
+    /// `~s"""` bodies are how Phoenix writes HEEx templates. When the scan
+    /// stopped at a `#{` hole, `scan_modifiers` still ran and ate the first
+    /// character of the enclosed code, so the token ended on `x` instead of
+    /// `#{` and `parse_primary` never folded the hole.
+    #[test]
+    fn a_sigil_heredoc_ends_its_token_at_a_hole() {
+        let src = "defmodule M do\n  def f(x), do: ~S\"\"\"\n  a\n  \"\"\"\nend\n";
+        let parse = crate::syntax::parse_str(src);
+        assert!(parse.diagnostics.is_empty(), "{:?}", parse.diagnostics);
+        for src in [
+            "defmodule A do\n  def f(x), do: ~s\"\"\"\n  a#{x}b\n  \"\"\"\nend\n",
+            "defmodule B do\n  def f(x), do: ~s\"\"\"\n  a#{x}b#{x}c\n  \"\"\"\nend\n",
+        ] {
+            let parse = crate::syntax::parse_str(src);
+            assert_eq!(
+                parse.diagnostics.len(),
+                0,
+                "expected no diagnostics:\n{}",
+                src
+            );
+            let opened = parse
+                .syntax
+                .descendants_with_tokens()
+                .filter_map(|c| c.into_token())
+                .any(|t| t.kind() == crate::syntax::SyntaxKind::Sigil && t.text().ends_with("#{"));
+            assert!(opened, "no Sigil token ends at a hole in:\n{}", src);
         }
     }
 }
