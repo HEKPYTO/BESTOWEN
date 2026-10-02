@@ -73,6 +73,7 @@ code; it is read from an absolute path and never committed.
 
 | Measurement | Result | How it was measured |
 |---|---:|---|
+| Cold index of `<example_project>`, roadmap 4.2 | **34.4 ms** median (n=9, 34.2-36.6) | Process launch through "120 files, 143 modules, 1148 definitions", run from the shell against `<example_project>`. The bar is 500 ms |
 | Cold index of the whole corpus | **127.5 ms** median (n=7, 119.4-135.7) | The corpus sweep in `tests/corpus.rs`, run with `BESTOWEN_CORPUS` pointed at this population: walk, read, lex, parse and index every file, timed around the whole loop. Cold — one run, no warm repeat |
 | Files parsed with an error | **2.40%** | The same sweep, counting files that contain an `ErrorNode`. The bar is ≤ 5% of files, and `tests/corpus.rs` asserts it |
 | Warm edit, LSP end to end | **100.2 µs** median (n=15, 19.0-142.0) | `didChange` written to the release `bestowen` binary over stdio, timed to the matching `publishDiagnostics` arriving — the round trip `tests/lsp.rs` measures, taken against this corpus |
