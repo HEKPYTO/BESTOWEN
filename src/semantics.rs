@@ -256,10 +256,15 @@ fn read_module(
     let mut struct_lines = Vec::new();
     for def in body {
         for entry in read_def(&def, lines, src) {
-            if entry.kind == DefKind::Struct {
-                struct_declarations += 1;
+            if matches!(entry.kind, DefKind::Struct | DefKind::Defexception) {
+                // Diverted, not deleted: `defstruct` feeds the struct index and
+                // `defexception` is kept only so the tree/index cross-check
+                // balances. Neither is a callable name.
+                if entry.kind == DefKind::Struct {
+                    struct_declarations += 1;
+                    structs.extend(struct_fields(&def));
+                }
                 struct_lines.push(entry.line);
-                structs.extend(struct_fields(&def));
             } else {
                 defs.push(entry);
             }
@@ -328,12 +333,17 @@ fn read_def(def: &SyntaxNode<Bestowen>, lines: &LineIndex, src: &str) -> Vec<Def
         return Vec::new();
     };
 
-    // `defstruct` and `defexception` declare fields, not a named function: no
-    // name, no arity, and in keyword form the parser hangs a `KeywordPair`
-    // node off the clause instead of a name token. Reading a name off one
-    // dropped a single-pair declaration altogether and named a many-pair one
-    // after the comma or bracket between its pairs -- `Phoenix.Router`
-    // reported definitions called `,` and `[`.
+    // `defstruct` declares fields, not a function: no name, no arity, and in
+    // keyword form the parser hangs a `KeywordPair` node off the clause
+    // instead of a name token. Reading a name off one dropped a single-pair
+    // declaration altogether and named a many-pair one after the comma between
+    // its pairs.
+    // Neither declares a named function, so neither may put one in `defs`:
+    // `defexception/0` and `defstruct/0` resolve to nothing, and every
+    // `references` answer naming them would be false. Both still return an
+    // entry, because `parses_the_corpus_without_losing_a_byte` asserts that
+    // every `Def` node in the tree is accounted for by the index, and dropping
+    // it is what put definitions called `,` and `[` in `Phoenix.Router`.
     if matches!(kind, DefKind::Struct | DefKind::Defexception) {
         let range = def.text_range();
         let (line, _) = lines.line_col(src, u32::from(range.start()) as usize);
