@@ -170,7 +170,16 @@ impl<'a> Lexer<'a> {
                 return Heredoc;
             }
             let _ = self.scan_to_closing_quote(quote);
-            return String;
+            // The resumed tail of a hole-bearing literal is still a candidate
+            // keyword key: `["#{@pre}/config.exs": "config.exs"]` is one, and
+            // Phoenix writes that shape. Without the colon riding along the
+            // bare `:` was lexed as an atom and every such file reported
+            // "invalid atom literal".
+            return if self.takes_key_colon() {
+                Identifier
+            } else {
+                String
+            };
         }
 
         // Inside a `#{...}` hole the code is ordinary Elixir, so it is lexed
@@ -1583,5 +1592,27 @@ mod tests {
             lex("def a({:@, _, _}), do: 1").diagnostics.is_empty(),
             "an atom-@ pattern must parse"
         );
+    }
+
+    /// A quoted key whose string holds an interpolation is still a key.
+    ///
+    /// `["#{@pre}/config.exs": "config.exs"]` is how Phoenix spells generated
+    /// paths. The hole made the literal unfinished, so the key-colon rule
+    /// declined and the bare `:` was lexed as an atom -- every such file
+    /// reported "invalid atom literal". Phoenix had four of them.
+    #[test]
+    fn an_interpolated_string_can_be_a_keyword_key() {
+        for src in [
+            "defmodule A do\n  @pre \"x\"\n  def f, do: [\"#{@pre}/a.exs\": \"a.exs\"]\nend\n",
+            "defmodule B do\n  @pre \"x\"\n  def f, do: [{:a, :b, \"#{@pre}/c.exs\": \"c.exs\"}]\nend\n",
+            "defmodule C do\n  @pre \"x\"\n  def f, do: [\"a#{@pre}b.exs\": 1]\nend\n",
+        ] {
+            assert_eq!(
+                crate::syntax::parse_str(src).diagnostics.len(),
+                0,
+                "expected no diagnostics:\n{}",
+                src
+            );
+        }
     }
 }

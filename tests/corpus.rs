@@ -23,6 +23,7 @@ use std::time::Instant;
 use bestowen::features::structural_problems;
 use bestowen::features::LocatedDiagnostic;
 use bestowen::semantics::module_index;
+use bestowen::syntax::LineIndex;
 use bestowen::syntax::{parse_str, SyntaxKind};
 
 fn roots() -> Vec<PathBuf> {
@@ -881,18 +882,49 @@ fn every_definition_in_the_source_is_indexed() {
         }
         checked += 1;
 
-        let mut in_doc = false;
+        // Which lines are not code: a `@doc` heredoc is prose, and a `quote`
+        // body is opaque by design (roadmap 1.2). Both come from the tree the
+        // parser just built, so the two cannot disagree. Hand-tracking `"""`
+        // in the source text was the first version and it mis-tracked, which is
+        // how a guard ends up passing for the wrong reason.
+        let lines = LineIndex::new(&source);
+        let mut skip: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+        let mut cover = |range: rowan::TextRange| {
+            let (a, _) = lines.line_col(&source, usize::from(range.start()));
+            let (b, _) = lines.line_col(&source, usize::from(range.end()));
+            // `line_col` is 1-based and `clause_lines` are 0-based, so both
+            // ends drop by one. Getting this wrong shifts the skip set by a
+            // line and flags the first line of every doc heredoc, which reads
+            // exactly like a parser defect.
+            skip.extend((a - 1)..=(b - 1));
+        };
+        // `quote` is a node; the string kinds are **tokens**, and `descendants`
+        // yields nodes only, so a node-only walk matches none of them and the
+        // skip set comes out empty.
+        for n in parse.syntax.descendants() {
+            if n.kind() == SyntaxKind::Quote {
+                cover(n.text_range());
+            }
+        }
+        for t in parse
+            .syntax
+            .descendants_with_tokens()
+            .filter_map(|c| c.into_token())
+        {
+            if matches!(
+                t.kind(),
+                SyntaxKind::String | SyntaxKind::Charlist | SyntaxKind::Sigil | SyntaxKind::Heredoc
+            ) {
+                cover(t.text_range());
+            }
+        }
+
         for (n, line) in source.lines().enumerate() {
             let n = n as u32; // `clause_lines` are 0-based, like `DefEntry.line`
-            let trimmed = line.trim_start();
-            let quotes = trimmed.matches("\"\"\"").count();
-            if quotes % 2 == 1 {
-                in_doc = !in_doc;
+            if skip.contains(&n) {
                 continue;
             }
-            if quotes > 0 || in_doc {
-                continue; // a doc example, not a definition
-            }
+            let trimmed = line.trim_start();
             if !is_definition_keyword(trimmed) {
                 continue;
             }
