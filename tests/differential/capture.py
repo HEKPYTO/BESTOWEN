@@ -212,7 +212,10 @@ def sources_of(root):
     project does, `test/` included, because references live there too. Build
     output and dependency trees are skipped: they are not the project.
     """
-    skip = {".git", "_build", "deps", "node_modules", ".expert", ".elixir_ls"}
+    # `.muse` holds agent worktrees: byte-identical copies of the same source.
+    # Counting them made this report 2,680 files where the project has 120, and
+    # made Bestowen answer for trees `expert` never opens.
+    skip = {".git", "_build", "deps", "node_modules", ".expert", ".elixir_ls", ".muse"}
     out = []
     for path in sorted(root.rglob("*")):
         if any(part in skip for part in path.relative_to(root).parts):

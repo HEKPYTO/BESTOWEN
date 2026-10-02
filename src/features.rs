@@ -769,6 +769,25 @@ impl<'a> Resolver<'a> {
     /// per candidate module. The 100 µs warm-path figure never showed it
     /// because it is measured on a two-module fixture; on a real workspace
     /// the same request was quadratic in the size of the project.
+    /// What kind of definition a name resolves to, so a caller can tell a
+    /// function from a macro.
+    ///
+    /// The differential picker needs this: a macro call site produces no
+    /// runtime reference, so `expert` answers `[]` for one. Probing those
+    /// measures macro expansion, which `docs/spec/testing.md` excludes from the
+    /// headline on purpose.
+    pub fn def_kind(
+        &self,
+        module: &str,
+        name: &str,
+        arity: u32,
+    ) -> Option<crate::semantics::DefKind> {
+        self.indexes
+            .iter()
+            .find_map(|i| i.find(module, name, arity))
+            .map(|d| d.kind)
+    }
+
     pub fn goto(&self, call: &CallSite, from_file: &str) -> Option<Definition> {
         for module in candidate_modules(self.files, call, from_file) {
             for (i, index) in self.indexes.iter().enumerate() {

@@ -162,6 +162,7 @@ fn main() {
     let resolver = features::Resolver::new(&files);
 
     let mut probes = Vec::new();
+    let mut macro_probes = 0usize;
     for (path, src, tree) in &files {
         if module_index(tree, src).modules.is_empty() {
             continue;
@@ -172,6 +173,22 @@ fn main() {
                 continue;
             };
             let target = resolver.target(tree, &site);
+            // A macro call site yields no runtime reference: `expert` answers
+            // `[]` for one, and `docs/spec/testing.md` counts macro results
+            // separately, never as failures. Probing one measures expansion, so
+            // they are excluded from the reference probe set entirely.
+            if let Some((m, n, a)) = &target {
+                if matches!(
+                    resolver.def_kind(m, n, *a),
+                    Some(bestowen::semantics::DefKind::Defmacro)
+                        | Some(bestowen::semantics::DefKind::Defmacrop)
+                        | Some(bestowen::semantics::DefKind::Defguard)
+                        | Some(bestowen::semantics::DefKind::Defguardp)
+                ) {
+                    macro_probes += 1;
+                    continue;
+                }
+            }
             let (line, char) = lines.line_col(src, offset as usize);
             let resolved = target.is_some();
             let label = target
@@ -186,7 +203,10 @@ fn main() {
             });
         }
     }
-    eprintln!("candidates: {} call site(s)", probes.len());
+    eprintln!(
+        "candidates: {} call site(s), {macro_probes} excluded as macros",
+        probes.len()
+    );
 
     let take = |set: Vec<Probe>, n: usize| -> Vec<Probe> {
         if set.is_empty() || n == 0 {
