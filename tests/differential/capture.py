@@ -134,9 +134,22 @@ class Server:
         self.proc.kill()
 
 
+# Set once expert announces it has started its project node. Before that line an
+# empty references answer is not yet meaningful; after it, `[]` is a real answer
+# meaning "no callers". Measured on example: attempt 0 returned None, every
+# attempt from 1 returned `0 refs`, and the line appeared between them.
+_started = threading.Event()
+
+
+def engine_started() -> bool:
+    return _started.is_set()
+
+
 def note(message):
     """Progress goes to stderr; the engine build is minutes of nothing useful."""
     text = str(message.get("params", {}).get("message", ""))
+    if "Started project node" in text:
+        _started.set()
     if text.startswith(("Received request textDocument", "ebin paths", "[")):
         return
     print("%s %s" % (message["method"], text[:180]), file=sys.stderr, flush=True)
@@ -183,8 +196,13 @@ def wait_until_answered(server, root, site, tries, timeout):
         sys.stderr.flush()
         if answer is not None and len(answer) > 0:
             _ready[key] = True
+        # An empty answer settles only once the engine has started its project
+        # node. Before that, expert answers nothing at all rather than `[]`, so
+        # `None` still means "keep waiting" and `[]` now genuinely means "no
+        # references here". The previous non-empty-answer gate never opened on a
+        # corpus where every probe was uncalled, which is most of example.
         if answer is not None and answer == previous and (
-            len(answer) > 0 or _ready.get(key)):
+                len(answer) > 0 or _ready.get(key) or engine_started()):
             stable += 1
             if stable >= 2:
                 return True
