@@ -111,6 +111,10 @@ pub struct ModuleDef {
     pub structs: Vec<String>,
     /// How many `defstruct` declarations this module has.
     pub struct_declarations: usize,
+    /// Line of each `defstruct` keyword. Recorded as lines rather than only a
+    /// count so a caller can compare against the tree's `Def` nodes on the same
+    /// footing; a count cannot be compared to a node list.
+    pub struct_lines: Vec<u32>,
 }
 
 /// `alias`, `import`, `require` or `use`, recorded with its target and options.
@@ -249,10 +253,12 @@ fn read_module(
     let mut defs = Vec::new();
     let mut structs = Vec::new();
     let mut struct_declarations = 0usize;
+    let mut struct_lines = Vec::new();
     for def in body {
         for entry in read_def(&def, lines, src) {
             if entry.kind == DefKind::Struct {
                 struct_declarations += 1;
+                struct_lines.push(entry.line);
                 structs.extend(struct_fields(&def));
             } else {
                 defs.push(entry);
@@ -267,6 +273,7 @@ fn read_module(
         defs,
         structs,
         struct_declarations,
+        struct_lines,
     }
 }
 
