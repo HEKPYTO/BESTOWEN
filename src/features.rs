@@ -761,6 +761,31 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    /// Resolves a call to its definition, addressed by the file it was written
+    /// in, which is how the LSP server asks.
+    ///
+    /// This used to rebuild every file's `ModuleIndex` inside the candidate
+    /// loop, so a single goto-definition request cost one index build per file
+    /// per candidate module. The 100 µs warm-path figure never showed it
+    /// because it is measured on a two-module fixture; on a real workspace
+    /// the same request was quadratic in the size of the project.
+    pub fn goto(&self, call: &CallSite, from_file: &str) -> Option<Definition> {
+        for module in candidate_modules(self.files, call, from_file) {
+            for (i, index) in self.indexes.iter().enumerate() {
+                let Some(def) = index.find(&module, &call.name, call.arity) else {
+                    continue;
+                };
+                let (path, src, _) = &self.files[i];
+                let lines = LineIndex::new(src);
+                return Some(Definition {
+                    module,
+                    location: Location::new(path, src, &lines, def.range),
+                });
+            }
+        }
+        None
+    }
+
     pub fn target(
         &self,
         from: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
@@ -813,20 +838,7 @@ pub fn goto_definition(
     call: &CallSite,
     from_file: &str,
 ) -> Option<Definition> {
-    for module in candidate_modules(files, call, from_file) {
-        for (path, src, tree) in files {
-            let index = module_index(tree, src);
-            let Some(def) = index.find(&module, &call.name, call.arity) else {
-                continue;
-            };
-            let lines = LineIndex::new(src);
-            return Some(Definition {
-                module,
-                location: Location::new(path, src, &lines, def.range),
-            });
-        }
-    }
-    None
+    Resolver::new(files).goto(call, from_file)
 }
 
 /// The modules a call site could mean, most likely first.
