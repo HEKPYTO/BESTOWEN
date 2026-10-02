@@ -7,7 +7,7 @@ shipped in the crate.
 |---|---|
 | `validate-sarif.sh` | Runs `bestowen-cli check` over a project and validates the emitted log against the published SARIF 2.1.0 schema with `ajv`. |
 | `hooks/pre-commit` | The pre-commit gate. `cargo fmt --check`, then `cargo clippy -D warnings`. No tests. |
-| `benchmark.sh` | Measures Bestowen against `expert` on this machine, today: cold and warm separately, load average printed, parity printed next to the timings. |
+| `benchmark.sh` | Measures Bestowen against `expert` on this machine, today: cold and warm separately, every figure a median with its spread, the load average printed, and the references parity figure printed next to the timings. |
 | `benchmark_lsp.py` | The LSP half of `benchmark.sh`. Imports `Server` from `tests/differential/capture.py` rather than driving a second protocol of its own. |
 
 `hooks/` is not on `PATH` and git does not read it until you point it there,
@@ -36,12 +36,31 @@ corpus the way `tests/corpus.rs` does:
 ```sh
 scripts/benchmark.sh                                   # the default list
 BESTOWEN_CORPUS=/path/to/a:/path/to/b scripts/benchmark.sh
+scripts/benchmark.sh -n 30 --cold-n 5 --timeout 900     # a careful run
 ```
 
 The default list is the committed differential fixture, whatever
 `BESTOWEN_CORPUS` names, and `/tmp/expert` when it is readable. The last one is
 the adversarial corpus: the `expert` source tree, macro-heavy real-world
 Elixir, on the list because it is the corpus most likely to beat us.
+
+Every figure it prints is a median with the min and max behind it, over
+repeated samples. On this box that is not decoration: the same committed test
+has measured 594 us and 19 us minutes apart with no code change.
+
+| Flag | Default | What it repeats |
+|---|---|---|
+| `-n`, `--repeats` | 15 | passes of the probe sequence, and runs of `bestowen-cli index` |
+| `--cold-n` | 3 | cold starts, a fresh process each |
+| `--probes` | 30 | probe positions drawn from the corpus |
+| `--timeout` | 600 | seconds per tool per corpus before it is killed and reported `TIMEOUT` |
+
+Cold starts get fewer repeats than warm passes on purpose: one cold sample is
+a whole server launch, and `expert` spends tens of seconds on one over a real
+project. Raise it with `--cold-n` when there is time; the count is printed in
+the header with everything else, so a reader always knows what n was.
+
+Cold and warm are never averaged together, and never into one figure.
 
 It exits non-zero when a corpus is unreadable or a tool could not be run. A
 comparison with no `expert` in it measures nothing, and a benchmark that

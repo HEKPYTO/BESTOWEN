@@ -47,21 +47,82 @@ cargo test --test differential -- --nocapture
 
 ## The recorded result
 
-Against `expert` 0.1.11 on Elixir 1.20.4 / OTP 29: **20 of 26 probes agree,
-76.9%**. The bar in `roadmap.md` 3.9 is 95%, so `cargo test --test differential`
-fails on that assertion, by design. Re-run it after any change to
-`features::references` and read the category table, not just the headline: the
-six disagreements are three distinct causes, listed in `docs/spec/testing.md`
-Part 4.
+Against `expert` 0.1.11 on Elixir 1.20.4 / OTP 29, on the committed fixture:
+**20 of 26 probes agree on the full result set (76.9%)**, and **20 of 24
+(83.3%)** once the spec's own exclusion for quote/unquote and macro-expansion
+probes is applied. The bar in `roadmap.md` 3.9 is 95%, so `cargo test --test
+differential` fails on that assertion, by design.
+
+Twenty-six probes on a hand-written fixture is a smoke test with teeth, not a
+population estimate. The measurement below runs the same comparison over a real
+corpus.
+
+## The corpus run
+
+The corpus is `expert`'s own source, `apps/forge` from the official release: a
+real Mix project of **300 `.ex`/`.exs` files, ~29,000 lines**, including its
+tests. It is adversarial by construction -- it is the code our oracle is built
+from, written by people who had no reason to make it easy to analyse.
+
+Probes are not hand-picked. `examples/sites.rs` walks the trees Bestowen already
+builds, takes every identifier that `features::site_under` reads as a call site,
+resolves each through `features::Resolver`, sorts by
+`(file, line, column)`, and samples every `ceil(candidates / requested)`-th
+one. Same corpus, same list, every run on every machine. On this corpus that is
+**2,090 candidate call sites over 120 files, of which 198 were sampled.**
+`--per-file N` caps candidates at N per file (default 20); the cap biases
+probes toward the first N call sites of each file, so a corpus figure
+carries that caveat. Agent worktrees under `.muse` are skipped — they are
+byte-identical copies, and including them made Bestowen report references
+in trees `expert` never opens.
+Calls with no target inside the corpus are counted and printed rather than
+dropped silently; `--unresolved N` samples them too, so the cost of that filter
+is measurable instead of assumed.
+
+```sh
+cargo run --release --example sites -- /path/to/corpus --probes 400 --out /tmp/sites.json
+python3 tests/differential/capture.py --expert /path/to/expert \
+    --bestowen target/debug/bestowen --fixture /path/to/corpus \
+    --sites /tmp/sites.json --out /tmp/oracle.json --tries 60 --timeout 1800
+BESTOWEN_DIFF_ROOT=/path/to/corpus BESTOWEN_DIFF_SITES=/tmp/sites.json \
+    BESTOWEN_DIFF_ORACLE=/tmp/oracle.json cargo test --test differential -- --ignored --nocapture
+```
+
+The three `BESTOWEN_DIFF_*` variables default to the committed fixture, so an
+ordinary `cargo test` still measures what it always did. `capture.py` walks the
+whole corpus rather than `lib/`, and checkpoints the oracle after each server:
+one corpus run is an hour of `expert`'s time, and that should not be lost to a
+later timeout. `--timeout` defaults to 1800 s because a corpus build runs for
+minutes and 300 s is not enough to answer the first probe.
 
 ## The metric
 
-One unit of agreement is one **probe** — a position, asked once. A probe agrees
-when our result set equals `expert`'s, exactly. The headline is
-`agree / probes`.
+One unit of agreement is one **probe** -- a position, asked once. A probe agrees
+when our result set equals `expert`'s, exactly.
 
-Three things are normalised first, and each one is a convention rather than a
-semantic difference:
+**Two figures are reported, and both must clear the bar.**
+
+| Figure | Definition |
+|---|---|
+| full result set | agree / every probe, nothing excluded |
+| spec-defined | agree / probes that do not need macro expansion |
+
+The spec-defined figure is the one `spec/testing.md` Part 4 words: agreement
+"outside `quote`/`unquote` bodies; macro bodies counted separately, never as
+failures". Only probes that **cannot be answered at all** without macro
+expansion leave that denominator:
+
+* the probe sits inside a `quote`/`unquote` body;
+* the call is inside a `#{}` hole, which the parser keeps opaque;
+* the call names a macro we could not resolve.
+
+A probe we *do* answer stays in the denominator even when we disagree about it.
+Excluding a probe we answered would be shaping the harness to pass. Every
+exclusion is printed with its cause and the probe ids, so the denominator can be
+audited rather than trusted.
+
+Four things are normalised before anything is compared, and each is a convention
+rather than a semantic difference:
 
 * **Anchoring.** `expert` anchors `Fixture.Mathy.add` at the `F`; we anchor at
   the `a`. Both sides are moved to the name token.
@@ -69,25 +130,31 @@ semantic difference:
   records macro expansion as an accuracy ceiling, so counting them would
   describe an engine we do not ship and excluding them silently would make the
   number too good. They get their own row.
-* **Unanswerable positions count as disagreements.** If we return nothing
-  where `expert` returns a set, that probe stays in the denominator.
+* **Unanswerable positions count as disagreements.** If we return nothing where
+  `expert` returns a set, that probe stays in the full denominator.
+* **`.exs` counts as source.** Half the references to a function in a real
+  project live in its tests; a harness that reads only `lib` measures a project
+  nobody ships.
 
-References are then bucketed by how they are written, read off the fixture
-source: `local`, `cross-module`, `aliased`, `interpolation`,
-`macro-generated`, `macro-definition`, `unclassified`. `unclassified` is
-printed rather than dropped, so a new shape cannot hide in it.
+References are then bucketed by how they are written, read off the corpus source:
+`local`, `cross-module`, `aliased`, `interpolation`, `macro-generated`,
+`macro-definition`, `unclassified`. `unclassified` is printed rather than
+dropped, so a new shape cannot hide in it.
 
 The recorded `bestowen` answers are asserted against the library call the test
 makes, so the number cannot describe code the server does not run.
 
 ## What it cannot tell you
 
-* **Not the owner corpus.** The corpus is private and gitignored; this fixture
-  is committed, small and hand-written. A number from 26 probes on one fixture
-  is a smoke test with teeth, not a population estimate.
-* **Not a macro test.** No probe checks that expanded code resolves; macro
-  sites are excluded from the headline precisely because we do not expand.
+* **Not the owner corpus.** The owner corpus is private and gitignored. The
+  fixture is committed and small; the corpus run uses public third-party source
+  that is not vendored here, so the oracle for it lives outside the repository.
+* **Not a macro test.** No probe checks that expanded code resolves; macro sites
+  are excluded from the spec-defined figure precisely because we do not expand.
 * **Not captures or pipes.** The fixture has no `&mod.fun/1`, no `apply`, no
   dynamic dispatch. Those are unmeasured, not passing.
 * **One expert version.** The oracle records which one; re-capture when it
   changes or the comparison silently ages.
+* **Corpus parity is not yet measured.** See the recorded result above: the
+  corpus run is wired end to end, and its numbers are not in this file until a
+  full capture completes on the machine doing the measuring.

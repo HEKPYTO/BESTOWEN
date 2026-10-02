@@ -157,13 +157,13 @@ def check_position(root, site, must_call):
                          % (site["file"], site["line"], site["char"], line))
 
 
-def wait_until_answered(server, root, site, tries):
+def wait_until_answered(server, root, site, tries, timeout):
     """`expert` answers `null` until its engine has finished building the
     project and analysing the file, so poll until a non-empty answer repeats."""
     previous = None
     stable = 0
     for attempt in range(tries):
-        answer = server.references(root, site)
+        answer = server.references(root, site, timeout=timeout)
         sys.stderr.write("  attempt %d: %s\n" % (
             attempt, json.dumps(answer) if answer else "no answer (still building)"))
         sys.stderr.flush()
@@ -178,14 +178,31 @@ def wait_until_answered(server, root, site, tries):
     return False
 
 
-def ask(server, root, sites, results, label):
+def ask(server, root, sites, results, label, timeout):
     """The request sequence, sent once per server."""
     for site, result in zip(sites, results):
-        answer = server.references(root, site)
+        answer = server.references(root, site, timeout=timeout)
         print("  %-9s %-26s %s" % (
             label, site["id"], "no answer" if answer is None else len(answer)),
             flush=True)
         result[label] = answer
+
+
+def sources_of(root):
+    """Every Elixir source under `root`, in a fixed order.
+
+    The fixture keeps its sources in `lib/`; a corpus keeps them wherever the
+    project does, `test/` included, because references live there too. Build
+    output and dependency trees are skipped: they are not the project.
+    """
+    skip = {".git", "_build", "deps", "node_modules", ".expert", ".elixir_ls"}
+    out = []
+    for path in sorted(root.rglob("*")):
+        if any(part in skip for part in path.relative_to(root).parts):
+            continue
+        if path.suffix in (".ex", ".exs") and path.is_file():
+            out.append(path)
+    return out
 
 
 def main():
@@ -197,44 +214,58 @@ def main():
     parser.add_argument("--out", default=str(HERE / "expert-oracle.json"))
     parser.add_argument("--log", default="/tmp/expert-differential.log")
     parser.add_argument("--tries", type=int, default=40)
+    # A corpus build runs minutes, and each request blocks until the server
+    # answers. 300 s was enough for a seven-module fixture and not for 300.
+    parser.add_argument("--timeout", type=int, default=1800)
     args = parser.parse_args()
 
     root = Path(args.fixture).resolve()
     sites = json.loads(Path(args.sites).read_text())
     sequence = [(kind, site) for kind, group in (("probe", sites["probes"]),
-                                                 ("definition", sites["definitions"]))
+                                                 ("definition", sites.get("definitions", [])))
                 for site in group]
     for kind, site in sequence:
         check_position(root, site, kind == "probe")
-    sources = sorted((root / "lib").rglob("*.ex"))
+    sources = sources_of(root)
+    print("%d source file(s) under %s" % (len(sources), root.name))
     results = [{"kind": kind, "id": site["id"]} for kind, site in sequence]
 
+    def write():
+        Path(args.out).write_text(json.dumps({
+            "expert_version": subprocess.run([args.expert, "--version"],
+                                             capture_output=True, text=True
+                                             ).stdout.strip().split("\n")[-1],
+            "corpus": root.name,
+            "source_files": len(sources),
+            "results": results,
+        }, indent=2) + "\n")
+
+    # Checkpoint after each server. A corpus run is an hour of expert's time;
+    # losing every answer to a later timeout would waste the measurement, not
+    # just the machine.
     expert = Server([args.expert, "--stdio"], args.log)
     try:
         expert.initialize(root, sources)
-        if not wait_until_answered(expert, root, sequence[0][1], args.tries):
+        if not wait_until_answered(expert, root, sequence[0][1], args.tries, args.timeout):
             raise SystemExit("expert never answered; the project build did not "
                              "finish. See " + args.log)
-        ask(expert, root, [site for _, site in sequence], results, "expert")
+        ask(expert, root, [site for _, site in sequence], results, "expert", args.timeout)
     finally:
         expert.kill()
+    write()
 
     if args.bestowen:
         ours = Server([args.bestowen, "--stdio"], "/tmp/bestowen-differential.log")
         try:
             ours.initialize(root, sources)
-            ask(ours, root, [site for _, site in sequence], results, "bestowen")
+            ask(ours, root, [site for _, site in sequence], results, "bestowen", args.timeout)
         finally:
             ours.kill()
 
-    Path(args.out).write_text(json.dumps({
-        "expert_version": subprocess.run([args.expert, "--version"],
-                                         capture_output=True, text=True
-                                         ).stdout.strip().split("\n")[-1],
-        "fixture": root.name,
-        "results": results,
-    }, indent=2) + "\n")
+    write()
     print("wrote " + args.out)
+
+
 
 
 if __name__ == "__main__":
