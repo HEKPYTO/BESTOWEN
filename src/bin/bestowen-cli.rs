@@ -375,14 +375,6 @@ fn check_command(args: &[String]) -> Result<ExitCode, std::string::String> {
     collect(&root_path, &mut files);
     files.sort();
 
-    // SARIF paths are repo-root-relative. GitHub code scanning drops an
-    // absolute URI on the floor, so a log full of `/Users/you/...` validates
-    // against the schema and still shows nothing in the PR.
-    let files: Vec<std::path::PathBuf> = files
-        .iter()
-        .map(|p| p.strip_prefix(&root_path).unwrap_or(p).to_path_buf())
-        .collect();
-
     let mut trees = Vec::new();
     let mut facts = Vec::new();
     let mut parse_errors = 0usize;
@@ -446,7 +438,19 @@ fn check_command(args: &[String]) -> Result<ExitCode, std::string::String> {
                         "message": {"text": d.message},
                         "locations": [{
                             "physicalLocation": {
-                                "artifactLocation": {"uri": path},
+                                // Repo-root-relative. GitHub code scanning drops
+                                // an absolute URI, so a log full of
+                                // `/Users/you/...` validates against the schema
+                                // and still shows nothing in the PR. Resolution
+                                // above keeps the absolute path, because that is
+                                // what the semantic layer keys modules on.
+                                "artifactLocation": {
+                                    "uri": std::path::Path::new(path)
+                                        .strip_prefix(&root_path)
+                                        .unwrap_or(std::path::Path::new(path))
+                                        .display()
+                                        .to_string()
+                                },
                                 "region": {
                                     "startLine": d.line + 1,
                                     "startColumn": d.column + 1,
