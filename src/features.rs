@@ -992,21 +992,18 @@ mod tests {
         assert_eq!(sites[0].qualifier.as_deref(), Some("Enum"));
     }
 
-    /// A call inside a string interpolation should be a call site.
+    /// A call inside a string interpolation is a call site.
     ///
-    /// This is the largest known gap: on `ecto/lib/ecto`, `expert` reports
-    /// 192 references inside `#{}` holes and we find **none**, which is 82% of
-    /// every disagreement on that corpus. Local recall is 360 of 400 and
-    /// cross-module is 24 of 24, so resolution itself is not the problem --
-    /// `scan_interpolation` walks the hole with `bump()` on raw bytes and emits
-    /// no tokens for the code inside.
+    /// This was the largest known gap: on `ecto/lib/ecto`, `expert` reported 192
+    /// references inside `#{}` holes and this engine found **none**, which was
+    /// 82% of every disagreement on that corpus. Local recall was 360 of 400
+    /// and cross-module was 24 of 24, so resolution was never the problem --
+    /// the lexer walked the hole with `bump()` on raw bytes and emitted no
+    /// tokens for the code inside.
     ///
-    /// Ignored because the behaviour is wrong today. It asserts what *should*
-    /// happen, so removing the attribute is the visible signal that
-    /// interpolation parsing landed. Asserting the current behaviour instead
-    /// would pass now and fail the moment the fix arrived, which either blocks
-    /// the fix or gets the test deleted -- the same pattern as the parity bar
-    /// and the corpus known-defect tests.
+    /// The lexer now scans a hole as code, so this runs in the ordinary suite
+    /// rather than behind `--ignored`. It is the visible signal that the fix
+    /// landed and has not regressed.
     #[test]
     fn a_call_inside_an_interpolation_is_a_call_site() {
         let target = "defmodule Target do\n  def helper(x), do: x\nend\n";
