@@ -328,16 +328,17 @@ fn read_def(def: &SyntaxNode<Bestowen>, lines: &LineIndex, src: &str) -> Vec<Def
         return Vec::new();
     };
 
-    // A `defstruct` declares fields, not a function: it has no name and no
-    // arity, and in keyword form the parser hangs a `KeywordPair` node off the
-    // clause instead of a name token. Reading a name off it dropped a
-    // one-pair `defstruct` altogether and named a many-pair one after the
-    // comma between its pairs.
-    if kind == DefKind::Struct {
+    // `defstruct` and `defexception` declare fields, not a named function: no
+    // name, no arity, and in keyword form the parser hangs a `KeywordPair`
+    // node off the clause instead of a name token. Reading a name off one
+    // dropped a single-pair declaration altogether and named a many-pair one
+    // after the comma or bracket between its pairs -- `Phoenix.Router`
+    // reported definitions called `,` and `[`.
+    if matches!(kind, DefKind::Struct | DefKind::Defexception) {
         let range = def.text_range();
         let (line, _) = lines.line_col(src, u32::from(range.start()) as usize);
         return vec![DefEntry {
-            name: "defstruct".to_string(),
+            name: kind.kind_name().to_string(),
             arity: 0,
             clause_lines: vec![line],
             clauses: 1,
