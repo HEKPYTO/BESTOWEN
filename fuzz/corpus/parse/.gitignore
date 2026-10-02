@@ -1,0 +1,5 @@
+# Keep the seeds, discard everything the fuzzer finds interesting. A corpus
+# is a cache, and nobody has ever reviewed 3000 mutated inputs.
+*
+!.gitignore
+!seed_*.ex

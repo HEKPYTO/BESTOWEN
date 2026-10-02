@@ -1,0 +1,42 @@
+name: fuzz
+
+# Roadmap 4.1. One hour of fuzzing a night, never per push: a PR-triggered
+# run would spend the whole budget on the build. The bar is zero panics over
+# one hour -- see docs/spec/testing.md.
+#
+# Deliberately not upload-artifact. A crash file is a slice of whatever the
+# fuzzer was chewing on, and the corpus is private. libFuzzer already prints
+# the failing input, which is all a report needs.
+on:
+  schedule:
+    # 03:37 UTC. Off the hour so this does not queue behind every other
+    # scheduled job on the platform.
+    - cron: "37 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    # Build plus the hour itself, plus slack for the ASAN link and the
+    # standard-library rebuild. A run killed by the platform timeout is not a
+    # result.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      # `libfuzzer-sys` needs nightly and `rust-toolchain.toml` pins 1.98
+      # stable. `+nightly` on the command line beats a directory pin, and
+      # `rust-src` is what --build-std rebuilds the standard library from.
+      - name: Install nightly
+        run: |
+          rustup toolchain install nightly --profile minimal --component rust-src
+          cargo +nightly install cargo-fuzz --locked
+
+      # `working-directory` is load-bearing. cargo-fuzz shells out to
+      # `cargo --manifest-path fuzz/Cargo.toml` from the directory it was
+      # invoked in, so the run has to start inside `fuzz/` for
+      # `fuzz/rust-toolchain.toml` to select nightly. From the root it
+      # resolves the stable pin and dies on `-Zsanitizer`.
+      - name: Fuzz the lexer and parser for one hour
+        working-directory: fuzz
+        run: cargo fuzz run parse -- -max_total_time=3600

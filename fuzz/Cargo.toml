@@ -1,0 +1,25 @@
+[package]
+name = "bestowen-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# The public parser, by path: the harness always builds the working tree, never
+# a published copy, so a crash is always reproducible from the checkout.
+bestowen = { path = ".." }
+libfuzzer-sys = "0.4"
+
+[[bin]]
+name = "parse"
+path = "fuzz_targets/parse.rs"
+test = false
+doc = false
+bench = false
+
+# Its own workspace. `libfuzzer-sys` needs nightly and the parent pins stable,
+# so this crate must never be pulled into the parent's member list.
+[workspace]

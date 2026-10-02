@@ -1,0 +1,5 @@
+# Build output and fuzzer findings. Never committed; a crash artifact is
+# reproduced from the log, not from a binary blob.
+target/
+artifacts/
+coverage/
