@@ -192,6 +192,27 @@ impl<'a> Parser<'a> {
         self.kind() == Identifier && self.text().ends_with(':') && self.text() != "::"
     }
 
+    /// Is the `quote` we are sitting on the head of a block form?
+    ///
+    /// `quote` is an ordinary identifier, so it cannot simply be treated as a
+    /// block opener. The scan tracks bracket depth so a `do` inside
+    /// `bind_quoted: [...]` cannot be mistaken for the block opener, and stops
+    /// at the first `end`, `;` or EOF. The bound keeps a stray identifier
+    /// named `quote` from scanning the rest of the file.
+    fn quote_block_follows(&self) -> bool {
+        let mut depth = 0i32;
+        for n in 1..64usize {
+            match self.kind_at(n) {
+                LParen | LBracket | LCurly | LBitstring => depth += 1,
+                RParen | RBracket | RCurly => depth = (depth - 1).max(0),
+                End | Semicolon | Eof => return false,
+                Do if depth == 0 => return true,
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// True for the keywords that introduce a module body.
     fn at_module_def(&self) -> bool {
         matches!(self.text(), "defmodule" | "defprotocol" | "defimpl") && self.kind() == Identifier
@@ -405,7 +426,14 @@ impl<'a> Parser<'a> {
             self.parse_module();
         } else if self.at_def() {
             self.parse_def();
-        } else if self.at_word("quote") && self.kind_at(1) == Do {
+        } else if self.at_word("quote") && self.quote_block_follows() {
+            // Not `quote` immediately followed by `do`. `quote bind_quoted:
+            // [opts: opts], generated: true do` is the same construct with
+            // options in between, and demanding the `do` here meant it never
+            // reached `parse_quote` at all: the options were parsed as an
+            // ordinary call and the block that followed was indexed as real
+            // code, which is how definitions inside a quoted body became
+            // phantom definitions.
             self.parse_quote();
         } else {
             self.parse_expr(0);
@@ -506,6 +534,15 @@ impl<'a> Parser<'a> {
                 p.parse_do_block();
             } else {
                 p.parse_args_no_parens();
+                // `quote bind_quoted: [opts: opts], generated: true do`.
+                // Testing for `do` only up front meant the options were eaten
+                // as bare arguments and the block after them was parsed
+                // *outside* the quote, with `quote_depth` already back to
+                // zero -- so every definition in the quoted body was indexed as
+                // a real one. Task 1.2 says a quoted body yields zero.
+                if p.at(Do) {
+                    p.parse_do_block();
+                }
             }
             p.quote_depth -= 1;
         });
@@ -1413,6 +1450,39 @@ end
             d.line,
             lines + 1,
             "wrong line in a {lines}-line file: {d:?}"
+        );
+    }
+
+    /// `quote` with options is still a quote, and its body is opaque.
+    ///
+    /// Two places assumed `do` came immediately after `quote`, so
+    /// `quote bind_quoted: [opts: opts], generated: true do` was parsed as an
+    /// ordinary call and everything after it as real code. Definitions inside
+    /// a quoted body then became phantom definitions -- false `references`
+    /// hits, which is exactly what the differential harness scores as `extra`.
+    #[test]
+    fn a_quote_with_options_keeps_its_body_opaque() {
+        let src = "defmodule Q do\n  defmacro __using__(opts) do\n    quote bind_quoted: [opts: opts], generated: true do\n      def inner, do: :ok\n    end\n  end\n  def outer, do: :ok\nend\n";
+        let parse = parse_str(src);
+        assert!(
+            parse.diagnostics.is_empty(),
+            "the fixture is valid Elixir and must parse without diagnostics: {:?}",
+            parse.diagnostics
+        );
+        let index = crate::semantics::module_index(&parse.syntax, src);
+        let names: Vec<&str> = index
+            .modules
+            .iter()
+            .flat_map(|m| m.defs.iter())
+            .map(|d| d.name.as_str())
+            .collect();
+        assert!(
+            names.contains(&"outer"),
+            "lost the definition after the quote: {names:?}"
+        );
+        assert!(
+            !names.contains(&"inner"),
+            "a definition inside a quoted body is a phantom: {names:?}"
         );
     }
 
