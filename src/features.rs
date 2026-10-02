@@ -988,7 +988,7 @@ mod tests {
     fn a_call_inside_an_interpolation_is_invisible_today() {
         let target = "defmodule Target do\n  def helper(x), do: x\nend\n";
         let caller = "defmodule Caller do\n  def go(x) do\n    msg = \"value: #{Target.helper(x)}\"\n    msg\n  end\nend\n";
-        let files = vec![
+        let files = [
             (
                 "target.ex".to_string(),
                 target.to_string(),
@@ -1004,9 +1004,8 @@ mod tests {
         let offset = caller.find("Target.helper").unwrap() as u32;
         // The offset names a real call in the source, and there is no Call
         // node for it: the hole is string content.
-        assert_eq!(
-            site_under(tree, offset).is_some(),
-            false,
+        assert!(
+            !site_under(tree, offset).is_some(),
             "a call inside a string hole is not a call site today; this \
              assertion flips when interpolation is parsed"
         );
