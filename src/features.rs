@@ -1058,6 +1058,39 @@ mod tests {
         );
     }
 
+    /// The uncontested half of the precedence: a definition in the enclosing
+    /// module beats an identically named import.
+    ///
+    /// Paired with `a_bare_call_falls_through_to_an_imported_definition`. The
+    /// two together are the whole policy, and whoever changes it can see
+    /// exactly which assertion moves.
+    #[test]
+    fn a_local_definition_beats_an_imported_one_of_the_same_name() {
+        let helper = "defmodule Helper do\n  def shared(x), do: {:helper, x}\nend\n";
+        let caller = "defmodule Caller do\n  import Helper\n  def shared(x), do: {:local, x}\n  def go(x), do: shared(x)\nend\n";
+        let files = vec![
+            (
+                "helper.ex".to_string(),
+                helper.to_string(),
+                parse_str(helper).syntax,
+            ),
+            (
+                "caller.ex".to_string(),
+                caller.to_string(),
+                parse_str(caller).syntax,
+            ),
+        ];
+        let tree = &files[1].2;
+        // The call site inside `go`, not the definition.
+        let offset = caller.rfind("shared").unwrap() as u32;
+        let site = site_under(tree, offset).expect("a call site");
+        assert_eq!(
+            Resolver::new(&files).target(tree, &site),
+            Some(("Caller".to_string(), "shared".to_string(), 1)),
+            "the enclosing module wins over the import"
+        );
+    }
+
     #[test]
     fn goto_definition_finds_the_defining_module() {
         let lib = "defmodule W do\n  def run(x), do: x\nend\n";
