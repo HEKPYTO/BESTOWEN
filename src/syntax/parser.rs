@@ -781,7 +781,15 @@ impl<'a> Parser<'a> {
                 p.bump();
                 return;
             }
-            p.parse_expr(PREFIX_BP);
+            // `&>/2` captures an operator rather than a call. The operator is
+            // a complete operand here -- there is nothing to its left -- so it
+            // is taken directly rather than parsed as an infix expression,
+            // which would demand one.
+            if p.kind().is_token() && p.kind().as_infix_class().is_some() {
+                p.bump();
+            } else {
+                p.parse_expr(PREFIX_BP);
+            }
             if p.at(Mult) && p.text() == "/" && p.kind_at(1) == Int {
                 p.bump();
                 p.bump();

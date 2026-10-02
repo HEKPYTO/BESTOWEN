@@ -521,6 +521,15 @@ impl<'a> Lexer<'a> {
             //
             // The run runs to the end of the operator, so `:<>` is one atom
             // rather than an atom followed by a dangling `>`.
+            // `:{}` is the empty map, and AST-matching code writes it
+            // constantly. `:%{}` has a case below; this is the one without the
+            // leading percent, which no operator table can match because `{` is
+            // not an operator.
+            Some(b'{') if self.peek_at(1) == Some(b'}') => {
+                self.bump();
+                self.bump();
+                Atom
+            }
             Some(_) => {
                 let run = self.rest().as_bytes();
                 let width = (1..=4.min(run.len()))
@@ -1606,6 +1615,29 @@ mod tests {
             "defmodule A do\n  @pre \"x\"\n  def f, do: [\"#{@pre}/a.exs\": \"a.exs\"]\nend\n",
             "defmodule B do\n  @pre \"x\"\n  def f, do: [{:a, :b, \"#{@pre}/c.exs\": \"c.exs\"}]\nend\n",
             "defmodule C do\n  @pre \"x\"\n  def f, do: [\"a#{@pre}b.exs\": 1]\nend\n",
+        ] {
+            assert_eq!(
+                crate::syntax::parse_str(src).diagnostics.len(),
+                0,
+                "expected no diagnostics:\n{}",
+                src
+            );
+        }
+    }
+
+    /// `:{}` is the empty map, and `&>/2` is an operator capture.
+    ///
+    /// Both are ordinary in the AST-matching code Phoenix and Elixir itself are
+    /// written in. `:{}` matched no operator table because `{` is not an
+    /// operator, and `&>/2` put `>` where an infix expression expects an
+    /// operand on its left. Between them they were the whole of the remaining
+    /// Phoenix parse failures that were ours.
+    #[test]
+    fn the_empty_map_atom_and_an_operator_capture_parse() {
+        for src in [
+            "defmodule A do\n  def f, do: {:{}, [], []}\nend\n",
+            "defmodule B do\n  def f(l), do: {:{}, [], [l]}\nend\n",
+            "defmodule C do\n  def f(l), do: Enum.sort_by(l, &>/2)\nend\n",
         ] {
             assert_eq!(
                 crate::syntax::parse_str(src).diagnostics.len(),
