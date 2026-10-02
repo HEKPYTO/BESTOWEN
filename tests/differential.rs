@@ -161,9 +161,95 @@ fn in_interpolation(source: &str, char: u32) -> bool {
 /// `run` on its own is local. Anything `macro_sites` names is macro-generated,
 /// because those positions only exist after expansion. Precedence is that
 /// order: a macro site is a macro site whatever else it looks like.
+/// The byte ranges every `FunctionClause` head spans, per file.
+///
+/// A clause, not the `Def`: a `Def` spans `def ... do ... end` including the
+/// body, so matching against it would call every call inside a function a
+/// definition site.
+///
+/// One parse per file, not per hit: the classification runs once per reference
+/// and re-parsing on each would dominate the run.
+fn def_ranges(root: &Path, file: &str) -> &'static [(u32, u32)] {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    thread_local! {
+        static CACHE: RefCell<HashMap<PathBuf, &'static [(u32, u32)]>> =
+            RefCell::new(HashMap::new());
+    }
+    let key = root.join(file);
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        *c.entry(key.clone()).or_insert_with(|| {
+            let Ok(src) = std::fs::read_to_string(&key) else {
+                return &[][..];
+            };
+            let tree = parse_str(&src);
+            let v: Vec<(u32, u32)> = tree
+                .syntax
+                .descendants()
+                .filter(|n| n.kind() == SyntaxKind::FunctionClause)
+                .map(|n| {
+                    let start = u32::from(n.text_range().start());
+                    // The head ends at its `do`. A clause node spans the body as
+                    // well, so matching against the whole node would call every
+                    // call inside a function a definition site. `def f(a), do: x`
+                    // has no block, and the clause end is the head.
+                    let end = n
+                        .descendants_with_tokens()
+                        .filter_map(|c| c.into_token())
+                        .find(|t| t.kind() == SyntaxKind::Do)
+                        .map(|t| u32::from(t.text_range().start()))
+                        .unwrap_or_else(|| u32::from(n.text_range().end()));
+                    (start, end)
+                })
+                .collect();
+            Box::leak(v.into_boxed_slice())
+        })
+    })
+}
+
+/// The byte offset a `(line, char)` hit names.
+///
+/// Both are counts of characters from the start of the file, which is what the
+/// LSP sends and what `capture.py` records. Getting this wrong silently
+/// classifies half the corpus, so it is derived from the file itself rather
+/// than from any cached state.
+fn byte_offset(root: &Path, hit: &Hit) -> Option<u32> {
+    let src = std::fs::read_to_string(root.join(&hit.0)).ok()?;
+    let mut offset = 0usize;
+    for (i, line) in src.split_inclusive('\n').enumerate() {
+        if i == hit.1 as usize {
+            let within = line
+                .char_indices()
+                .nth(hit.2 as usize)
+                .map(|(b, _)| b)
+                .unwrap_or_else(|| line.trim_end_matches('\n').len());
+            return Some((offset + within) as u32);
+        }
+        offset += line.len();
+    }
+    None
+}
+
+/// Does this hit sit inside a definition head?
+fn in_def(root: &Path, hit: &Hit) -> bool {
+    let Some(offset) = byte_offset(root, hit) else {
+        return false;
+    };
+    def_ranges(root, &hit.0)
+        .iter()
+        .any(|&(a, b)| offset >= a && offset < b)
+}
+
 fn category(root: &Path, macro_sites: &BTreeSet<Hit>, hit: &Hit) -> &'static str {
     if macro_sites.contains(hit) {
         return "macro-generated";
+    }
+    // The tree knows where every definition is; the text of one line does not.
+    // A head spanning several lines puts the name on a continuation line, so a
+    // line-prefix test misses those and charges them to `local`.
+    if in_def(root, hit) {
+        return "definition-site";
     }
     let source = line_of(root, &hit.0, hit.1);
     // `expert` returns the definition's own line among its references, for
