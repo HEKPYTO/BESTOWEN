@@ -157,17 +157,34 @@ def check_position(root, site, must_call):
                          % (site["file"], site["line"], site["char"], line))
 
 
+# Set once a server has returned a non-empty answer in this session. Only then
+# is an empty answer trustworthy: before an engine has built anything, every
+# probe answers `[]`, and treating that as the final word records "this callee
+# has no references" for every probe in the corpus -- an oracle that validates,
+# scores, and is entirely fabricated.
+_ready = {}
+
+
 def wait_until_answered(server, root, site, tries, timeout):
-    """`expert` answers `null` until its engine has finished building the
-    project and analysing the file, so poll until a non-empty answer repeats."""
+    """Poll until the answer stops changing.
+
+    `expert` answers `[]` both while its engine is still building and when a
+    callee genuinely has no callers. The two are indistinguishable from the
+    value alone, so this waits for a *repeated* answer and additionally refuses
+    to settle on an empty one until the server has proved it can answer at all.
+    """
+    key = id(server)
     previous = None
     stable = 0
     for attempt in range(tries):
         answer = server.references(root, site, timeout=timeout)
         sys.stderr.write("  attempt %d: %s\n" % (
-            attempt, json.dumps(answer) if answer else "no answer (still building)"))
+            attempt, "no response" if answer is None else "%d reference(s)" % len(answer)))
         sys.stderr.flush()
-        if answer and answer == previous:
+        if answer is not None and len(answer) > 0:
+            _ready[key] = True
+        if answer is not None and answer == previous and (
+            len(answer) > 0 or _ready.get(key)):
             stable += 1
             if stable >= 2:
                 return True
