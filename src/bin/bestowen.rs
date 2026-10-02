@@ -105,21 +105,46 @@ impl Server {
         )
     }
 
-    fn diagnostics_for(&self, path: &str) -> Vec<LocatedDiagnostic> {
+    /// Diagnostics for one file, given an already-built workspace view.
+    ///
+    /// The workspace is passed in rather than rebuilt. Rebuilding it per file
+    /// is quadratic -- parsing every file once per file published -- and on a
+    /// 120-file project that is tens of thousands of parses for one edit.
+    fn diagnostics_for(
+        &self,
+        path: &str,
+        files: &[(String, String, rowan::SyntaxNode<Bestowen>)],
+        workspace: &Workspace,
+    ) -> Vec<LocatedDiagnostic> {
         let (Some(source), Some(input)) = (self.source_of(path), self.files.get(path)) else {
             return Vec::new();
         };
         let parsed = parse(&self.db, *input);
         let mut out = features::diagnostics(&source, &parsed.diagnostics);
-
-        let files = self.snapshot();
-        let workspace = self.workspace(&files);
-        out.extend(features::semantic_diagnostics(&workspace, &files));
+        out.extend(features::semantic_diagnostics(workspace, files));
         out.sort_by_key(|d| (d.start, d.end));
         out
     }
 
-    fn publish(&self, conn: &Connection, path: &str) {
+    /// A parse-and-index view of the whole workspace, built once.
+    fn view(
+        &self,
+    ) -> (
+        Vec<(String, String, rowan::SyntaxNode<Bestowen>)>,
+        Workspace,
+    ) {
+        let files = self.snapshot();
+        let workspace = self.workspace(&files);
+        (files, workspace)
+    }
+
+    fn publish(
+        &self,
+        conn: &Connection,
+        path: &str,
+        files: &[(String, String, rowan::SyntaxNode<Bestowen>)],
+        workspace: &Workspace,
+    ) {
         let Some(source) = self.source_of(path) else {
             return;
         };
@@ -128,7 +153,7 @@ impl Server {
         // so an editor underlines nothing.
         let lines = LineIndex::new(&source);
         let items: Vec<Value> = self
-            .diagnostics_for(path)
+            .diagnostics_for(path, files, workspace)
             .into_iter()
             .map(|d| {
                 let (sl, sc) = lines.line_col(&source, d.start as usize);
@@ -151,13 +176,14 @@ impl Server {
         );
     }
 
-    /// Republish every file.
+    /// Republish every file from one workspace view.
     ///
-    /// A rename or an alias change in one file can change what another file
-    /// resolves to, so diagnostics are workspace-wide rather than per-file.
+    /// Diagnostics are workspace-wide rather than per file: a rename or an
+    /// alias change in one file can change what another file resolves to.
     fn publish_all(&self, conn: &Connection) {
+        let (files, workspace) = self.view();
         for path in self.files.keys() {
-            self.publish(conn, path);
+            self.publish(conn, path, &files, &workspace);
         }
     }
 }

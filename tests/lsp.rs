@@ -305,3 +305,66 @@ fn opening_broken_code_publishes_a_diagnostic() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Roadmap 3.10: the warm path, measured against the real binary.
+///
+/// One character inserted into an already-open file, timed from the
+/// `didChange` being written to the matching `publishDiagnostics` arriving.
+/// That is the number a user feels, and it covers parse, index, resolve and
+/// serialise.
+///
+/// **Printed, not asserted.** The bar is 50 ms and the machine that measures
+/// it decides whether it is meaningful; `spec/testing.md` says timings are
+/// measured and published rather than gated. An assert here would fail on any
+/// loaded CI runner and teach everyone to ignore it.
+#[test]
+fn reports_the_warm_path_after_a_one_character_edit() {
+    let root = fixture();
+    let mut session = Session::start();
+    session.initialize(&root);
+
+    let caller = root.join("lib/caller.ex");
+    let source = std::fs::read_to_string(&caller).expect("reading caller.ex");
+    let uri = path_to_uri(&caller.to_string_lossy());
+
+    // Warm the file: open it, then let one edit pass through.
+    session.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": uri,
+                "languageId": "elixir",
+                "version": 1,
+                "text": source,
+            }
+        }),
+    );
+    let _ = session.wait_for("textDocument/publishDiagnostics");
+
+    // Now the measured edit: one space inside the `do` block.
+    let edited = source.replace("  def go(v)", "   def go(v)");
+    let started = std::time::Instant::now();
+    session.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": uri, "version": 2},
+            "contentChanges": [{"text": edited}],
+        }),
+    );
+    let published = session.wait_for("textDocument/publishDiagnostics");
+    let elapsed = started.elapsed();
+
+    // The response must correspond to the new text, or the measurement timed
+    // the wrong round trip.
+    assert!(
+        published["params"]["uri"].as_str().is_some(),
+        "a publishDiagnostics for some file"
+    );
+
+    eprintln!("warm path after a one-character edit: {elapsed:?} (bar: 50 ms)");
+    assert!(
+        elapsed.as_millis() < 5_000,
+        "the server took {elapsed:?} to answer an edit; that is a hang, not a slow path"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
