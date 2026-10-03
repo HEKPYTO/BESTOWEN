@@ -269,22 +269,6 @@ impl Server {
         *self.diag.borrow_mut() = Some(by_file.clone());
         by_file
     }
-
-    /// Publish one file's diagnostics.
-    ///
-    /// `didOpen` carries the content an editor already had on disk, so opening
-    /// a file cannot change what any *other* file resolves to. Republishing the
-    /// whole workspace on every open made a cold start on a real project
-    /// unusable: one diagnostics pass over `ecto`'s 126 files takes 78 s, and
-    /// opening N files repeated it N times. `didChange` is the event that
-    /// genuinely can move another file's diagnostics, and it still goes wide.
-    fn publish_one(&self, conn: &Connection, path: &str) {
-        let (files, workspace) = self.view();
-        let all = self.all_semantic(&files, &workspace);
-        let mut item = self.base_diagnostics(path);
-        item.extend(all.get(path).into_iter().flatten().cloned());
-        self.send(conn, path, &item);
-    }
 }
 
 fn severity_code(severity: features::Severity) -> u8 {
