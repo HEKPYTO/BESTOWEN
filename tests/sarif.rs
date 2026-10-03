@@ -63,7 +63,7 @@ fn fixture(name: &str) -> String {
 /// protocol. It is product surface, so it is in the gate rather than trusted
 /// because a script happened to use it.
 #[test]
-fn references_reports_a_call_sites_positions() {
+fn references_reports_both_a_qualified_and_an_imported_caller() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("references-fixture");
     let lib = dir.join("lib");
     let _ = std::fs::remove_dir_all(&dir);
@@ -73,21 +73,48 @@ fn references_reports_a_call_sites_positions() {
         "defmodule Tool do\n  def run(a), do: a\nend\n",
     )
     .expect("writing tool.ex");
+
     // Two callers: one qualified through `alias`, one bare through `import`.
     // `alias Tool` names the module; it does not bring `run` into scope, so a
     // bare call needs `import` -- and the bare-through-import case is the one
     // `references` got wrong until it read the import graph.
-    std::fs::write(
-        lib.join("caller.ex"),
-        "defmodule Caller do\n  alias Tool\n  import Tool, only: [run: 2]\n  def go(v), do: Tool.run(v)\n  def also(v), do: run(v)\nend\n",
-    )
-    .expect("writing caller.ex");
+    let caller_src = "defmodule Caller do\n  alias Tool\n  import Tool, only: [run: 2]\n  def go(v), do: Tool.run(v)\n  def also(v), do: run(v)\nend\n";
+    std::fs::write(lib.join("caller.ex"), caller_src).expect("writing caller.ex");
+
+    // Positions derived from the fixture, not hardcoded. Three tests in this
+    // file were broken by a hardcoded column while writing it, and a silent
+    // column drift reads as an engine failure rather than as this.
+    let caller_lines: Vec<&str> = caller_src.split('\n').collect();
+    // The column must land on the `run` identifier, not on the parenthesis
+    // after it: `site_under` answers for a call site's name token.
+    let find = |qualified: bool| -> (u32, u32) {
+        let (needle, from): (&str, usize) = if qualified {
+            ("Tool.run(", "Tool.".len())
+        } else {
+            ("also(v), do: run(", "also(v), do: ".len())
+        };
+        let (row, text) = caller_lines
+            .iter()
+            .enumerate()
+            .find(|(_, t)| t.contains(needle))
+            .unwrap_or_else(|| panic!("fixture no longer contains {needle:?}"));
+        (
+            row as u32,
+            text.find(needle).expect("found") as u32 + from as u32,
+        )
+    };
+    let (qualified_line, qualified_char) = find(true);
+    let (bare_line, _) = find(false);
+    assert_ne!(
+        qualified_line, bare_line,
+        "fixture collapsed: both callers on one line"
+    );
 
     let out = Command::new(env!("CARGO_BIN_EXE_bestowen-cli"))
         .args([
             "references",
             dir.to_str().unwrap(),
-            "lib/caller.ex:3:22",
+            &format!("lib/caller.ex:{qualified_line}:{qualified_char}"),
             "--json",
         ])
         .output()
@@ -101,14 +128,14 @@ fn references_reports_a_call_sites_positions() {
     assert!(
         found
             .iter()
-            .any(|h| h["file"] == "lib/caller.ex" && h["line"] == 3),
+            .any(|h| h["file"] == "lib/caller.ex" && h["line"] == qualified_line),
         "the qualified caller must be reported: {found:?}"
     );
     assert!(
         found
             .iter()
-            .any(|h| h["file"] == "lib/caller.ex" && h["line"] == 4),
-        "the bare caller through `import`-style aliasing must be reported: {found:?}"
+            .any(|h| h["file"] == "lib/caller.ex" && h["line"] == bare_line),
+        "the bare caller, reachable only through `import`, must be reported: {found:?}"
     );
     assert!(
         !found.iter().any(|h| h["file"] == "lib/tool.ex"),
