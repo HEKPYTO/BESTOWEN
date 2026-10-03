@@ -176,6 +176,10 @@ def check_position(root, site, must_call):
 # has no references" for every probe in the corpus -- an oracle that validates,
 # scores, and is entirely fabricated.
 _ready = {}
+_started = {}
+
+
+SETTLE_SECONDS = 25
 
 
 def wait_until_answered(server, root, site, tries, timeout):
@@ -183,10 +187,18 @@ def wait_until_answered(server, root, site, tries, timeout):
 
     `expert` answers `[]` both while its engine is still building and when a
     callee genuinely has no callers. The two are indistinguishable from the
-    value alone, so this waits for a *repeated* answer and additionally refuses
-    to settle on an empty one until the server has proved it can answer at all.
+    value alone, so this waits for a *repeated* answer and refuses to settle on
+    an empty one until the server has been up long enough to have indexed
+    something.
+
+    Process liveness is **not** enough. Measured on a 274-file project: a probe
+    answered `[]` at 0 s and the same call at 15 s, with the process running
+    the whole time. Gating on `engine_started()` recorded "no references" for
+    every probe in the corpus -- an oracle that validates, scores, and is
+    entirely fabricated. The gate is wall time since the server started.
     """
     key = id(server)
+    _started.setdefault(key, time.monotonic())
     previous = None
     stable = 0
     for attempt in range(tries):
@@ -201,8 +213,9 @@ def wait_until_answered(server, root, site, tries, timeout):
         # `None` still means "keep waiting" and `[]` now genuinely means "no
         # references here". The previous non-empty-answer gate never opened on a
         # corpus where every probe was uncalled, which is most of example.
+        warm = time.monotonic() - _started.get(key, time.monotonic()) >= SETTLE_SECONDS
         if answer is not None and answer == previous and (
-                len(answer) > 0 or _ready.get(key) or engine_started()):
+                len(answer) > 0 or _ready.get(key) or warm):
             stable += 1
             if stable >= 2:
                 return True

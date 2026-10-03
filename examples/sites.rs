@@ -172,6 +172,31 @@ fn main() {
             let Some(site) = site_under(tree, offset) else {
                 continue;
             };
+            // `capture.py`'s `check_position` only accepts a call whose
+            // parenthesis follows the name, so a no-parenthesis call -- the
+            // target of a `|>` pipe, or `f a, b` -- is rejected and the whole
+            // capture aborts. Emit only what the harness will accept.
+            {
+                let (line, col) = lines.line_col(src, offset as usize);
+                let Some(text) = src.lines().nth(line as usize) else {
+                    continue;
+                };
+                let Some(rest) = text.get(col as usize..) else {
+                    continue;
+                };
+                let name_len = site
+                    .name
+                    .char_indices()
+                    .last()
+                    .map(|(i, c)| i + c.len_utf8())
+                    .unwrap_or(0);
+                if !rest
+                    .get(name_len..)
+                    .is_some_and(|t| t.trim_start().starts_with('('))
+                {
+                    continue;
+                }
+            }
             let target = resolver.target(tree, &site);
             // A macro call site yields no runtime reference: `expert` answers
             // `[]` for one, and `docs/spec/testing.md` counts macro results
