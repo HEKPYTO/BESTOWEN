@@ -58,12 +58,15 @@ def selftest() -> int:
         return subprocess.run([sys.executable, __file__, str(root_arg), str(sites_arg)],
                               capture_output=True, text=True)
 
+    # Every check runs, so one failure does not hide the rest in CI output.
+    failed = 0
+
     out = run(root, sites)
     got = out.stdout.strip()
     print(got)
     if "found in source: 1" not in got:
         print("selftest: the alias leaked across modules", file=sys.stderr)
-        return 1
+        failed += 1
 
     # And the vacuous guard this script also carries: finding nothing must not
     # read as a pass. Without this assertion the self-test above would still be
@@ -76,8 +79,11 @@ def selftest() -> int:
             f"selftest: an empty corpus exited {guard.returncode}, expected 2",
             file=sys.stderr,
         )
-        return 1
-    return 0
+        failed += 1
+
+    if failed:
+        print(f"selftest: {failed} check(s) failed", file=sys.stderr)
+    return 1 if failed else 0
 
 
 def main() -> int:

@@ -70,12 +70,15 @@ def selftest() -> int:
     """
     import tempfile
 
+    # Every check runs, so one failure does not hide the rest in CI output.
+    failed = 0
+
     # 1. A qualified call is a call. `Limits.set(1, 2)` names the function; a
     #    lookbehind that excluded a dot failed every qualified reference.
     qualified = "    assert :ok = Example.Limits.set(100_000, 50_000)"
     if not re.search(r"[\w.]*set\??\s*\(", qualified):
         print("selftest: a qualified call is not recognised", file=sys.stderr)
-        return 1
+        failed += 1
 
     # 2. A bitstring's commas are not argument separators.
     bits = "frame(6, <<index::32, begin::32, len::32>>)"
@@ -83,9 +86,11 @@ def selftest() -> int:
     if got != 2:
         print(f"selftest: arity of a bitstring argument read as {got}, expected 2",
               file=sys.stderr)
-        return 1
+        failed += 1
 
     # 3. Nothing checked is not a pass.
+    import tempfile
+
     root = pathlib.Path(tempfile.mkdtemp()) / "p"
     (root / "lib").mkdir(parents=True)
     (root / "lib/a.ex").write_text("defmodule A do\n  def f(x), do: x\nend\n")
@@ -97,10 +102,12 @@ def selftest() -> int:
     if out.returncode != 2 or "checked nothing" not in out.stderr:
         print(f"selftest: a vacuous run exited {out.returncode}, expected 2",
               file=sys.stderr)
-        return 1
+        failed += 1
 
-    print("selftest: qualified calls, bitstring arity, and the vacuous guard")
-    return 0
+    if failed:
+        print(f"selftest: {failed} check(s) failed", file=sys.stderr)
+        print("selftest: qualified calls, bitstring arity, and the vacuous guard")
+    return 1 if failed else 0
 
 
 def main() -> int:
