@@ -47,8 +47,26 @@ def main() -> int:
             continue
         module, rest = target.rsplit(".", 1)
         name, arity = rest.split("/")
-        quals = sorted(module.split("."), key=len, reverse=True)
-        pattern = re.compile(rf"(?<![\w.:])({r'|'.join(re.escape(q) for q in quals)})\.{re.escape(name)}\(")
+        # The full module name, and every *file-local* spelling of it.
+        #
+        # Real code writes `Wire.frame(...)`, not
+        # `Example.Peer.Wire.frame(...)`, so keying on the full name finds
+        # almost nothing. The aliases are read out of each file's own `alias`
+        # lines here, as text -- deliberately not through the engine's
+        # AliasTable, which would make the check agree with the thing it is
+        # checking.
+        def local_spellings(text: str) -> set[str]:
+            out = {module}
+            for line in text.split("\n"):
+                m = re.match(
+                    r"\s*alias\s+([A-Z][\w.]*)(?:\s*,\s*as:\s*([A-Z][\w.]*))?", line
+                )
+                if not m:
+                    continue
+                full, renamed = m.group(1), m.group(2)
+                if full == module:
+                    out.add(renamed or full.rsplit(".", 1)[-1])
+            return out
 
         found = subprocess.run(
             [BIN, "references", str(root),
@@ -62,6 +80,10 @@ def main() -> int:
         }
         want_arity = int(arity)
         for rel, text in sources.items():
+            quals = sorted(local_spellings(text), key=len, reverse=True)
+            pattern = re.compile(
+                rf"(?<![\w.:])({'|'.join(re.escape(q) for q in quals)})\.{re.escape(name)}\("
+            )
             for row, line in enumerate(text.split("\n")):
                 for m in pattern.finditer(line):
                     open_at = m.end() - 1
