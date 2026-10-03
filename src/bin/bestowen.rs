@@ -359,19 +359,21 @@ impl Server {
         if let Some(hit) = self.diag.borrow().as_ref() {
             return hit.by_file.clone();
         }
-        let indexes: Vec<bestowen::semantics::ModuleIndex> = files
-            .iter()
-            .map(|(_, src, tree)| bestowen::semantics::module_index(tree, src))
-            .collect();
-        let facts = features::WorkspaceFacts::of(&indexes);
+        // `View` already holds these, and `all_semantic` is the cold path for a
+        // workspace change -- the one time a full revalidation is owed. Deriving
+        // a second copy of what the view holds is the same shape as the two
+        // removed before it.
+        let view = self.view.borrow();
+        let indexes: &[bestowen::semantics::ModuleIndex] =
+            view.as_ref().map(|v| v.indexes.all()).unwrap_or_default();
+        let facts = features::WorkspaceFacts::of(indexes);
         let mut by_file: BTreeMap<String, Vec<LocatedDiagnostic>> = BTreeMap::new();
-        for (path, d) in
-            features::semantic_diagnostics_for(workspace, files, &indexes, &facts, None)
+        for (path, d) in features::semantic_diagnostics_for(workspace, files, indexes, &facts, None)
         {
             by_file.entry(path).or_default().push(d);
         }
         *self.diag.borrow_mut() = Some(DiagCache {
-            fingerprint: features::semantic_fingerprint(&indexes),
+            fingerprint: features::semantic_fingerprint(indexes),
             facts,
             by_file: by_file.clone(),
         });
