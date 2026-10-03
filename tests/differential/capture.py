@@ -177,7 +177,6 @@ def check_position(root, site, must_call):
 # has no references" for every probe in the corpus -- an oracle that validates,
 # scores, and is entirely fabricated.
 _ready = {}
-_started = {}
 
 
 # `expert` builds its reference index by shelling out to `mix deps.converge`,
@@ -185,29 +184,31 @@ _started = {}
 # call times out after 60 s and the build never starts: `.expert/indexes` stays
 # at 0K indefinitely -- not slow, stalled. `HEX_OFFLINE=1` makes Hex converge
 # from the project's local `deps/` instead. Measured: 0K after 24 minutes
-# without it, 94,822K twenty seconds after 20 s with it.
+# without it, 94,822K twenty seconds after with it.
 os.environ.setdefault("HEX_OFFLINE", "1")
 
+# Process liveness is not enough to trust an empty answer. Measured on a
+# 274-file project: the same request answered `[]` at 0 s and correctly at
+# 15 s, with the process running throughout. Gating on the project node
+# starting recorded "no references" for every probe in the corpus -- an oracle
+# that validates, scores, and is entirely fabricated.
 SETTLE_SECONDS = 25
+
+# When each server was first polled. Named apart from `_started`, which is the
+# project-node Event.
+_first_seen = {}
 
 
 def wait_until_answered(server, root, site, tries, timeout):
     """Poll until the answer stops changing.
 
-    `expert` answers `[]` both while its engine is still building and when a
+    `expert` answers `[]` both while its index is still building and when a
     callee genuinely has no callers. The two are indistinguishable from the
     value alone, so this waits for a *repeated* answer and refuses to settle on
-    an empty one until the server has been up long enough to have indexed
-    something.
-
-    Process liveness is **not** enough. Measured on a 274-file project: a probe
-    answered `[]` at 0 s and the same call at 15 s, with the process running
-    the whole time. Gating on `engine_started()` recorded "no references" for
-    every probe in the corpus -- an oracle that validates, scores, and is
-    entirely fabricated. The gate is wall time since the server started.
+    an empty one until the server has been up long enough to have built one.
     """
     key = id(server)
-    _started.setdefault(key, time.monotonic())
+    _first_seen.setdefault(key, time.monotonic())
     previous = None
     stable = 0
     for attempt in range(tries):
@@ -222,7 +223,7 @@ def wait_until_answered(server, root, site, tries, timeout):
         # `None` still means "keep waiting" and `[]` now genuinely means "no
         # references here". The previous non-empty-answer gate never opened on a
         # corpus where every probe was uncalled, which is most of example.
-        warm = time.monotonic() - _started.get(key, time.monotonic()) >= SETTLE_SECONDS
+        warm = time.monotonic() - _first_seen[key] >= SETTLE_SECONDS
         if answer is not None and answer == previous and (
                 len(answer) > 0 or _ready.get(key) or warm):
             stable += 1
