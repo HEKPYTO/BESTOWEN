@@ -93,12 +93,16 @@ def main() -> int:
     while 1 not in sent and time.time() < deadline:
         time.sleep(0.01)
     send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
+    # Open the *copies*. The server's root is the temporary tree, so sending
+    # the original paths made it publish for both, and the script then counted
+    # 240 distinct URIs for a 120-file project.
     for path in files:
+        copy = work / path.relative_to(root)
         send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
-            "textDocument": {"uri": path.as_uri(), "languageId": "elixir",
-                             "version": 1, "text": path.read_text(errors="replace")}}})
+            "textDocument": {"uri": copy.as_uri(), "languageId": "elixir",
+                             "version": 1, "text": copy.read_text(errors="replace")}}})
     send({"jsonrpc": "2.0", "id": 2, "method": "textDocument/documentSymbol",
-          "params": {"textDocument": {"uri": files[0].as_uri()}}})
+          "params": {"textDocument": {"uri": (work / files[0].relative_to(root)).as_uri()}}})
     deadline = time.time() + 120
     while 2 not in sent and time.time() < deadline:
         time.sleep(0.01)
