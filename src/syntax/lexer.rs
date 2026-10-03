@@ -540,6 +540,32 @@ impl<'a> Lexer<'a> {
                 self.bump();
                 Atom
             }
+            // An atom whose *name* is escaped: `:\\n`, `:\\s`, `:\\\\`, `:\\<`,
+            // `:\"`. Elixir writes these wherever a character has to be
+            // compared rather than typed, and the operator table below matches
+            // none of them, so every one was reported "invalid atom literal".
+            Some(b'\\') => {
+                // `scan_escape` handles the numeric and named forms but a
+                // simple escape (`:\\\\`, `:\"`, `:\\<`) is the backslash plus
+                // one character, and it leaves the second one behind.
+                self.bump();
+                match self.peek() {
+                    None => {
+                        self.error(start, "invalid atom literal");
+                        return Error;
+                    }
+                    Some(b'x' | b'u' | b'^' | b'0'..=b'7') => {
+                        if !self.scan_escape() {
+                            self.error(start, "invalid atom literal");
+                            return Error;
+                        }
+                    }
+                    Some(_) => {
+                        self.bump();
+                    }
+                }
+                Atom
+            }
             Some(_) => {
                 let run = self.rest().as_bytes();
                 let width = (1..=4.min(run.len()))
@@ -1774,6 +1800,24 @@ mod tests {
                 0,
                 "expected no diagnostics:\n{}",
                 src
+            );
+        }
+    }
+
+    /// An atom whose *name* is escaped.
+    ///
+    /// `:\\n`, `:\\s`, `:\\\\`, `:\"`, `:\\<` are ordinary in code that compares
+    /// characters rather than typing them, and the operator table matches none
+    /// of them, so every one was reported "invalid atom literal".
+    #[test]
+    fn an_atom_may_have_an_escaped_name() {
+        for name in ["\\\\", "\\n", "\\s", "\\\"", "\\<"] {
+            let src = format!("defmodule A do\n  def f, do: [:{}]\nend\n", name);
+            assert_eq!(
+                crate::syntax::parse_str(&src).diagnostics.len(),
+                0,
+                "atom :{} did not parse",
+                name
             );
         }
     }
