@@ -609,10 +609,24 @@ impl<'a> Lexer<'a> {
                     }
                 }
             }
+            // `\uXXXX` is a fixed four digits, but `\u{...}` is braced and its
+            // length varies -- `\u{A}` is three bytes after the `u`, so a fixed
+            // four ate the closing quote and the string ran to end of line.
             b'u' => {
-                for _ in 0..4 {
-                    if self.bump().is_none() {
-                        return false;
+                if self.peek() == Some(b'{') {
+                    self.bump();
+                    loop {
+                        match self.bump() {
+                            None => return false,
+                            Some(b'}') => break,
+                            Some(_) => {}
+                        }
+                    }
+                } else {
+                    for _ in 0..4 {
+                        if self.bump().is_none() {
+                            return false;
+                        }
                     }
                 }
             }
@@ -1732,6 +1746,28 @@ mod tests {
         for src in [
             "defmodule A do\n  @type t :: (term, term -> term)\nend\n",
             "defmodule B do\n  @type t :: (:get, data, (term -> term) -> new_data :: container)\nend\n",
+        ] {
+            assert_eq!(
+                crate::syntax::parse_str(src).diagnostics.len(),
+                0,
+                "expected no diagnostics:\n{}",
+                src
+            );
+        }
+    }
+
+    /// `\u{...}` is braced and its length varies.
+    ///
+    /// `\uXXXX` is a fixed four digits, and the scanner read both as four, so
+    /// `\u{A}` -- three bytes after the `u` -- ate the closing quote and the
+    /// string ran to end of line. Elixir's own `binary_test.exs` uses it.
+    #[test]
+    fn a_braced_unicode_escape_ends_at_its_brace() {
+        for src in [
+            "defmodule A do\n  def f, do: \"\\u{A}\"\nend\n",
+            "defmodule B do\n  def f, do: \"\\u{E9}\"\nend\n",
+            "defmodule C do\n  def f, do: \"\\u{10FF}\"\nend\n",
+            "defmodule D do\n  def f, do: \"\\u00FF\"\nend\n",
         ] {
             assert_eq!(
                 crate::syntax::parse_str(src).diagnostics.len(),
