@@ -200,6 +200,159 @@ pub enum ReferenceKind {
 /// Resolution is **symbolic** -- name and arity, as `architecture.md` § C3
 /// requires. There is no points-to analysis and no types, because the
 /// alternatives were evaluated and rejected on the record.
+/// Every call site in the workspace, resolved to the definition it names.
+///
+/// `references` answered one question by walking every file and every token in
+/// it, so a lookup cost a full-workspace scan: 98-185 ms on a real project,
+/// against a 50 ms bar, and the cost tracked how much resolution a tree needed
+/// rather than how many files it held. `architecture.md` C2 asks for the
+/// opposite -- a fact derived once and re-derived only when an input changes --
+/// so resolution happens here, once, and a query is a hash lookup.
+pub struct ReferenceIndex {
+    by_target: std::collections::HashMap<(String, String, u32), Vec<Indexed>>,
+    sources: std::collections::HashMap<String, String>,
+}
+
+struct Indexed {
+    file: String,
+    start: u32,
+    written: String,
+}
+
+impl ReferenceIndex {
+    /// Resolve every call site in the workspace, once.
+    pub fn build(
+        files: &[(
+            String,
+            String,
+            rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+        )],
+    ) -> Self {
+        // Pass one: what exists, and where.
+        let mut defines: std::collections::HashSet<(String, String, u32)> =
+            std::collections::HashSet::new();
+        let mut locals: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        let mut imports: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        let mut sources = std::collections::HashMap::new();
+        for (path, src, tree) in files {
+            let index = crate::semantics::module_index(tree, src);
+            sources.insert(path.clone(), src.clone());
+            let here = locals.entry(path.clone()).or_default();
+            for module in &index.modules {
+                here.push(module.name.clone());
+                for def in &module.defs {
+                    defines.insert((module.name.clone(), def.name.clone(), def.arity));
+                }
+            }
+            let into = imports.entry(path.clone()).or_default();
+            for directive in &index.directives {
+                if directive.kind == crate::semantics::DirectiveKind::Import
+                    && !directive.target.is_empty()
+                {
+                    into.push(directive.target.clone());
+                }
+            }
+        }
+
+        // Pass two: bind each call site to the definition it names.
+        let mut by_target: std::collections::HashMap<(String, String, u32), Vec<Indexed>> =
+            std::collections::HashMap::new();
+        for (path, _src, tree) in files {
+            let index = crate::semantics::module_index(tree, _src);
+            let aliases = AliasTable::from_index(&index);
+            let here = locals.get(path).cloned().unwrap_or_default();
+            let into = imports.get(path).cloned().unwrap_or_default();
+            for call in call_sites(tree, None, None) {
+                let target = match call.qualifier.as_deref() {
+                    Some(q) => Some(aliases.resolve_qualified(q)),
+                    None => bare_owner(&here, &into, &defines, &call.name, call.arity),
+                };
+                let Some(target) = target else { continue };
+                by_target
+                    .entry((target, call.name.clone(), call.arity))
+                    .or_default()
+                    .push(Indexed {
+                        file: path.clone(),
+                        start: u32::from(call.range.start()),
+                        written: call.name.clone(),
+                    });
+            }
+        }
+
+        ReferenceIndex { by_target, sources }
+    }
+
+    /// Every call site naming `module.name/arity`.
+    pub fn references(&self, module: &str, name: &str, arity: u32) -> Vec<Reference> {
+        let Some(hits) = self
+            .by_target
+            .get(&(module.to_string(), name.to_string(), arity))
+        else {
+            return Vec::new();
+        };
+        let mut out: Vec<Reference> = hits
+            .iter()
+            .filter_map(|hit| {
+                let src = self.sources.get(&hit.file)?;
+                let lines = LineIndex::new(src);
+                Some(Reference {
+                    location: Location::new(
+                        &hit.file,
+                        src,
+                        &lines,
+                        rowan::TextRange::new(
+                            hit.start.into(),
+                            (hit.start + u32::try_from(hit.written.len()).ok()?).into(),
+                        ),
+                    ),
+                    written: hit.written.clone(),
+                    kind: ReferenceKind::Call,
+                })
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            a.location
+                .file
+                .cmp(&b.location.file)
+                .then(a.location.start.cmp(&b.location.start))
+        });
+        out.dedup();
+        out
+    }
+}
+
+/// Which module a bare `run(x)` names.
+///
+/// A bare call is the enclosing module's own function when it defines one, and
+/// otherwise comes from an import. Elixir resolves that by which import supplies
+/// the name, with the later `import` shadowing the earlier, so that is the rule
+/// applied here: the last import that defines the name and arity wins. An
+/// ambiguous bare call -- no local definition and no import supplying it -- is
+/// left unbound rather than guessed at.
+fn bare_owner(
+    here: &[String],
+    into: &[String],
+    defines: &std::collections::HashSet<(String, String, u32)>,
+    name: &str,
+    arity: u32,
+) -> Option<String> {
+    if here
+        .iter()
+        .any(|m| defines.contains(&(m.clone(), name.to_string(), arity)))
+    {
+        return here
+            .iter()
+            .find(|m| defines.contains(&((*m).clone(), name.to_string(), arity)))
+            .cloned();
+    }
+    into.iter()
+        .rev()
+        .find(|m| defines.contains(&((**m).clone(), name.to_string(), arity)))
+        .cloned()
+}
+
 pub fn references(
     files: &[(
         String,
@@ -227,7 +380,7 @@ pub fn references(
             .iter()
             .any(|e| matches!(e.kind, crate::semantics::DirectiveKind::Import));
 
-        for call in call_sites(tree, name, Some(arity)) {
+        for call in call_sites(tree, Some(name), Some(arity)) {
             let written = call.name.clone();
             // Decide whether this call site means the module asked about.
             let target = match call.qualifier.as_deref() {
@@ -297,7 +450,7 @@ pub fn owns_module(index: &ModuleIndex, module: &str) -> bool {
 /// inference, no fixpoint.
 pub fn call_sites(
     tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
-    name: &str,
+    name: Option<&str>,
     arity: Option<u32>,
 ) -> Vec<CallSite> {
     let mut out = Vec::new();
@@ -308,7 +461,7 @@ pub fn call_sites(
         .collect();
 
     for (i, token) in tokens.iter().enumerate() {
-        if token.kind() != SyntaxKind::Identifier || token.text() != name {
+        if token.kind() != SyntaxKind::Identifier || name.is_some_and(|want| token.text() != want) {
             continue;
         }
         // A definition is not a reference to itself.
@@ -363,7 +516,7 @@ pub fn call_sites(
             continue;
         }
         out.push(CallSite {
-            name: name.to_string(),
+            name: token.text().to_string(),
             arity: found,
             qualifier,
             range: token.text_range(),
@@ -741,7 +894,7 @@ pub fn site_under(
     // Reuse the flat scan `call_sites` already does, then keep the one that
     // covers this offset, so the two paths cannot disagree about what a call
     // site is.
-    call_sites(tree, token.text(), None)
+    call_sites(tree, Some(token.text()), None)
         .into_iter()
         .find(|s| u32::from(s.range.start()) == u32::from(token.text_range().start()))
 }
@@ -756,8 +909,22 @@ pub fn definition_target(
     from: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
     site: &CallSite,
 ) -> Option<(String, String, u32)> {
-    let resolved = Resolver::new(files);
-    resolved.target(from, site)
+    let pre = FileIndexes::build(files);
+    Resolver::with_indexes(files, &pre).target(from, site)
+}
+
+/// `definition_target` over indexes the caller already holds.
+pub fn definition_target_in(
+    files: &[(
+        String,
+        String,
+        rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+    )],
+    pre: &FileIndexes,
+    from: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+    site: &CallSite,
+) -> Option<(String, String, u32)> {
+    Resolver::with_indexes(files, pre).target(from, site)
 }
 
 /// Module indexes built once and reused across many lookups.
@@ -774,16 +941,22 @@ pub struct Resolver<'a> {
         String,
         rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
     )],
-    /// One index per file, in file order.
+    pre: &'a FileIndexes,
+}
+
+/// One index per file, in file order, plus tree-to-position.
+///
+/// Split out of `Resolver` because building it was the whole cost: every
+/// `definition_target` call rebuilt every file's index, so one editor request
+/// paid a full workspace parse-and-index to resolve a single position.
+pub struct FileIndexes {
     indexes: Vec<crate::semantics::ModuleIndex>,
-    /// Tree to its position, so the `from` lookup is a single scan and not a
-    /// repeated one.
     by_tree: std::collections::HashMap<usize, usize>,
 }
 
-impl<'a> Resolver<'a> {
-    pub fn new(
-        files: &'a [(
+impl FileIndexes {
+    pub fn build(
+        files: &[(
             String,
             String,
             rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
@@ -795,11 +968,21 @@ impl<'a> Resolver<'a> {
             indexes.push(module_index(tree, src));
             by_tree.insert(tree_key(tree), i);
         }
-        Resolver {
-            files,
-            indexes,
-            by_tree,
-        }
+        FileIndexes { indexes, by_tree }
+    }
+}
+
+impl<'a> Resolver<'a> {
+    /// Reuse indexes already built for this workspace.
+    pub fn with_indexes(
+        files: &'a [(
+            String,
+            String,
+            rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+        )],
+        pre: &'a FileIndexes,
+    ) -> Self {
+        Resolver { files, pre }
     }
 
     /// Resolves a call to its definition, addressed by the file it was written
@@ -823,7 +1006,8 @@ impl<'a> Resolver<'a> {
         name: &str,
         arity: u32,
     ) -> Option<crate::semantics::DefKind> {
-        self.indexes
+        self.pre
+            .indexes
             .iter()
             .find_map(|i| i.find(module, name, arity))
             .map(|d| d.kind)
@@ -831,7 +1015,7 @@ impl<'a> Resolver<'a> {
 
     pub fn goto(&self, call: &CallSite, from_file: &str) -> Option<Definition> {
         for module in candidate_modules(self.files, call, from_file) {
-            for (i, index) in self.indexes.iter().enumerate() {
+            for (i, index) in self.pre.indexes.iter().enumerate() {
                 let Some(def) = index.find(&module, &call.name, call.arity) else {
                     continue;
                 };
@@ -851,10 +1035,10 @@ impl<'a> Resolver<'a> {
         from: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
         site: &CallSite,
     ) -> Option<(String, String, u32)> {
-        let &i = self.by_tree.get(&tree_key(from))?;
+        let &i = self.pre.by_tree.get(&tree_key(from))?;
         let path = &self.files[i].0;
         for module in candidate_modules(self.files, site, path) {
-            for index in &self.indexes {
+            for index in &self.pre.indexes {
                 if index.find(&module, &site.name, site.arity).is_some() {
                     return Some((module, site.name.clone(), site.arity));
                 }
@@ -898,7 +1082,8 @@ pub fn goto_definition(
     call: &CallSite,
     from_file: &str,
 ) -> Option<Definition> {
-    Resolver::new(files).goto(call, from_file)
+    let pre = FileIndexes::build(files);
+    Resolver::with_indexes(files, &pre).goto(call, from_file)
 }
 
 /// The modules a call site could mean, most likely first.
@@ -995,6 +1180,70 @@ mod tests {
         assert_eq!(fields, ["name", "age"]);
     }
 
+    /// The index must answer exactly what the scan answers.
+    ///
+    /// The scan is the older code and the differential's oracle check runs
+    /// through the library; if the index disagreed anywhere, swapping the
+    /// server onto it would change what an editor sees without any test
+    /// noticing. Every `name/arity` the fixture defines is compared, not a
+    /// hand-picked few.
+    #[test]
+    fn the_index_agrees_with_the_scan_on_every_definition() {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differential/fixture");
+        let mut files = Vec::new();
+        let mut stack = vec![root.clone()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|e| e == "ex" || e == "exs") {
+                    let src = std::fs::read_to_string(&p).unwrap();
+                    files.push((
+                        p.to_string_lossy().to_string(),
+                        src.clone(),
+                        parse_str(&src).syntax,
+                    ));
+                }
+            }
+        }
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        let index = ReferenceIndex::build(&files);
+
+        let mut checked = 0usize;
+        for (_, src, tree) in &files {
+            let mi = module_index(tree, src);
+            for module in &mi.modules {
+                for def in &module.defs {
+                    let want = references(&files, &module.name, &def.name, def.arity);
+                    let got = index.references(&module.name, &def.name, def.arity);
+                    let key = |v: &[Reference]| -> Vec<(String, u32, u32)> {
+                        v.iter()
+                            .map(|r| (r.location.file.clone(), r.location.start, r.location.end))
+                            .collect()
+                    };
+                    assert_eq!(
+                        key(&got),
+                        key(&want),
+                        "{} . {}/{}: index and scan disagree",
+                        module.name,
+                        def.name,
+                        def.arity
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert!(
+            checked > 20,
+            "the fixture defines enough to be worth checking"
+        );
+    }
+
     /// A `fn` body is one argument, however many commas it contains.
     ///
     /// The shape is not synthetic: `phoenix/test/mix/tasks/
@@ -1006,7 +1255,7 @@ mod tests {
     fn a_fn_body_counts_as_one_argument() {
         let src = "defmodule A do\n  def run(cfg, f), do: :ok\n  def go do\n    run(cfg, fn ->\n      assert_raise E, msg, fn -> 1 end\n    end)\n    run(cfg, fn -> 1 end)\n    run(cfg, [a: 1, b: 2])\n    run(cfg, %{do: 1, end: 2})\n  end\nend\n";
         let tree = parse_str(src).syntax;
-        let sites = call_sites(&tree, "run", Some(2));
+        let sites = call_sites(&tree, Some("run"), Some(2));
         assert_eq!(
             sites.len(),
             4,
@@ -1017,7 +1266,7 @@ mod tests {
 
     fn call_sites_match_on_name_and_arity() {
         let src = "defmodule A do\n  def run(a), do: :ok\n  def run(a, b), do: :ok\n  def go, do: run(1) + run(1, 2) + run(1, 2, 3)\nend\n";
-        let sites = call_sites(&tree_of(src), "run", Some(1));
+        let sites = call_sites(&tree_of(src), Some("run"), Some(1));
         // Only the one real call. `def run(a)` is a definition rather than a
         // reference to itself, and the 2- and 3-argument calls are a
         // different function that merely shares a name.
@@ -1027,7 +1276,7 @@ mod tests {
     #[test]
     fn a_qualified_call_carries_its_qualifier() {
         let src = "defmodule A do\n  def go, do: Enum.map(list, & &1)\nend\n";
-        let sites = call_sites(&tree_of(src), "map", Some(2));
+        let sites = call_sites(&tree_of(src), Some("map"), Some(2));
         assert_eq!(sites.len(), 1);
         assert_eq!(sites[0].qualifier.as_deref(), Some("Enum"));
     }
@@ -1154,7 +1403,10 @@ mod tests {
         // `Caller` does not define `shared/1`, so this can only resolve
         // through the import.
         assert_eq!(
-            Resolver::new(&files).target(tree, &site),
+            {
+                let pre = FileIndexes::build(&files);
+                Resolver::with_indexes(&files, &pre).target(tree, &site)
+            },
             Some(("Helper".to_string(), "shared".to_string(), 1)),
             "a bare call with no local definition resolves through the import"
         );
@@ -1212,7 +1464,10 @@ mod tests {
         let offset = caller.rfind("shared").unwrap() as u32;
         let site = site_under(tree, offset).expect("a call site");
         assert_eq!(
-            Resolver::new(&files).target(tree, &site),
+            {
+                let pre = FileIndexes::build(&files);
+                Resolver::with_indexes(&files, &pre).target(tree, &site)
+            },
             Some(("Caller".to_string(), "shared".to_string(), 1)),
             "the enclosing module wins over the import"
         );
@@ -1226,7 +1481,7 @@ mod tests {
             ("lib.ex".to_string(), lib.to_string(), tree_of(lib)),
             ("caller.ex".to_string(), caller.to_string(), tree_of(caller)),
         ];
-        let site = call_sites(&tree_of(caller), "run", Some(1)).remove(0);
+        let site = call_sites(&tree_of(caller), Some("run"), Some(1)).remove(0);
         let found = goto_definition(&files, &site, "caller.ex").expect("no definition");
         assert_eq!(found.module, "W");
         assert_eq!(found.location.file, "lib.ex");
@@ -1236,7 +1491,7 @@ mod tests {
     fn goto_definition_returns_nothing_for_an_unknown_name() {
         let src = "defmodule A do\n  def go, do: Nothing.here(1)\nend\n";
         let files = vec![("a.ex".to_string(), src.to_string(), tree_of(src))];
-        let site = call_sites(&tree_of(src), "here", Some(1)).remove(0);
+        let site = call_sites(&tree_of(src), Some("here"), Some(1)).remove(0);
         assert_eq!(goto_definition(&files, &site, "a.ex"), None);
     }
 
@@ -1279,7 +1534,7 @@ mod tests {
             ("lib.ex".to_string(), lib.to_string(), tree_of(lib)),
             ("caller.ex".to_string(), caller.to_string(), tree_of(caller)),
         ];
-        let site = call_sites(&tree_of(caller), "run", Some(1)).remove(0);
+        let site = call_sites(&tree_of(caller), Some("run"), Some(1)).remove(0);
         assert!(site.qualifier.is_none(), "the call is unqualified");
         let found = goto_definition(&files, &site, "caller.ex").expect("no definition");
         assert_eq!(found.module, "Helper");
@@ -1294,7 +1549,7 @@ mod tests {
             ("lib.ex".to_string(), lib.to_string(), tree_of(lib)),
             ("caller.ex".to_string(), caller.to_string(), tree_of(caller)),
         ];
-        let site = call_sites(&tree_of(caller), "run", Some(1)).remove(0);
+        let site = call_sites(&tree_of(caller), Some("run"), Some(1)).remove(0);
         assert_eq!(
             goto_definition(&files, &site, "caller.ex"),
             None,
@@ -1310,7 +1565,7 @@ mod tests {
             ("lib.ex".to_string(), lib.to_string(), tree_of(lib)),
             ("caller.ex".to_string(), caller.to_string(), tree_of(caller)),
         ];
-        let site = call_sites(&tree_of(caller), "run", Some(1)).remove(0);
+        let site = call_sites(&tree_of(caller), Some("run"), Some(1)).remove(0);
         let found = goto_definition(&files, &site, "caller.ex").expect("no definition");
         assert_eq!(
             found.module, "Caller",
@@ -1327,7 +1582,7 @@ mod tests {
             ("lib.ex".to_string(), lib.to_string(), tree_of(lib)),
             ("caller.ex".to_string(), caller.to_string(), tree_of(caller)),
         ];
-        let site = call_sites(&tree_of(caller), "run", Some(1)).remove(0);
+        let site = call_sites(&tree_of(caller), Some("run"), Some(1)).remove(0);
         let found = goto_definition(&files, &site, "caller.ex").expect("no definition");
         assert_eq!(found.module, "Deep.Nested.Helper");
     }

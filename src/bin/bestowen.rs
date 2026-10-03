@@ -41,6 +41,25 @@ struct Server {
     /// opened file made `bestowen --stdio` take minutes before answering one
     /// request. Computed once, invalidated whenever a file's text changes.
     diag: std::cell::RefCell<Option<BTreeMap<String, Vec<LocatedDiagnostic>>>>,
+    /// Call sites resolved to the definition each one names.
+    ///
+    /// Answering `references` by scanning every file cost 98-185 ms per query
+    /// on a real project -- a full workspace walk to answer one question. Built
+    /// once and dropped when a file is edited, which is the shape C2 in
+    /// `architecture.md` asks for.
+    refs: std::cell::RefCell<Option<features::ReferenceIndex>>,
+    /// One `ModuleIndex` per open file, built once per edit.
+    ///
+    /// `definition_target` built these itself, so resolving one position cost a
+    /// parse-and-index of every file in the project -- the other half of why a
+    /// `references` request took ~100 ms after the call-site index landed.
+    fidx: std::cell::RefCell<Option<features::FileIndexes>>,
+    /// Whether the whole workspace still needs its diagnostics published.
+    ///
+    /// `didOpen` publishes only the file it opened, because the workspace pass
+    /// is the expensive part. That defers the rest until something asks, and
+    /// this is how "something asked" is noticed.
+    unpublished: std::cell::Cell<bool>,
 }
 
 impl Server {
@@ -49,6 +68,9 @@ impl Server {
             db: salsa::DatabaseImpl::new(),
             files: BTreeMap::new(),
             diag: std::cell::RefCell::new(None),
+            refs: std::cell::RefCell::new(None),
+            fidx: std::cell::RefCell::new(None),
+            unpublished: std::cell::Cell::new(false),
         }
     }
 
@@ -80,6 +102,14 @@ impl Server {
     /// recomputed the workspace pass -- opening `phoenix`'s 206 files ran it
     /// 206 times, and never finished.
     fn set_text(&mut self, path: &str, text: String) {
+        // Opening a file adds it to the workspace, so every cached index is
+        // stale. Not clearing this let the reference index be built from the
+        // first file to open and stay that way for the rest of the session.
+        *self.diag.borrow_mut() = None;
+        *self.refs.borrow_mut() = None;
+        *self.fidx.borrow_mut() = None;
+        self.unpublished.set(true);
+        self.unpublished.set(true);
         let new = Arc::<str>::from(text);
         match self.files.get(path).copied() {
             Some(input) => {
@@ -180,6 +210,8 @@ impl Server {
     fn set_text_edited(&mut self, path: &str, text: String) {
         self.set_text(path, text);
         *self.diag.borrow_mut() = None;
+        *self.refs.borrow_mut() = None;
+        *self.fidx.borrow_mut() = None;
     }
 
     /// Republish every file from one workspace view.
@@ -197,6 +229,31 @@ impl Server {
     }
 
     /// Workspace semantic diagnostics, computed at most once per edit.
+    /// The reference index, built at most once per edit.
+    fn file_indexes<'a>(
+        &'a self,
+        files: &[(String, String, rowan::SyntaxNode<Bestowen>)],
+    ) -> std::cell::Ref<'a, features::FileIndexes> {
+        if self.fidx.borrow().is_none() {
+            *self.fidx.borrow_mut() = Some(features::FileIndexes::build(files));
+        }
+        std::cell::Ref::map(self.fidx.borrow(), |slot| {
+            slot.as_ref().expect("just built")
+        })
+    }
+
+    fn reference_index<'a>(
+        &'a self,
+        files: &[(String, String, rowan::SyntaxNode<Bestowen>)],
+    ) -> std::cell::Ref<'a, features::ReferenceIndex> {
+        if self.refs.borrow().is_none() {
+            *self.refs.borrow_mut() = Some(features::ReferenceIndex::build(files));
+        }
+        std::cell::Ref::map(self.refs.borrow(), |slot| {
+            slot.as_ref().expect("just built")
+        })
+    }
+
     fn all_semantic(
         &self,
         files: &[(String, String, rowan::SyntaxNode<Bestowen>)],
@@ -314,12 +371,17 @@ fn handle_notification(conn: &Connection, server: &mut Server, note: Notificatio
                 .unwrap_or_default()
                 .to_string();
             server.set_text(&path.to_string_lossy(), text);
-            // This file only. The workspace-wide sweep below is right for
-            // `didChange`, where an edit really can move another file's
-            // resolution, but an editor opens every file in a project on load.
-            // Publishing the workspace on each open turned a 9-file fixture into
-            // milliseconds and a 126-file project into 78 s per file opened.
-            server.publish_one(conn, &path.to_string_lossy());
+            // Parse diagnostics for this file only. Semantic diagnostics need
+            // the whole workspace, and an editor opens every file on load, so
+            // doing that per open made loading `ecto` take 78 s a file. The
+            // workspace pass runs once, when the first request arrives.
+            let (files, workspace) = server.view();
+            server.send(
+                conn,
+                &path.to_string_lossy(),
+                &server.base_diagnostics(&path.to_string_lossy()),
+            );
+            let _ = (files, workspace);
         }
         "textDocument/didChange" => {
             let Some(path) = uri_to_path(uri) else { return };
@@ -364,6 +426,9 @@ fn handle_request(conn: &Connection, server: &Server, request: Request) {
 
     let files = server.snapshot();
     let workspace = server.workspace(&files);
+    if server.unpublished.replace(false) {
+        server.publish_all(conn);
+    }
     let (path, line, column) = request_position(&params);
 
     let result: Result<Value, String> = match request.method.as_str() {
@@ -381,7 +446,11 @@ fn handle_request(conn: &Connection, server: &Server, request: Request) {
             line,
             column,
         )),
-        "textDocument/references" => Ok(references(&files, &path, line, column)),
+        "textDocument/references" => {
+            let index = server.reference_index(&files);
+            let pre = server.file_indexes(&files);
+            Ok(references(&files, &index, &pre, &path, line, column))
+        }
         "textDocument/hover" => Ok(hover(&files, &workspace, &path, line, column)),
         other => Err(format!("unsupported request {other}")),
     };
@@ -457,6 +526,8 @@ fn definition(
 
 fn references(
     files: &[(String, String, rowan::SyntaxNode<Bestowen>)],
+    index: &features::ReferenceIndex,
+    pre: &features::FileIndexes,
     path: &str,
     line: u32,
     column: u32,
@@ -465,11 +536,11 @@ fn references(
         return Value::Null;
     };
     let Some((module, name, arity)) =
-        features::definition_target(files, tree_of(files, path), &site)
+        features::definition_target_in(files, pre, tree_of(files, path), &site)
     else {
         return Value::Null;
     };
-    let found = features::references(files, &module, &name, arity);
+    let found = index.references(&module, &name, arity);
     Value::Array(
         found
             .iter()

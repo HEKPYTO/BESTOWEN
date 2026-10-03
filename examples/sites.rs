@@ -176,7 +176,8 @@ fn main() {
     // One resolver for the whole corpus. `definition_target` rebuilds every
     // file's index per call, so calling it per candidate cost thousands of
     // index builds and never finished on a real corpus.
-    let resolver = features::Resolver::new(&files);
+    let pre = features::FileIndexes::build(&files);
+    let resolver = features::Resolver::with_indexes(&files, &pre);
 
     let mut probes = Vec::new();
     let mut macro_probes = 0usize;
