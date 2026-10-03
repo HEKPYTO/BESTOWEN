@@ -25,12 +25,13 @@ fail=0
 step() {
   local name=$1
   shift
+  local log="/tmp/bestowen-ci-${name// /_}.log"
   printf '%-34s ' "$name"
-  if "$@" > /tmp/bestowen-ci.log 2>&1; then
+  if "$@" > "$log" 2>&1; then
     echo "ok"
   else
     echo "FAILED"
-    tail -20 /tmp/bestowen-ci.log
+    tail -20 "$log"
     fail=1
   fi
 }
@@ -52,7 +53,7 @@ step "compare_compiler"    python3 scripts/compare_compiler.py \
 
 echo
 if [ "$fail" -ne 0 ]; then
-  echo "one or more CI steps failed; see /tmp/bestowen-ci.log"
+  echo "one or more CI steps failed; each wrote /tmp/bestowen-ci-<step>.log"
 else
   echo "every CI step passed, locally, in the order CI runs them"
 fi
