@@ -1029,6 +1029,24 @@ impl<'a> Parser<'a> {
                 // alone already worked, which is why this only surfaced on
                 // Elixir's own `@type` declarations.
                 self.parse_expr(0);
+                // `(:foo :bar)` on one line is a tuple and already parses. The
+                // same thing written across lines -- `(⏎ :foo ⏎ :bar ⏎)` -- is
+                // how Elixir's quoted-AST tests spell it, and a newline joins
+                // the expressions exactly as whitespace joins them on one line.
+                //
+                // The `pos` guard is not defensive: without it this loop
+                // spins forever, because `parse_expr` on an unexpected token
+                // recovers without consuming, `at_line_start` stays true, and
+                // nothing advances. A 17-second corpus sweep became one that
+                // did not finish in 1,800. The same guard belongs in every
+                // loop added to this parser.
+                while !self.at(RParen) && !self.at(Comma) && self.at_line_start() {
+                    let before = self.pos;
+                    self.parse_expr(0);
+                    if self.pos == before {
+                        break;
+                    }
+                }
                 while self.at(Comma) && self.kind_at(1) != RParen {
                     self.bump();
                     self.parse_expr(0);
@@ -1707,6 +1725,37 @@ end
                 .filter(|n| n.kind() == SyntaxKind::Module)
                 .count();
             assert_eq!(modules, want, "{label}");
+        }
+    }
+
+    /// Newline-separated expressions inside grouping parentheses.
+    ///
+    /// `(:foo :bar)` on one line already parsed; the same tuple written across
+    /// lines is how Elixir's quoted-AST tests spell it. The last case is the
+    /// important one: a loop that keeps parsing while `at_line_start` holds will
+    /// spin forever if `parse_expr` recovers without consuming, so it breaks
+    /// when `pos` does not advance.
+    #[test]
+    fn a_paren_tuple_may_span_lines() {
+        for (label, src) in [
+            (
+                "across lines",
+                "defmodule A do\n  def f do\n    (\n      :foo\n      :bar\n    )\n  end\nend\n",
+            ),
+            (
+                "nested",
+                "defmodule B do\n  def f do\n    (\n      :a\n      (\n        :b\n        :c\n      )\n    )\n  end\nend\n",
+            ),
+            ("one line", "defmodule C do\n  def f, do: (:foo :bar)\nend\n"),
+            (
+                "unterminated, must not hang",
+                "defmodule D do\n  def f do\n    (\n      )bad(\n    )\n  end\nend\n",
+            ),
+        ] {
+            let parse = parse_str(src);
+            if !label.starts_with("unterminated") {
+                assert_eq!(parse.diagnostics.len(), 0, "{label} produced {:?}", parse.diagnostics);
+            }
         }
     }
 }
