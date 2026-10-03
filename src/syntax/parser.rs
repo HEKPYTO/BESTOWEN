@@ -422,6 +422,17 @@ impl<'a> Parser<'a> {
     /// Wrap junk in an `ErrorNode` and say why.
     fn recover(&mut self, what: &str) {
         if self.at_eof() {
+            // Report even with nothing left to wrap. Returning here made every
+            // construct that ran to end of input fail *silently* -- an unclosed
+            // `(` at EOF consumed everything, so there was no token left for an
+            // `ErrorNode` and the diagnostic went with it. Five cases in
+            // `scripts/unclosed_brackets.py` were quiet for this reason alone.
+            // A diagnostic with no node around it is still worth having; the
+            // spec forbids a silent recovery, not a node-less report.
+            self.report(
+                self.offset(),
+                format!("unexpected end of input, expected {what}"),
+            );
             return;
         }
         let from = self.offset();
@@ -1357,6 +1368,30 @@ mod tests {
 
     /// `defmodule(Foo, do: ...)` is a call to the macro, not a declaration.
     /// Read as a declaration it invented four modules in `guard_test.exs`.
+    /// Broken input that runs to end of file must still say so.
+    ///
+    /// An unclosed `(` consumes everything, leaving no token for an `ErrorNode`
+    /// to wrap -- and `recover` used to return at end of input without
+    /// reporting, so five shapes in `scripts/unclosed_brackets.py` failed
+    /// silently. The spec forbids a silent recovery; a diagnostic with no node
+    /// around it satisfies that, and is what these now produce.
+    #[test]
+    fn an_unclosed_bracket_at_end_of_file_is_reported() {
+        for src in [
+            "f(1\n",
+            "x = (1\n",
+            "[1\n",
+            "{1\n",
+            "defmodule ((( A do\nend\n",
+        ] {
+            let parse = parse_str(src);
+            assert!(
+                !parse.diagnostics.is_empty(),
+                "expected a diagnostic for {src:?}, got none"
+            );
+        }
+    }
+
     #[test]
     fn a_parenthesised_defmodule_is_a_call() {
         assert_eq!(
