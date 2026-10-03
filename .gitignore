@@ -43,3 +43,9 @@ erl_crash.dump
 
 # Python bytecode from the differential capture script
 __pycache__/
+
+# Owner-corpus probe positions. The corpus is private and never committed
+# (README.md, roadmap 4.6); these carry its file paths and module names.
+# Regenerate: cargo run --release --example sites -- <corpus> --probes 30 \
+#     --out tests/differential/sites-owner.json
+tests/differential/sites-owner.json
