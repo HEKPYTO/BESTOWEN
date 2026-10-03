@@ -30,7 +30,22 @@ defmodule ExtractBeamDefs do
          {:ok, forms} <- backend.debug_info(:erlang_v1, mod, data, []) do
       for {:function, _line, name, arity, _clauses} <- forms,
           is_atom(name) do
-        IO.puts("#{mod}\t#{name}/#{arity}")
+        # A public `defmacro` reaches this loop named `MACRO-<name>`, at one more
+        # argument than the source writes, because the compiled macro takes the
+        # extra environment argument. Left alone it reads as
+        # `MACRO-foo/2` against an index that holds `foo/1`, and the comparison
+        # reports a definition the compiler has and the index does not -- a miss
+        # the owner did not make. Stripping it makes a public macro comparable.
+        #
+        # A `defmacrop` and a `defguardp` are private and leave no form here at
+        # all, so the index holds them and this side never sees them.
+        case Atom.to_string(name) do
+          "MACRO-" <> real ->
+            IO.puts("#{mod}\t#{real}/#{arity - 1}")
+
+          plain ->
+            IO.puts("#{mod}\t#{plain}/#{arity}")
+        end
       end
     else
       _ -> :ok

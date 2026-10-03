@@ -22,13 +22,18 @@ counted as failures:
 * **Default arguments expand.** `def f(a \\ 1)` compiles to `f/0` *and* `f/1`;
   the index records the declared arity only.
 
-Index-only entries run the other way and are reported, not failed. Neither kind
-of macro contributes a `name/arity` to this comparison, for two different
-reasons, both checked on a module holding one of each plus one `def`:
+Index-only entries run the other way and are reported, not failed. They are
+private macros: the index holds `defguardp` and `defmacrop`, and the compiler
+leaves no form for them at all, so this side cannot see them.
 
-* a `defguardp` is private and is expanded away, leaving no function form at all;
-* a public `defmacro` does leave one, but it is named `"MACRO-<name>"` -- a
-  string, not an atom -- and the `is_atom` filter below drops it.
+A *public* `defmacro` is a different case, and was a false miss until it was
+measured. It does reach the abstract code, named `MACRO-<name>` at one more
+argument than the source writes, so it read as `MACRO-foo/2` against an index
+holding `foo/1` and failed the gate on a definition the owner did write.
+`extract_beam_defs.exs` unwraps the prefix and drops the extra argument.
+
+Both directions were measured on a module holding one `defmacro`, one
+`defmacrop`, one `defguardp` and one `def`.
 
 Anything left is a real disagreement. Exits non-zero if there is one, so it can
 be a gate. Nothing leaves the machine: it reads compiled artefacts on disk.
@@ -51,18 +56,90 @@ USE_INJECTED = {
 }
 
 
+SELFTEST_SRC = """defmodule MacroProbe do
+  defguardp is_pos(n) when is_integer(n) and n > 0
+  defmacro public_macro(x), do: quote(do: unquote(x) + 1)
+  defmacrop private_macro(x), do: quote(do: unquote(x) + 2)
+  def plain(a), do: {a, is_pos(a)}
+end
+"""
+
+
+def selftest() -> int:
+    """Both directions, on a module whose macros cover every case.
+
+    This needs no corpus, so it runs in CI. That matters: the `MACRO-` prefix
+    made every public `defmacro` a false compiler-only miss, and a corpus
+    without public macros would never have shown it -- <example_project> has none.
+    """
+    import tempfile
+
+    if not shutil.which("elixir") or not shutil.which("elixirc"):
+        print("elixir is not installed; skipping")
+        return 0
+
+    repo = pathlib.Path(__file__).resolve().parent.parent
+    binary = repo / "target/release/bestowen-cli"
+    if not binary.exists():
+        print("target/release/bestowen-cli is missing; run cargo build --release")
+        return 2
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = pathlib.Path(tmp)
+        (tmp / "src").mkdir()
+        (tmp / "src/macro_probe.ex").write_text(SELFTEST_SRC)
+        (tmp / "ebin").mkdir()
+        built = subprocess.run(
+            ["elixirc", "-o", str(tmp / "ebin"), str(tmp / "src/macro_probe.ex")],
+            capture_output=True, text=True,
+        )
+        if built.returncode != 0 or not list((tmp / "ebin").glob("*.beam")):
+            print(built.stderr[-400:], file=sys.stderr)
+            print("the fixture did not compile; the self-test proves nothing",
+                  file=sys.stderr)
+            return 2
+
+        rc = main_with([str(tmp), str(tmp / "ebin")])
+        if rc != 0:
+            print("the macro fixture must produce zero compiler-only entries",
+                  file=sys.stderr)
+            return 1
+
+        index = json.loads(
+            subprocess.run([str(binary), "index", "--json", str(tmp)],
+                           capture_output=True, text=True).stdout)
+        names = {f"{d['name']}/{d['arity']}" for d in index["definitions"]}
+        for want in ("public_macro/1", "private_macro/1", "is_pos/1", "plain/1"):
+            if want not in names:
+                print(f"the index should hold {want}; it holds {sorted(names)}",
+                      file=sys.stderr)
+                return 1
+    print("the macro fixture passes in both directions")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("corpus")
-    ap.add_argument("ebin", help="the _build/.../ebin directory of the app")
+    ap.add_argument("corpus", nargs="?")
+    ap.add_argument("ebin", nargs="?", help="the _build/.../ebin directory of the app")
+    ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args()
+    if args.selftest:
+        return selftest()
+    if not args.corpus or not args.ebin:
+        ap.error("corpus and ebin are required unless --selftest is given")
+    return main_with([args.corpus, args.ebin])
+
+
+def main_with(argv: list[str]) -> int:
+    args = argparse.Namespace(corpus=argv[0], ebin=argv[1])
 
     # Same posture as `roots()` in tests/corpus.rs: no corpus, no run -- but say
     # so, so a green result is never mistaken for a comparison that happened.
     if not pathlib.Path(args.corpus).is_dir():
         print(f"{args.corpus} is not a directory; skipping the compiler comparison")
         return 0
-    if not shutil.which("mix"):
+    if not shutil.which("elixir"):
         print("elixir is not installed; skipping the compiler comparison")
         return 0
 
@@ -79,9 +156,12 @@ def main() -> int:
     script = pathlib.Path(__file__).with_name("extract_beam_defs.exs")
     compiler: dict[str, set[str]] = {}
     for ebin in ebins:
+        # Plain `elixir`, not `mix run`: the extractor needs only `:beam_lib`,
+        # and `mix run` refuses to start outside a Mix project -- which made the
+        # gate unrunnable against a corpus root that has no `mix.exs`.
         proc = subprocess.run(
-            ["mix", "run", "--no-compile", str(script), str(ebin)],
-            cwd=root, capture_output=True, text=True,
+            ["elixir", str(script), str(ebin)],
+            capture_output=True, text=True,
         )
         if proc.returncode != 0:
             print(proc.stderr[-400:], file=sys.stderr)
@@ -149,10 +229,11 @@ def main() -> int:
               "does not hold", file=sys.stderr)
         return 1
     if ours_only:
-        print("\nindex-only entries are `defguardp`: a *private* macro is "
-              "expanded away, so it leaves no function form for the "
-              "compiler side to see. A public `defmacro` leaves one, but named "
-              "MACRO-<name> as a string, which this script filters out.")
+        print("\nindex-only entries are private macros (`defguardp`, "
+              "`defmacrop`): the index holds them and the compiler leaves no "
+              "form for them, because a private macro is expanded away. A "
+              "public `defmacro` is comparable -- its MACRO-<name>/n+1 form is "
+              "unwrapped by extract_beam_defs.exs before it gets here.")
     print("\nno definition the compiler holds is missing from the index")
     return 0
 

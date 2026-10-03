@@ -46,6 +46,7 @@ step "unclosed_brackets"   python3 scripts/unclosed_brackets.py
 # Needs a compiled corpus, so it self-skips when one is not pointed at. Unset
 # must resolve to a path that is not a directory: `Path("")` is the current
 # one, which would quietly compare the index against this repository.
+step "compare_compiler --selftest" python3 scripts/compare_compiler.py --selftest
 step "compare_compiler"    python3 scripts/compare_compiler.py \
   "${BESTOWEN_CORPUS:-/nonexistent}" "${BESTOWEN_EBIN:-/nonexistent}"
 
