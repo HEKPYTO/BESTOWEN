@@ -592,6 +592,10 @@ impl<'a> Lexer<'a> {
                 if braces {
                     self.pos += 2;
                 }
+                // An atom can be a keyword key: `[:%: 1]`, `[:<<>>: 1]`. The
+                // colon rides along so `at_kw_key` recognises it, the same way
+                // it does for a bare identifier.
+                self.takes_key_colon();
                 Atom
             }
             None => {
@@ -1205,7 +1209,7 @@ fn classify_operator(bytes: &[u8]) -> Option<SyntaxKind> {
         b"&" => Capture,
         b"<" | b">" => Rel,
         b"=" => Match,
-        b"%" => Percent,
+        b"%" | b"%%" => Percent,
         b"|" => Pipe,
         _ => return None,
     })
@@ -1843,6 +1847,28 @@ mod tests {
             "defmodule A do\n  def f, do: [:<<>>]\nend\n",
             "defmodule B do\n  defmacro unquote(:<<>>)(args), do: 1\nend\n",
             "defmodule C do\n  defp f(<<>>), do: 1\nend\n",
+        ] {
+            assert_eq!(
+                crate::syntax::parse_str(src).diagnostics.len(),
+                0,
+                "expected no diagnostics:\n{}",
+                src
+            );
+        }
+    }
+
+    /// An atom can be a keyword key, and `:%%` is an atom.
+    ///
+    /// `[:%: 1]` is how Elixir's own `map_test.exs` spells a percent key. The
+    /// colon has to ride along with the atom, the way it does for a bare
+    /// identifier, or the `:` is left to be read as an atom of its own.
+    #[test]
+    fn an_atom_can_be_a_keyword_key() {
+        for src in [
+            "defmodule A do\n  def f, do: [:%: 1]\nend\n",
+            "defmodule B do\n  def f, do: [:<<>>: 1]\nend\n",
+            "defmodule C do\n  def f, do: [:%%]\nend\n",
+            "defmodule D do\n  def f, do: [a: 1]\nend\n",
         ] {
             assert_eq!(
                 crate::syntax::parse_str(src).diagnostics.len(),
