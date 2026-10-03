@@ -2,6 +2,7 @@
 """Bound `references` recall without an oracle, for qualified calls only.
 
     scripts/recall_check.py <corpus-root> <sites.json>
+    scripts/recall_check.py --selftest
 
 `verify_references.py` establishes precision: every position the engine reports
 is a real call. This asks the other half -- how many real calls did it *miss* --
@@ -28,7 +29,41 @@ import sys
 BIN = "target/release/bestowen-cli"
 
 
+def selftest() -> int:
+    """The per-module scoping, on a fixture built to break a file-wide map.
+
+    One file, two modules. Only the first aliases `Tool`; both then write
+    `T.run(v, v)`. A file-wide alias map counts both and invents a reference
+    that does not exist -- the check would then demand an answer nobody
+    reported and call it a miss.
+    """
+    import tempfile
+
+    root = pathlib.Path(tempfile.mkdtemp()) / "p"
+    (root / "lib").mkdir(parents=True)
+    (root / "lib/tool.ex").write_text("defmodule Tool do\n  def run(a, b), do: a\nend\n")
+    caller = (
+        "defmodule First do\n  alias Tool, as: T\n  def go(v), do: T.run(v, v)\nend\n"
+        "defmodule Second do\n  def go(v), do: T.run(v, v)\nend\n"
+    )
+    (root / "lib/caller.ex").write_text(caller)
+    rows = caller.split("\n")
+    col = rows[2].index("T.run(") + len("T.")
+    sites = root / "sites.json"
+    sites.write_text(json.dumps({"probes": [
+        {"id": "p", "file": "lib/caller.ex", "line": 2, "char": col,
+         "target": "Tool.run/2"}
+    ]}))
+    out = subprocess.run([sys.executable, __file__, str(root), str(sites)],
+                         capture_output=True, text=True)
+    got = out.stdout.strip()
+    print(got)
+    return 0 if "found in source: 1" in got else 1
+
+
 def main() -> int:
+    if sys.argv[1:2] == ["--selftest"]:
+        return selftest()
     if len(sys.argv) != 3:
         print(__doc__, file=sys.stderr)
         return 2
@@ -55,18 +90,40 @@ def main() -> int:
         # lines here, as text -- deliberately not through the engine's
         # AliasTable, which would make the check agree with the thing it is
         # checking.
-        def local_spellings(text: str) -> set[str]:
-            out = {module}
+        def spellings_by_line(text: str) -> list[set[str]]:
+            """Spellings of `module` visible at each line, per calling module.
+
+            Scoped **per module**, not per file: `alias A.B` inside one
+            `defmodule` does not apply to a sibling module in the same file, and
+            a file-wide map invents expected calls that are not real -- turning
+            a recall check into a machine for manufacturing misses.
+
+            Aliases belong to the *calling* module and apply to the lines after
+            them inside it, so this walks the file once, tracking the module
+            each line sits in and the aliases that module has accumulated.
+            """
+            rows: list[set[str]] = []
+            owner: str | None = None
+            top_indent: int | None = None
+            seen: dict[str, set[str]] = {}
             for line in text.split("\n"):
+                indent = len(line) - len(line.lstrip())
+                opening = re.match(r"\s*defmodule\s+([A-Z][\w.]*)", line)
+                if opening and (top_indent is None or indent <= top_indent):
+                    owner, top_indent = opening.group(1), indent
+                    seen.setdefault(owner, {module})
+                elif re.match(r"\s*end\s*$", line) and owner is not None and indent == top_indent:
+                    owner, top_indent = None, None
+                if owner is None:
+                    rows.append(set())
+                    continue
                 m = re.match(
                     r"\s*alias\s+([A-Z][\w.]*)(?:\s*,\s*as:\s*([A-Z][\w.]*))?", line
                 )
-                if not m:
-                    continue
-                full, renamed = m.group(1), m.group(2)
-                if full == module:
-                    out.add(renamed or full.rsplit(".", 1)[-1])
-            return out
+                if m and m.group(1) == module:
+                    seen[owner].add(m.group(2) or m.group(1).rsplit(".", 1)[-1])
+                rows.append(set(seen.get(owner, {module})))
+            return rows
 
         found = subprocess.run(
             [BIN, "references", str(root),
@@ -80,11 +137,15 @@ def main() -> int:
         }
         want_arity = int(arity)
         for rel, text in sources.items():
-            quals = sorted(local_spellings(text), key=len, reverse=True)
-            pattern = re.compile(
-                rf"(?<![\w.:])({'|'.join(re.escape(q) for q in quals)})\.{re.escape(name)}\("
-            )
+            rows = spellings_by_line(text)
             for row, line in enumerate(text.split("\n")):
+                quals = sorted(rows[row], key=len, reverse=True)
+                if not quals:
+                    continue
+                pattern = re.compile(
+                    rf"(?<![\w.:])({'|'.join(re.escape(q) for q in quals)})"
+                    rf"\.{re.escape(name)}\("
+                )
                 for m in pattern.finditer(line):
                     open_at = m.end() - 1
                     depth, args, seen, i = 0, 0, False, open_at

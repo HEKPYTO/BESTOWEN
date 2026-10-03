@@ -35,3 +35,10 @@ jobs:
       # See CONTRIBUTING.md for how to run it locally against real projects.
       - name: Test
         run: cargo test --locked
+
+      # The checker scripts carry logic that no Rust test covers -- a
+      # per-module alias map, a vacuous-pass guard. `--selftest` needs no corpus,
+      # so it runs here rather than only when someone has an Elixir tree to hand.
+      - name: Script self-tests
+        run: |
+          python3 scripts/recall_check.py --selftest
