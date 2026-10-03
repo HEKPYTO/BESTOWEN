@@ -322,6 +322,70 @@ fn opening_broken_code_publishes_a_diagnostic() {
 /// it decides whether it is meaningful; `spec/testing.md` says timings are
 /// measured and published rather than gated. An assert here would fail on any
 /// loaded CI runner and teach everyone to ignore it.
+/// The product promise, end to end: a file that does not compile must still
+/// be served.
+///
+/// The corpus sweep proves the parser loses no byte and invents no definition
+/// on a broken file; this proves the *server* keeps answering. A parser that
+/// survives a syntax error and a server that hangs on one are different
+/// failures, and only the second one reaches an editor.
+#[test]
+fn a_broken_file_is_still_served() {
+    let root = fixture("broken");
+    let broken = root.join("lib/broken.ex");
+    std::fs::write(&broken, "defmodule Broken do\n  def ((( f(x), do: x\n")
+        .expect("writing broken.ex");
+    let uri = path_to_uri(&broken.to_string_lossy());
+
+    let mut session = Session::start();
+    session.initialize(&root);
+    session.notify(
+        "textDocument/didOpen",
+        json!({"textDocument": {"uri": uri, "languageId": "elixir", "version": 1,
+                                "text": std::fs::read_to_string(&broken).unwrap()}}),
+    );
+
+    // The squiggle, so the file is genuinely unparseable rather than merely odd.
+    let published = session.wait_for("textDocument/publishDiagnostics");
+    let reported = published["params"]["diagnostics"]
+        .as_array()
+        .expect("diagnostics array");
+    assert!(
+        !reported.is_empty(),
+        "a truncated, unbalanced head must produce a diagnostic"
+    );
+
+    // And the server still answers, for the broken file and for the project.
+    let symbols = session.request(
+        11,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": uri}}),
+    );
+    assert!(
+        symbols["result"].is_array(),
+        "documentSymbol on a broken file must answer, got {symbols}"
+    );
+    assert!(
+        !symbols["result"].as_array().unwrap().is_empty(),
+        "and must still find the module around the error: {symbols}"
+    );
+
+    let other = path_to_uri(&root.join("lib/caller.ex").to_string_lossy());
+    let refs = session.request(
+        12,
+        "textDocument/references",
+        json!({"textDocument": {"uri": other}, "position": {"line": 2, "character": 17},
+               "context": {"includeDeclaration": false}}),
+    );
+    // `result` being null is an answer -- this position does not resolve. What
+    // must not happen is no answer at all, which is what a parser that gives up
+    // looks like from inside an editor.
+    assert!(
+        refs.get("result").is_some() && refs["error"].is_null(),
+        "references must answer while another file is broken, got {refs}"
+    );
+}
+
 #[test]
 fn reports_the_warm_path_after_a_one_character_edit() {
     let root = fixture("warm");
