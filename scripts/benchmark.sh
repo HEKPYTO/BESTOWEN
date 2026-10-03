@@ -238,7 +238,10 @@ else
     # Matched on the numbers rather than on the sentence around them: this
     # test is expected to fail its own bar, so both the printout and the
     # assertion message carry the figure.
-    PARITY=$(cargo test --test differential -- --ignored --nocapture 2>&1 \
+    # No `--ignored`: this test carries a plain `#[test]`, so filtering on
+    # ignored tests ran zero of them and the step always reported
+    # "NOT MEASURED". It was un-ignored when the fixture reached its bar.
+    PARITY=$(cargo test --test differential -- --nocapture 2>&1 \
         | grep -E 'full result set:|spec-defined:|expert answered')
     echo "$PARITY" | sed 's/^/  /'
     [ -n "$PARITY" ] || { echo "  NOT MEASURED: the differential test printed no parity line"; LSP_STATUS=2; }
