@@ -320,8 +320,13 @@ impl Server {
         slot.indexes.replace(at, index.clone(), &new_tree);
         let defines = slot.indexes.defines();
         slot.references.remove_file(path);
+        let scope = features::FileScope {
+            defines: &defines,
+            here: &here,
+            into: &into,
+        };
         slot.references
-            .add_file(path, &new_src, &new_tree, &index, &defines, &here, &into);
+            .add_file(path, &new_src, &new_tree, &index, &scope);
         slot.facts[at] = (new_path.clone(), file_facts(&new_tree, &new_src));
         slot.workspace = Workspace::from_files(slot.facts.clone());
         *self.view.borrow_mut() = Some(slot);

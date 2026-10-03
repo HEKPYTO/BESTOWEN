@@ -221,6 +221,14 @@ struct Indexed {
     written: String,
 }
 
+/// What a bare call in one file can bind to: everything defined anywhere, the
+/// file's own modules, and what it imports.
+pub struct FileScope<'a> {
+    pub defines: &'a std::collections::HashSet<(String, String, u32)>,
+    pub here: &'a [String],
+    pub into: &'a [String],
+}
+
 impl ReferenceIndex {
     /// Resolve every call site in the workspace, once.
     pub fn build(
@@ -325,9 +333,7 @@ impl ReferenceIndex {
         src: &str,
         tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
         index: &crate::semantics::ModuleIndex,
-        defines: &std::collections::HashSet<(String, String, u32)>,
-        here: &[String],
-        into: &[String],
+        scope: &FileScope<'_>,
     ) {
         self.sources.insert(path.to_string(), src.to_string());
         let aliases = AliasTable::from_index(index);
@@ -335,7 +341,13 @@ impl ReferenceIndex {
         for call in call_sites(tree, None, None) {
             let target = match call.qualifier.as_deref() {
                 Some(q) => Some(aliases.resolve_qualified(q)),
-                None => bare_owner(here, into, defines, &call.name, call.arity),
+                None => bare_owner(
+                    scope.here,
+                    scope.into,
+                    scope.defines,
+                    &call.name,
+                    call.arity,
+                ),
             };
             let Some(target) = target else { continue };
             mine.push((target.clone(), call.name.clone(), call.arity));
