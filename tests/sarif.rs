@@ -26,11 +26,16 @@ fn check(dir: &str) -> Value {
     serde_json::from_slice(&out.stdout).expect("check emits JSON")
 }
 
-fn fixture() -> String {
+fn fixture(name: &str) -> String {
     // A tiny project written into the target directory: the test needs a real
     // directory of real files, and committing a corpus to assert on would be
     // worse than writing two modules here.
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("sarif-fixture");
+    //
+    // One directory per test. Both used to write `sarif-fixture` and remove it
+    // on entry, and cargo runs the tests in parallel threads of one binary --
+    // so one deleted the other's files while a CLI process was still reading
+    // them. That was an intermittent failure with no message worth having.
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
@@ -51,7 +56,7 @@ fn fixture() -> String {
 
 #[test]
 fn check_emits_a_sarif_2_1_0_log() {
-    let log = check(&fixture());
+    let log = check(&fixture("sarif-log"));
     assert_eq!(
         log["version"], "2.1.0",
         "SARIF requires the exact version string"
@@ -118,7 +123,7 @@ fn fail_on_error_exits_zero_when_only_notes_are_reported() {
     // The engine reports unresolved calls at Information severity, which SARIF
     // calls "note". A CI job that gates on errors must not fail on them, or
     // the first run turns every project red and nobody reads the log.
-    let dir = fixture();
+    let dir = fixture("sarif-notes");
     let out = Command::new(env!("CARGO_BIN_EXE_bestowen-cli"))
         .args(["check", &dir, "--fail-on", "error"])
         .output()
