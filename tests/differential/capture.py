@@ -20,6 +20,7 @@ import argparse
 import json
 import re
 import subprocess
+import os
 import sys
 import threading
 import time
@@ -178,6 +179,14 @@ def check_position(root, site, must_call):
 _ready = {}
 _started = {}
 
+
+# `expert` builds its reference index by shelling out to `mix deps.converge`,
+# which reaches the Hex registry over the network. With no route to hex.pm that
+# call times out after 60 s and the build never starts: `.expert/indexes` stays
+# at 0K indefinitely -- not slow, stalled. `HEX_OFFLINE=1` makes Hex converge
+# from the project's local `deps/` instead. Measured: 0K after 24 minutes
+# without it, 94,822K twenty seconds after 20 s with it.
+os.environ.setdefault("HEX_OFFLINE", "1")
 
 SETTLE_SECONDS = 25
 
