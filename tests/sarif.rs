@@ -59,6 +59,63 @@ fn fixture(name: &str) -> String {
     dir.display().to_string()
 }
 
+/// The `references` command, which exists so an answer can be read without the
+/// protocol. It is product surface, so it is in the gate rather than trusted
+/// because a script happened to use it.
+#[test]
+fn references_reports_a_call_sites_positions() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("references-fixture");
+    let lib = dir.join("lib");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&lib).expect("creating the fixture directory");
+    std::fs::write(
+        lib.join("tool.ex"),
+        "defmodule Tool do\n  def run(a), do: a\nend\n",
+    )
+    .expect("writing tool.ex");
+    // Two callers: one qualified through `alias`, one bare through `import`.
+    // `alias Tool` names the module; it does not bring `run` into scope, so a
+    // bare call needs `import` -- and the bare-through-import case is the one
+    // `references` got wrong until it read the import graph.
+    std::fs::write(
+        lib.join("caller.ex"),
+        "defmodule Caller do\n  alias Tool\n  import Tool, only: [run: 2]\n  def go(v), do: Tool.run(v)\n  def also(v), do: run(v)\nend\n",
+    )
+    .expect("writing caller.ex");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_bestowen-cli"))
+        .args([
+            "references",
+            dir.to_str().unwrap(),
+            "lib/caller.ex:3:22",
+            "--json",
+        ])
+        .output()
+        .expect("running bestowen-cli references");
+    assert!(
+        out.status.success(),
+        "references failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let found: Vec<Value> = serde_json::from_slice(&out.stdout).expect("a JSON array of positions");
+    assert!(
+        found
+            .iter()
+            .any(|h| h["file"] == "lib/caller.ex" && h["line"] == 3),
+        "the qualified caller must be reported: {found:?}"
+    );
+    assert!(
+        found
+            .iter()
+            .any(|h| h["file"] == "lib/caller.ex" && h["line"] == 4),
+        "the bare caller through `import`-style aliasing must be reported: {found:?}"
+    );
+    assert!(
+        !found.iter().any(|h| h["file"] == "lib/tool.ex"),
+        "the declaration is not a reference: {found:?}"
+    );
+}
+
 #[test]
 fn check_emits_a_sarif_2_1_0_log() {
     let log = check(&fixture("sarif-log"));

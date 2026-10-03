@@ -111,6 +111,13 @@ def main() -> int:
         f"probes checked: {probes}   unresolved: {unprobed}   "
         f"no target: {skipped}   unjustified positions: {bad}"
     )
+    if probes == 0:
+        # A run that checked nothing must not read as a pass. `corpus.rs` was
+        # rewritten for exactly this: it reports `skipped` rather than returning
+        # early, because an empty set of checks and a set of passing checks look
+        # identical in a result line otherwise.
+        print("checked nothing: the sites file has no resolvable probes", file=sys.stderr)
+        return 2
     return 1 if bad else 0
 
 
