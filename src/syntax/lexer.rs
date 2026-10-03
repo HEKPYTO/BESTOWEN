@@ -669,10 +669,18 @@ impl<'a> Lexer<'a> {
                     }
                 }
             }
+            // `\0` is a complete escape on its own; `\07` and `\077` are two
+            // and three digits. Consuming a fixed two more ate the closing
+            // quote of `"\0"` and ran the string to end of line -- which is
+            // how the Elixir standard library's `File` module lost four
+            // definitions and, through them, every `normalize_modes` clause.
             b'0'..=b'7' => {
                 for _ in 0..2 {
-                    if self.bump().is_none() {
-                        return false;
+                    match self.peek() {
+                        Some(d) if (b'0'..=b'7').contains(&d) => {
+                            self.bump();
+                        }
+                        _ => break,
                     }
                 }
             }
