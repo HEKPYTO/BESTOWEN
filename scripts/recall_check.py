@@ -54,11 +54,30 @@ def selftest() -> int:
         {"id": "p", "file": "lib/caller.ex", "line": 2, "char": col,
          "target": "Tool.run/2"}
     ]}))
-    out = subprocess.run([sys.executable, __file__, str(root), str(sites)],
-                         capture_output=True, text=True)
+    def run(root_arg, sites_arg):
+        return subprocess.run([sys.executable, __file__, str(root_arg), str(sites_arg)],
+                              capture_output=True, text=True)
+
+    out = run(root, sites)
     got = out.stdout.strip()
     print(got)
-    return 0 if "found in source: 1" in got else 1
+    if "found in source: 1" not in got:
+        print("selftest: the alias leaked across modules", file=sys.stderr)
+        return 1
+
+    # And the vacuous guard this script also carries: finding nothing must not
+    # read as a pass. Without this assertion the self-test above would still be
+    # green with the guard disabled.
+    empty = root / "empty.json"
+    empty.write_text(json.dumps({"probes": []}))
+    guard = run(root, empty)
+    if guard.returncode != 2 or "found nothing" not in guard.stderr:
+        print(
+            f"selftest: an empty corpus exited {guard.returncode}, expected 2",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
 
 
 def main() -> int:

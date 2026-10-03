@@ -47,3 +47,4 @@ jobs:
           # build step.
           cargo build --release --bin bestowen-cli
           python3 scripts/recall_check.py --selftest
+          python3 scripts/verify_references.py --selftest

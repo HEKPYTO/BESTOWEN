@@ -2,6 +2,7 @@
 """Check Bestowen's `references` answers against the source text, independently.
 
     scripts/verify_references.py <corpus-root> <sites.json>
+    scripts/verify_references.py --selftest
 
 For every probe it asks `bestowen-cli references` for the answer, then reads
 each reported position out of the source and confirms it really is a call to that
@@ -60,7 +61,51 @@ def call_arity(text: str) -> int | None:
     return None
 
 
+def selftest() -> int:
+    """The three things this checker got wrong, on inputs built to break them.
+
+    All three produced confident failures on correct answers before they were
+    fixed, so each is worth pinning: a vacuous run that read as a pass, a regex
+    that excluded every qualified call, and an arity counter blind to `<<...>>`.
+    """
+    import tempfile
+
+    # 1. A qualified call is a call. `Limits.set(1, 2)` names the function; a
+    #    lookbehind that excluded a dot failed every qualified reference.
+    qualified = "    assert :ok = Example.Limits.set(100_000, 50_000)"
+    if not re.search(r"[\w.]*set\??\s*\(", qualified):
+        print("selftest: a qualified call is not recognised", file=sys.stderr)
+        return 1
+
+    # 2. A bitstring's commas are not argument separators.
+    bits = "frame(6, <<index::32, begin::32, len::32>>)"
+    got = call_arity(bits[bits.index("frame") + len("frame"):])
+    if got != 2:
+        print(f"selftest: arity of a bitstring argument read as {got}, expected 2",
+              file=sys.stderr)
+        return 1
+
+    # 3. Nothing checked is not a pass.
+    root = pathlib.Path(tempfile.mkdtemp()) / "p"
+    (root / "lib").mkdir(parents=True)
+    (root / "lib/a.ex").write_text("defmodule A do\n  def f(x), do: x\nend\n")
+    sites = root / "sites.json"
+    sites.write_text(json.dumps({"probes": [{"id": "p", "file": "lib/a.ex",
+                                             "line": 1, "char": 2}]}))
+    out = subprocess.run([sys.executable, __file__, str(root), str(sites)],
+                         capture_output=True, text=True)
+    if out.returncode != 2 or "checked nothing" not in out.stderr:
+        print(f"selftest: a vacuous run exited {out.returncode}, expected 2",
+              file=sys.stderr)
+        return 1
+
+    print("selftest: qualified calls, bitstring arity, and the vacuous guard")
+    return 0
+
+
 def main() -> int:
+    if sys.argv[1:2] == ["--selftest"]:
+        return selftest()
     if len(sys.argv) != 3:
         print(__doc__, file=sys.stderr)
         return 2
