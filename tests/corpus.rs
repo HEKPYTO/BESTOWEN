@@ -791,12 +791,11 @@ fn reports_semantic_diagnostics() {
     // Every "does not define X/N" finding must sit on a line whose text
     // actually contains that call.
     //
-    // `LineIndex::line_col` returns a 1-based line and SARIF regions are
-    // 1-based, so the CLI added one and every published finding landed on the
-    // line *below* the call -- an editor squiggle under `end`. Nothing else
-    // caught it: the counts were right, the messages were right, and the
-    // corpus test threw the paths away precisely so it could assert on
-    // findings alone.
+    // This pins the engine's own line. It cannot catch the CLI adding one again
+    // on the way out -- that is a different layer, and `tests/cli.rs` drives the
+    // binary to check it. Both layers were wrong at once: the engine was right
+    // here while the published SARIF sat a line below the call, an editor
+    // squiggle under `end`.
     let mut misplaced = Vec::new();
     for (path, d) in &found {
         let Some(before) = d.message.split("does not define ").nth(1) else {
@@ -813,7 +812,7 @@ fn reports_semantic_diagnostics() {
         };
         if !line.contains(name) {
             misplaced.push(format!(
-                "{path}:{0}: names {name} but reads {line:?}",
+                "{path}:{}: names {name} but reads {line:?}",
                 d.line
             ));
         }
