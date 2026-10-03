@@ -5,6 +5,9 @@ edition = "2021"
 rust-version = "1.98"
 description = "IDE-grade incremental semantic engine for Elixir"
 license = "Apache-2.0"
+# docs.rs derives this from the crate name, so it is not a guess about where
+# the source lives -- `repository` is, and that needs the owner's HTTPS form.
+
 # `AGENTS.md` is how this project is worked on, not how the crate is used. It
 # names internal tooling and a subagent workflow that mean nothing to anyone
 # reading the published documentation, and it was the only markdown in the
