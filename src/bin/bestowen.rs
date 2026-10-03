@@ -512,13 +512,16 @@ fn handle_notification(conn: &Connection, server: &mut Server, note: Notificatio
             // the whole workspace, and an editor opens every file on load, so
             // doing that per open made loading `ecto` take 78 s a file. The
             // workspace pass runs once, when the first request arrives.
-            let (files, workspace) = server.view();
+            //
+            // Nothing here may build the workspace view: it is O(every file),
+            // so one call per didOpen is quadratic, and on `<example_project>`'s 2,680
+            // files the server did not answer within five minutes. Parse
+            // diagnostics come from the file's own salsa input.
             server.send(
                 conn,
                 &path.to_string_lossy(),
                 &server.base_diagnostics(&path.to_string_lossy()),
             );
-            let _ = (files, workspace);
         }
         "textDocument/didChange" => {
             let Some(path) = uri_to_path(uri) else { return };
