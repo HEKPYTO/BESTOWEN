@@ -34,6 +34,12 @@ use bestowen::syntax::LineIndex;
 /// The derived workspace: source, trees, indexes, and the call-site map.
 struct View {
     files: Vec<(String, String, rowan::SyntaxNode<Bestowen>)>,
+    /// Per-file facts, so an edit re-derives one file's and not the project's.
+    ///
+    /// `file_facts` over every file cost 46 ms on `phoenix` and 77 ms on
+    /// `ecto`, which was the whole remainder of a warm edit once the indexes
+    /// were incremental.
+    facts: Vec<(String, bestowen::semantics::FileFacts)>,
     workspace: Workspace,
     indexes: features::FileIndexes,
     references: features::ReferenceIndex,
@@ -63,6 +69,8 @@ struct Server {
     /// is the expensive part. That defers the rest until something asks, and
     /// this is how "something asked" is noticed.
     unpublished: std::cell::Cell<bool>,
+    /// The file whose text changed, to be folded into the view in place.
+    pending_edit: std::cell::RefCell<Option<String>>,
 }
 
 impl Server {
@@ -73,6 +81,7 @@ impl Server {
             view: std::cell::RefCell::new(None),
             diag: std::cell::RefCell::new(None),
             unpublished: std::cell::Cell::new(false),
+            pending_edit: std::cell::RefCell::new(None),
         }
     }
 
@@ -104,13 +113,6 @@ impl Server {
     /// recomputed the workspace pass -- opening `phoenix`'s 206 files ran it
     /// 206 times, and never finished.
     fn set_text(&mut self, path: &str, text: String) {
-        // Opening a file adds it to the workspace, so every cached index is
-        // stale. Not clearing this let the reference index be built from the
-        // first file to open and stay that way for the rest of the session.
-        *self.view.borrow_mut() = None;
-        *self.diag.borrow_mut() = None;
-        self.unpublished.set(true);
-        self.unpublished.set(true);
         let new = Arc::<str>::from(text);
         match self.files.get(path).copied() {
             Some(input) => {
@@ -142,6 +144,17 @@ impl Server {
             .collect()
     }
 
+    fn facts_of(
+        &self,
+        files: &[(String, String, rowan::SyntaxNode<Bestowen>)],
+    ) -> Vec<(String, bestowen::semantics::FileFacts)> {
+        files
+            .iter()
+            .map(|(path, src, tree)| (path.clone(), file_facts(tree, src)))
+            .collect()
+    }
+
+    #[allow(dead_code)]
     fn workspace(&self, files: &[(String, String, rowan::SyntaxNode<Bestowen>)]) -> Workspace {
         Workspace::from_files(
             files
@@ -208,8 +221,25 @@ impl Server {
     }
 
     /// Record a file's text after an *edit*, discarding cached diagnostics.
+    /// A file was *opened*. The file set changed, so every cached index is
+    /// stale and must go: not clearing this let the reference index be built
+    /// from the first file to open and stay that way for the session.
+    fn set_opened(&mut self, path: &str, text: String) {
+        self.set_text(path, text);
+        *self.view.borrow_mut() = None;
+        *self.diag.borrow_mut() = None;
+        self.unpublished.set(true);
+    }
+
+    /// A file was *edited*. The file set is unchanged and the view stays: the
+    /// next request folds this one file back in rather than re-deriving the
+    /// project. Rebuilding the `phoenix` view per keystroke cost 246 ms against
+    /// a 50 ms bar, and nothing was gained by it.
     fn set_text_edited(&mut self, path: &str, text: String) {
         self.set_text(path, text);
+        *self.diag.borrow_mut() = None;
+        *self.pending_edit.borrow_mut() = Some(path.to_string());
+        self.unpublished.set(true);
     }
 
     /// Republish every file from one workspace view.
@@ -231,17 +261,71 @@ impl Server {
     fn view_of<'a>(&'a self) -> std::cell::Ref<'a, View> {
         if self.view.borrow().is_none() {
             let files = self.snapshot();
+            let facts = self.facts_of(&files);
             let built = View {
-                workspace: self.workspace(&files),
+                workspace: Workspace::from_files(facts.clone()),
                 indexes: features::FileIndexes::build(&files),
                 references: features::ReferenceIndex::build(&files),
                 files,
+                facts,
             };
             *self.view.borrow_mut() = Some(built);
+        } else if let Some(path) = self.pending_edit.borrow_mut().take() {
+            if !self.fold_edit(&path) {
+                let files = self.snapshot();
+                let facts = self.facts_of(&files);
+                let built = View {
+                    workspace: Workspace::from_files(facts.clone()),
+                    indexes: features::FileIndexes::build(&files),
+                    references: features::ReferenceIndex::build(&files),
+                    files,
+                    facts,
+                };
+                *self.view.borrow_mut() = Some(built);
+            }
         }
         std::cell::Ref::map(self.view.borrow(), |slot| {
             slot.as_ref().expect("just built")
         })
+    }
+
+    /// Re-derive one edited file in place.
+    ///
+    /// Returns false when the file is not the one the view was built around, so
+    /// the caller falls back to a full build. A one-character edit should cost
+    /// one file's parse and resolution, not the whole project: rebuilding the
+    /// `phoenix` view took 246 ms against a 50 ms bar.
+    fn fold_edit(&self, path: &str) -> bool {
+        let files = self.snapshot();
+        // Taken out of the cell so the workspace can be rebuilt from the
+        // patched file list without borrowing `self` twice.
+        let Some(mut slot) = self.view.borrow_mut().take() else {
+            return false;
+        };
+        let Some(at) = slot.files.iter().position(|(p, _, _)| p == path) else {
+            *self.view.borrow_mut() = Some(slot);
+            return false;
+        };
+        let (new_path, new_src, new_tree) = files[at].clone();
+        let index = module_index(&new_tree, &new_src);
+        let here: Vec<String> = index.modules.iter().map(|m| m.name.clone()).collect();
+        let into: Vec<String> = index
+            .directives
+            .iter()
+            .filter(|d| d.kind == bestowen::semantics::DirectiveKind::Import)
+            .map(|d| d.target.clone())
+            .filter(|t| !t.is_empty())
+            .collect();
+        slot.files[at] = (new_path.clone(), new_src.clone(), new_tree.clone());
+        slot.indexes.replace(at, index.clone(), &new_tree);
+        let defines = slot.indexes.defines();
+        slot.references.remove_file(path);
+        slot.references
+            .add_file(path, &new_src, &new_tree, &index, &defines, &here, &into);
+        slot.facts[at] = (new_path.clone(), file_facts(&new_tree, &new_src));
+        slot.workspace = Workspace::from_files(slot.facts.clone());
+        *self.view.borrow_mut() = Some(slot);
+        true
     }
 
     fn all_semantic(
@@ -344,7 +428,7 @@ fn handle_notification(conn: &Connection, server: &mut Server, note: Notificatio
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
-            server.set_text(&path.to_string_lossy(), text);
+            server.set_opened(&path.to_string_lossy(), text);
             // Parse diagnostics for this file only. Semantic diagnostics need
             // the whole workspace, and an editor opens every file on load, so
             // doing that per open made loading `ecto` take 78 s a file. The

@@ -211,6 +211,8 @@ pub enum ReferenceKind {
 pub struct ReferenceIndex {
     by_target: std::collections::HashMap<(String, String, u32), Vec<Indexed>>,
     sources: std::collections::HashMap<String, String>,
+    /// Every target a given file contributes to, so one file can be withdrawn.
+    by_file: std::collections::HashMap<String, Vec<(String, String, u32)>>,
 }
 
 struct Indexed {
@@ -281,7 +283,72 @@ impl ReferenceIndex {
             }
         }
 
-        ReferenceIndex { by_target, sources }
+        let mut by_file: std::collections::HashMap<String, Vec<(String, String, u32)>> =
+            std::collections::HashMap::new();
+        for (target, hits) in &by_target {
+            for hit in hits {
+                by_file
+                    .entry(hit.file.clone())
+                    .or_default()
+                    .push(target.clone());
+            }
+        }
+        ReferenceIndex {
+            by_target,
+            sources,
+            by_file,
+        }
+    }
+
+    /// Withdraw one file's contribution, so a newer set can replace it.
+    pub fn remove_file(&mut self, path: &str) {
+        let Some(targets) = self.by_file.remove(path) else {
+            return;
+        };
+        for target in targets {
+            if let Some(hits) = self.by_target.get_mut(&target) {
+                hits.retain(|h| h.file != path);
+                if hits.is_empty() {
+                    self.by_target.remove(&target);
+                }
+            }
+        }
+        self.sources.remove(path);
+    }
+
+    /// Add one file's contribution, given the same resolution the full build
+    /// applies. The caller passes this file's index and its aliases so the
+    /// two paths cannot drift apart.
+    pub fn add_file(
+        &mut self,
+        path: &str,
+        src: &str,
+        tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+        index: &crate::semantics::ModuleIndex,
+        defines: &std::collections::HashSet<(String, String, u32)>,
+        here: &[String],
+        into: &[String],
+    ) {
+        self.sources.insert(path.to_string(), src.to_string());
+        let aliases = AliasTable::from_index(index);
+        let mut mine: Vec<(String, String, u32)> = Vec::new();
+        for call in call_sites(tree, None, None) {
+            let target = match call.qualifier.as_deref() {
+                Some(q) => Some(aliases.resolve_qualified(q)),
+                None => bare_owner(here, into, defines, &call.name, call.arity),
+            };
+            let Some(target) = target else { continue };
+            mine.push((target.clone(), call.name.clone(), call.arity));
+            self.by_target
+                .entry((target, call.name.clone(), call.arity))
+                .or_default()
+                .push(Indexed {
+                    file: path.to_string(),
+                    start: u32::from(call.range.start()),
+                    written: call.name.clone(),
+                });
+        }
+        self.by_file.insert(path.to_string(), mine);
     }
 
     /// Every call site naming `module.name/arity`.
@@ -955,6 +1022,49 @@ pub struct FileIndexes {
 }
 
 impl FileIndexes {
+    /// Replace one file's index, leaving the rest alone.
+    ///
+    /// A one-character edit re-derives the file that changed, not the project.
+    /// Rebuilding the whole set on every keystroke is what made a warm edit on
+    /// `phoenix` cost 246 ms against a 50 ms bar.
+    pub fn replace(
+        &mut self,
+        at: usize,
+        index: crate::semantics::ModuleIndex,
+        tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+    ) {
+        if at < self.indexes.len() {
+            self.indexes[at] = index;
+        }
+        // The tree node moved, so the old pointer must stop resolving to it.
+        let stale: Vec<usize> = self
+            .by_tree
+            .iter()
+            .filter(|(_, &i)| i == at)
+            .map(|(k, _)| *k)
+            .collect();
+        for key in stale {
+            self.by_tree.remove(&key);
+        }
+        self.by_tree.insert(tree_key(tree), at);
+    }
+
+    /// Every `(module, name, arity)` defined anywhere in the workspace.
+    ///
+    /// Rebuilt from the indexes rather than reparsing, so an incremental edit
+    /// can keep it current for the price of walking the definitions.
+    pub fn defines(&self) -> std::collections::HashSet<(String, String, u32)> {
+        let mut out = std::collections::HashSet::new();
+        for index in &self.indexes {
+            for module in &index.modules {
+                for def in &module.defs {
+                    out.insert((module.name.clone(), def.name.clone(), def.arity));
+                }
+            }
+        }
+        out
+    }
+
     pub fn build(
         files: &[(
             String,
