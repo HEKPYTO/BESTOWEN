@@ -768,19 +768,17 @@ fn reports_semantic_diagnostics() {
         trees.push((path.display().to_string(), source, tree));
     }
     let workspace = Workspace::from_files(facts);
-    // Discard the path; this test asserts on findings, not on where they came
-    // from. `check --format sarif` is the consumer of that pairing.
-    let found: Vec<LocatedDiagnostic> = semantic_diagnostics(&workspace, &trees)
-        .into_iter()
-        .map(|(_, d)| d)
-        .collect();
+    // The path is kept, not discarded: a finding that names the right function
+    // on the wrong line is still wrong, and that is exactly what shipped once.
+    // `check --format sarif` is the consumer of this pairing.
+    let found: Vec<(String, LocatedDiagnostic)> = semantic_diagnostics(&workspace, &trees);
 
     eprintln!(
         "semantic diagnostics: {} across {} files",
         found.len(),
         files.len()
     );
-    for d in found.iter().take(15) {
+    for (_, d) in found.iter().take(15) {
         eprintln!(
             "  {}:{} {} {}",
             d.line,
@@ -789,13 +787,51 @@ fn reports_semantic_diagnostics() {
             d.message
         );
     }
+
+    // Every "does not define X/N" finding must sit on a line whose text
+    // actually contains that call.
+    //
+    // `LineIndex::line_col` returns a 1-based line and SARIF regions are
+    // 1-based, so the CLI added one and every published finding landed on the
+    // line *below* the call -- an editor squiggle under `end`. Nothing else
+    // caught it: the counts were right, the messages were right, and the
+    // corpus test threw the paths away precisely so it could assert on
+    // findings alone.
+    let mut misplaced = Vec::new();
+    for (path, d) in &found {
+        let Some(before) = d.message.split("does not define ").nth(1) else {
+            continue;
+        };
+        let name = before.split_whitespace().next().unwrap_or("");
+        let name = name.split('/').next().unwrap_or(name);
+        let Ok(source) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        let Some(line) = source.lines().nth(d.line as usize - 1) else {
+            misplaced.push(format!("{path}:{} is past the end of the file", d.line));
+            continue;
+        };
+        if !line.contains(name) {
+            misplaced.push(format!(
+                "{path}:{0}: names {name} but reads {line:?}",
+                d.line
+            ));
+        }
+    }
+    assert!(
+        misplaced.is_empty(),
+        "{} finding(s) sit on a line that does not name what they report: {:?}",
+        misplaced.len(),
+        &misplaced[..misplaced.len().min(5)]
+    );
+
     // Asserted *not* to be non-empty. A linter that reports nothing on
     // correct code is doing its job; requiring findings here would reward
     // false positives. That the checks actually fire is proven by the
     // targeted unit tests beside them, which assert on known inputs.
     let duplicates = found
         .iter()
-        .filter(|d| d.message.contains("more than once"))
+        .filter(|(_, d)| d.message.contains("more than once"))
         .count();
     let unknown = found.len() - duplicates;
     eprintln!("  duplicates: {duplicates}, unknown functions: {unknown}");

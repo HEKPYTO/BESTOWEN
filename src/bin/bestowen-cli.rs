@@ -572,11 +572,16 @@ fn check_command(args: &[String]) -> Result<ExitCode, std::string::String> {
                                         .display()
                                         .to_string()
                                 },
+                                // `LineIndex::line_col` is already 1-based, and
+                                // SARIF regions are 1-based. Adding one here
+                                // again put every published finding on the line
+                                // *below* the call it names -- an editor
+                                // squiggle under `end`.
                                 "region": {
-                                    "startLine": d.line + 1,
-                                    "startColumn": d.column + 1,
-                                    "endLine": d.line + 1,
-                                    "endColumn": d.column + 1 + (d.end - d.start).max(1),
+                                    "startLine": d.line,
+                                    "startColumn": d.column,
+                                    "endLine": d.line,
+                                    "endColumn": d.column + (d.end - d.start).max(1),
                                 }
                             }
                         }]
@@ -608,8 +613,9 @@ fn check_command(args: &[String]) -> Result<ExitCode, std::string::String> {
                 .map(|(path, d)| {
                     json!({
                         "file": path,
-                        "line": d.line + 1,
-                        "column": d.column + 1,
+                        // Already 1-based; see the SARIF region above.
+                        "line": d.line,
+                        "column": d.column,
                         "severity": level(d.severity),
                         "message": d.message,
                     })
@@ -629,8 +635,8 @@ fn check_command(args: &[String]) -> Result<ExitCode, std::string::String> {
                     out,
                     "{}:{}:{}: {} {}",
                     path,
-                    d.line + 1,
-                    d.column + 1,
+                    d.line,
+                    d.column,
                     level(d.severity),
                     d.message
                 )

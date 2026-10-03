@@ -1,0 +1,105 @@
+//! End-to-end tests of the batch binary.
+//!
+//! `bestowen-cli check` publishes SARIF 2.1.0 and a JSON form that CI consumes.
+//! Both were emitting `line_col`'s already-1-based line plus one more, so every
+//! published finding sat on the line *below* the call it named -- an editor
+//! squiggle under `end`, a PR annotation on the wrong row. Nothing else caught
+//! it: the counts were right and the messages named the right function, and the
+//! corpus test asserts against the semantic layer, which was always right.
+//!
+//! So this drives the binary. The check has to be here, at the emission.
+
+use std::process::Command;
+
+/// A call on line 14 naming a function that does not exist.
+const FIXTURE: &str = "\
+defmodule Helper do
+  def run(x), do: x
+end
+
+defmodule Other do
+  def present(x), do: x
+end
+
+defmodule Caller do
+  def go do
+    # line 12
+    Helper.run(1)
+    # line 14
+    Other.missing(2)
+  end
+end
+";
+
+/// Write the fixture to a temp directory and hand back the file and the root.
+fn fixture() -> (std::path::PathBuf, std::path::PathBuf) {
+    let root = std::env::temp_dir().join("bestowen-cli-position-test");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("lib")).expect("create the fixture root");
+    let file = root.join("lib/x.ex");
+    std::fs::write(&file, FIXTURE).expect("write the fixture");
+    (root, file)
+}
+
+#[test]
+fn a_finding_is_published_on_the_line_the_call_is_on() {
+    let (root, file) = fixture();
+    let out = Command::new(env!("CARGO_BIN_EXE_bestowen-cli"))
+        .arg("check")
+        .arg(&root)
+        .arg("--format")
+        .arg("json")
+        .output()
+        .expect("run bestowen-cli check");
+
+    let text = String::from_utf8_lossy(&out.stdout);
+    let findings: Vec<serde_json::Value> = serde_json::from_str(text.trim()).unwrap_or_else(|e| {
+        panic!("check --format json did not emit JSON: {e}\n{text}");
+    });
+
+    let missing: Vec<_> = findings
+        .iter()
+        .filter(|f| {
+            f["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("missing/1")
+        })
+        .collect();
+    assert_eq!(missing.len(), 1, "expected exactly one finding: {text}");
+
+    let line = missing[0]["line"].as_u64().expect("a line number");
+    let source = std::fs::read_to_string(&file).expect("read the fixture back");
+    let reported = source.lines().nth(line as usize - 1).unwrap_or("");
+    assert!(
+        reported.contains("Other.missing(2)"),
+        "the finding claims line {line}, which reads {reported:?}; \
+         `LineIndex::line_col` is 1-based and so is this output, so adding one \
+         here points at the line below the call"
+    );
+}
+
+#[test]
+fn the_text_form_agrees_with_the_json_form() {
+    let (root, _) = fixture();
+    let run = |format: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_bestowen-cli"))
+            .arg("check")
+            .arg(&root)
+            .arg("--format")
+            .arg(format)
+            .output()
+            .expect("run bestowen-cli check");
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    let text = run("text");
+    assert!(
+        text.contains(":14:11:"),
+        "the text form should carry line 14 column 11, got {text}"
+    );
+    let json = run("json");
+    assert!(
+        json.contains("\"line\": 14"),
+        "the two forms should agree, json says {json}"
+    );
+}
