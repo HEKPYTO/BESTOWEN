@@ -889,8 +889,16 @@ impl<'a> Parser<'a> {
         }
         while !self.at(RParen) && !self.at_eof() {
             let before = self.pos;
+            // A module or definition block is a complete argument. Elixir's own
+            // tests generate a module to compile with
+            // `write_beam(defn Sample do ... end)`, and `parse_expr` has no
+            // rule for `defmodule`, so the block was swallowed as raw arguments
+            // and the module vanished from the tree -- nine stdlib files, every
+            // one a clean parse.
             if self.at_kw_key() {
                 self.parse_kw_pair();
+            } else if self.at_module_def() {
+                self.parse_module();
             } else {
                 self.parse_expr(0);
             }
@@ -1599,6 +1607,37 @@ end
                 "expected no diagnostics:\n{}",
                 src
             );
+        }
+    }
+
+    /// A `defmodule` block can be a call argument.
+    ///
+    /// Elixir's own tests generate a module to compile with
+    /// `write_beam(defn Sample do ... end)`. `parse_expr` has no `defmodule`
+    /// case, so the block was swallowed as raw arguments and the module
+    /// vanished from the tree -- nine stdlib files, every one a clean parse.
+    #[test]
+    fn a_module_block_is_a_call_argument() {
+        for (label, src, want) in [
+            (
+                "one",
+                "defmodule A do\n  test \"x\" do\n    write_beam(\n      defmodule Inner do\n        def a, do: 1\n      end\n    )\n  end\nend\n",
+                2usize,
+            ),
+            (
+                "two",
+                "defmodule B do\n  def f, do: [write_beam(\n    defmodule A1 do\n      def a, do: 1\n    end\n  ), write_beam(\n    defmodule A2 do\n      def a, do: 1\n    end\n  )]\nend\n",
+                3usize,
+            ),
+        ] {
+            let parse = parse_str(src);
+            assert_eq!(parse.diagnostics.len(), 0, "{label} produced {:?}", parse.diagnostics);
+            let modules = parse
+                .syntax
+                .descendants()
+                .filter(|n| n.kind() == SyntaxKind::Module)
+                .count();
+            assert_eq!(modules, want, "{label} lost a module");
         }
     }
 }
