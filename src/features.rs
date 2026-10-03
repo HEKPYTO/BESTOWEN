@@ -552,22 +552,35 @@ pub fn semantic_diagnostics(
     //
     // Built workspace-wide because the `use` sits in the file that *declares*
     // the module while the call is in another one.
-    let mut macro_derived: Vec<String> = Vec::new();
-    for (_, src, tree) in files {
-        let index = module_index(tree, src);
+    let mut macro_derived: std::collections::HashSet<String> = std::collections::HashSet::new();
+    //
+    // One pass builds every per-file index and both lookup sets. Asking
+    // "does module M define name/arity" by rebuilding each file's index --
+    // once per call site, over every file -- made this quadratic in a way that
+    // was invisible on a 9-file fixture: `ecto`'s 126 files took 78 s, and
+    // 50 files took 13 s while any single one took 0.11 s.
+    let indexes: Vec<crate::semantics::ModuleIndex> = files
+        .iter()
+        .map(|(_, src, tree)| module_index(tree, src))
+        .collect();
+    let mut defines: std::collections::HashSet<(String, String, u32)> =
+        std::collections::HashSet::new();
+    for index in &indexes {
         for module in &index.modules {
+            for def in &module.defs {
+                defines.insert((module.name.clone(), def.name.clone(), def.arity));
+            }
             let owns_use = index.directives.iter().any(|d| {
                 d.kind == crate::semantics::DirectiveKind::Use
-                    && nearest_module(&index, d.range).as_deref() == Some(module.name.as_str())
+                    && nearest_module(index, d.range).as_deref() == Some(module.name.as_str())
             });
             if owns_use {
-                macro_derived.push(module.name.clone());
+                macro_derived.insert(module.name.clone());
             }
         }
     }
 
-    for (path, src, tree) in files {
-        let index = module_index(tree, src);
+    for ((path, src, tree), index) in files.iter().zip(&indexes) {
         let lines = LineIndex::new(src);
 
         // A name defined twice under different visibility is always a bug:
@@ -603,7 +616,7 @@ pub fn semantic_diagnostics(
         // A call into a module we have indexed, naming a function it does not
         // declare. Restricted to known modules precisely so this cannot fire
         // on a dependency we have not read.
-        let aliases = AliasTable::from_index(&index);
+        let aliases = AliasTable::from_index(index);
 
         for call in all_call_sites(tree) {
             let Some(qualifier) = call.qualifier.as_deref() else {
@@ -613,10 +626,10 @@ pub fn semantic_diagnostics(
             if !workspace.declares(&target) {
                 continue;
             }
-            if macro_derived.iter().any(|m| m == &target) {
+            if macro_derived.contains(&target) {
                 continue;
             }
-            if !workspace_has(workspace, files, &target, &call.name, call.arity) {
+            if !defines.contains(&(target.clone(), call.name.clone(), call.arity)) {
                 let (line, column) = lines.line_col(src, u32::from(call.range.start()) as usize);
                 out.push((
                     path.clone(),
@@ -662,23 +675,6 @@ fn nearest_module(index: &ModuleIndex, offset: TextRange) -> Option<String> {
 }
 
 /// Whether any indexed file declares `module`'s `name/arity`.
-fn workspace_has(
-    workspace: &Workspace,
-    files: &[(
-        String,
-        String,
-        rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
-    )],
-    module: &str,
-    name: &str,
-    arity: u32,
-) -> bool {
-    workspace.declares(module)
-        && files
-            .iter()
-            .any(|(_, src, tree)| module_index(tree, src).find(module, name, arity).is_some())
-}
-
 /// Every call site in a file, whatever the name.
 fn all_call_sites(tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>) -> Vec<CallSite> {
     let mut out = Vec::new();
