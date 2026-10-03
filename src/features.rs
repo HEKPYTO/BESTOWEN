@@ -224,7 +224,13 @@ struct Indexed {
 /// What a bare call in one file can bind to: everything defined anywhere, the
 /// file's own modules, and what it imports.
 pub struct FileScope<'a> {
-    pub defines: &'a std::collections::HashSet<(String, String, u32)>,
+    /// The workspace's definitions, queried in place.
+    ///
+    /// Not a flattened copy: building one clones every module name and every
+    /// definition name in the workspace, which on a 120-file project is
+    /// thousands of `String` allocations -- per keystroke, for a question the
+    /// index already answers in place.
+    pub defines: &'a FileIndexes,
     pub here: &'a [String],
     pub into: &'a [String],
 }
@@ -239,8 +245,9 @@ impl ReferenceIndex {
         )],
     ) -> Self {
         // Pass one: what exists, and where.
-        let mut defines: std::collections::HashSet<(String, String, u32)> =
-            std::collections::HashSet::new();
+        // One structure for both passes, so the reference index and the
+        // resolver cannot disagree about what the workspace defines.
+        let pre = FileIndexes::build(files);
         let mut locals: std::collections::HashMap<String, Vec<String>> =
             std::collections::HashMap::new();
         let mut imports: std::collections::HashMap<String, Vec<String>> =
@@ -252,9 +259,6 @@ impl ReferenceIndex {
             let here = locals.entry(path.clone()).or_default();
             for module in &index.modules {
                 here.push(module.name.clone());
-                for def in &module.defs {
-                    defines.insert((module.name.clone(), def.name.clone(), def.arity));
-                }
             }
             let into = imports.entry(path.clone()).or_default();
             for directive in &index.directives {
@@ -277,7 +281,7 @@ impl ReferenceIndex {
             for call in call_sites(tree, None, None) {
                 let target = match call.qualifier.as_deref() {
                     Some(q) => Some(aliases.resolve_qualified(q)),
-                    None => bare_owner(&here, &into, &defines, &call.name, call.arity),
+                    None => bare_owner(&here, &into, &pre, &call.name, call.arity),
                 };
                 let Some(target) = target else { continue };
                 by_target
@@ -413,22 +417,19 @@ impl ReferenceIndex {
 fn bare_owner(
     here: &[String],
     into: &[String],
-    defines: &std::collections::HashSet<(String, String, u32)>,
+    defines: &FileIndexes,
     name: &str,
     arity: u32,
 ) -> Option<String> {
-    if here
-        .iter()
-        .any(|m| defines.contains(&(m.clone(), name.to_string(), arity)))
-    {
+    if here.iter().any(|m| defines.defines(m, name, arity)) {
         return here
             .iter()
-            .find(|m| defines.contains(&((*m).clone(), name.to_string(), arity)))
+            .find(|m| defines.defines(m, name, arity))
             .cloned();
     }
     into.iter()
         .rev()
-        .find(|m| defines.contains(&((**m).clone(), name.to_string(), arity)))
+        .find(|m| defines.defines(m, name, arity))
         .cloned()
 }
 
@@ -1264,21 +1265,6 @@ impl FileIndexes {
             .get(module)
             .and_then(|names| names.get(name))
             .is_some_and(|arities| arities.contains(&arity))
-    }
-
-    /// The whole set, for callers judging a bare call against every definition.
-    /// The whole set, flattened, for callers judging a bare call against every
-    /// definition. Built on demand -- only the incremental edit path needs it.
-    pub fn define_set(&self) -> std::collections::HashSet<(String, String, u32)> {
-        let mut out = std::collections::HashSet::new();
-        for (module, names) in &self.defines {
-            for (name, arities) in names {
-                for arity in arities {
-                    out.insert((module.clone(), name.clone(), *arity));
-                }
-            }
-        }
-        out
     }
 
     pub fn build(

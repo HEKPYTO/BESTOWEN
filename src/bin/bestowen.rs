@@ -333,9 +333,8 @@ impl Server {
         slot.files[at] = (new_path.clone(), new_src.clone(), new_tree.clone());
         slot.indexes.replace(at, index.clone(), &new_tree);
         slot.references.remove_file(path);
-        let defines = slot.indexes.define_set();
         let scope = features::FileScope {
-            defines: &defines,
+            defines: &slot.indexes,
             here: &here,
             into: &into,
         };
