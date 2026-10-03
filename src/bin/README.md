@@ -1,0 +1,60 @@
+# `src/bin`
+
+The two binaries. Neither is a project dependency and neither is in the crate's
+public API; both are thin over `bestowen::` and `bestowen::features`.
+
+## `bestowen` — the LSP server
+
+`bestowen --stdio`, speaking LSP 3.17 over stdin and stdout.
+
+| Method | Answered by |
+|---|---|
+| `initialize`, `shutdown` | capability table; `referencesProvider`, `hoverProvider`, `documentSymbolProvider` |
+| `textDocument/didOpen`, `didChange`, `didSave`, `didClose` | `Server` state, then `publishDiagnostics` |
+| `textDocument/references` | `features::revalidate`'s index, not a scan |
+| `textDocument/definition` | `features::definition_target_in` |
+| `textDocument/hover` | signature plus the first line of `@doc` |
+| `textDocument/documentSymbol` | `features::document_symbols` |
+
+### The cache, and when it is dropped
+
+A `View` holds the file snapshot, the `Workspace`, the per-file `ModuleIndex`
+set and the `ReferenceIndex`. It is built once, lazily, on the first request
+after the file set changes, and folded rather than rebuilt on an edit.
+
+Everything derived from it expires together, because the one way to be wrong
+here is to keep part of it:
+
+- **Opening a file** adds to the file set, so the view is dropped.
+- **Editing a file** leaves the set alone. The edit is recorded and folded in by
+  `fold_edit` on the next request.
+- **Diagnostics** are revalidated for the edited file alone, guarded by a
+  fingerprint over the workspace's definitions and `use`-derived modules. If that
+  moved, the whole workspace is re-checked, because then it genuinely might
+  have.
+
+Dropping the view on an edit was a 246 ms cost per keystroke. Not dropping it on
+an open left the index built from the first file to open for the rest of the
+session — a wrong answer delivered faster, which is worse.
+
+### One bug worth remembering
+
+`didOpen` once called `view()` and discarded the result. One call per opened
+file is quadratic, and a project of 2,680 files did not answer within five
+minutes. The dead call is the kind a reader skips past.
+
+## `bestowen-cli` — one-shot commands
+
+| Command | What it does |
+|---|---|
+| `bestowen-cli parse <file>` | The tree, as indented text, or the diagnostics |
+| `bestowen-cli index <dir>` | The module table; `--json` for the machine form |
+| `bestowen-cli check <dir>` | Semantic diagnostics as SARIF 2.1.0, `--fail-on-error` for CI |
+
+`index` is also the project's population oracle: `bestowen-cli index --json
+<root> | jq .files` reports how many files its own collector walked, with the
+exclusions (`.git`, `deps`, `_build`, `node_modules`, `.elixir_ls`, `.muse`,
+`worktrees`) applied. Any latency figure should be checked against it. A
+hand-written walk that skipped only `_build` and `deps` counted 2,680 files for
+a project whose source is 120, because `.muse` holds agent worktrees with
+byte-identical copies.
