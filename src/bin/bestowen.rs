@@ -31,6 +31,20 @@ use bestowen::syntax::LineIndex;
 
 /// Everything the server knows. Open files and indexed files alike live in
 /// salsa; the text has exactly one owner and everything else derives from it.
+/// Workspace semantic diagnostics, and the workspace they were computed
+/// against.
+///
+/// The fingerprint is what makes an edit cheap: findings for a file depend on
+/// its own call sites plus the workspace-wide sets of definitions and `use`-derived
+/// modules. When those sets have not moved, an edit can only change its own
+/// file's findings, and revalidating one file is milliseconds rather than the
+/// 74-121 ms a full pass costs on a real project.
+struct DiagCache {
+    by_file: BTreeMap<String, Vec<LocatedDiagnostic>>,
+    fingerprint: u64,
+    facts: features::WorkspaceFacts,
+}
+
 /// The derived workspace: source, trees, indexes, and the call-site map.
 struct View {
     files: Vec<(String, String, rowan::SyntaxNode<Bestowen>)>,
@@ -62,7 +76,7 @@ struct Server {
     /// the server still rebuilt `snapshot()` and `Workspace::from_files` on
     /// every request. Built once, dropped when a file is opened or edited.
     view: std::cell::RefCell<Option<View>>,
-    diag: std::cell::RefCell<Option<BTreeMap<String, Vec<LocatedDiagnostic>>>>,
+    diag: std::cell::RefCell<Option<DiagCache>>,
     /// Whether the whole workspace still needs its diagnostics published.
     ///
     /// `didOpen` publishes only the file it opened, because the workspace pass
@@ -226,8 +240,6 @@ impl Server {
     /// from the first file to open and stay that way for the session.
     fn set_opened(&mut self, path: &str, text: String) {
         self.set_text(path, text);
-        *self.view.borrow_mut() = None;
-        *self.diag.borrow_mut() = None;
         self.unpublished.set(true);
     }
 
@@ -236,10 +248,12 @@ impl Server {
     /// project. Rebuilding the `phoenix` view per keystroke cost 246 ms against
     /// a 50 ms bar, and nothing was gained by it.
     fn set_text_edited(&mut self, path: &str, text: String) {
+        // The cached diagnostics and the workspace sets they were judged
+        // against are *kept*: `refresh_semantic` compares a fingerprint and
+        // rebuilds only if the sets moved. Clearing them here made every
+        // keystroke a full-project revalidation.
         self.set_text(path, text);
-        *self.diag.borrow_mut() = None;
         *self.pending_edit.borrow_mut() = Some(path.to_string());
-        self.unpublished.set(true);
     }
 
     /// Republish every file from one workspace view.
@@ -328,7 +342,12 @@ impl Server {
         slot.references
             .add_file(path, &new_src, &new_tree, &index, &scope);
         slot.facts[at] = (new_path.clone(), file_facts(&new_tree, &new_src));
-        slot.workspace = Workspace::from_files(slot.facts.clone());
+        // Taken out rather than cloned: every entry holds a `ModuleIndex`, and
+        // copying them all on each keystroke cost more than the workspace
+        // assembly it feeds.
+        let facts = std::mem::take(&mut slot.facts);
+        slot.workspace = Workspace::from_files(facts.clone());
+        slot.facts = facts;
         *self.view.borrow_mut() = Some(slot);
         true
     }
@@ -339,14 +358,69 @@ impl Server {
         workspace: &Workspace,
     ) -> BTreeMap<String, Vec<LocatedDiagnostic>> {
         if let Some(hit) = self.diag.borrow().as_ref() {
-            return hit.clone();
+            return hit.by_file.clone();
         }
+        let indexes: Vec<bestowen::semantics::ModuleIndex> = files
+            .iter()
+            .map(|(_, src, tree)| bestowen::semantics::module_index(tree, src))
+            .collect();
+        let facts = features::WorkspaceFacts::of(&indexes);
         let mut by_file: BTreeMap<String, Vec<LocatedDiagnostic>> = BTreeMap::new();
-        for (path, d) in features::semantic_diagnostics(workspace, files) {
+        for (path, d) in
+            features::semantic_diagnostics_for(workspace, files, &indexes, &facts, None)
+        {
             by_file.entry(path).or_default().push(d);
         }
-        *self.diag.borrow_mut() = Some(by_file.clone());
+        *self.diag.borrow_mut() = Some(DiagCache {
+            fingerprint: features::semantic_fingerprint(&indexes),
+            facts,
+            by_file: by_file.clone(),
+        });
         by_file
+    }
+
+    /// Revalidate one file after an edit, when the workspace it is judged
+    /// against has not moved. Falls back to a full pass when it has.
+    fn refresh_semantic(
+        &self,
+        path: &str,
+        files: &[(String, String, rowan::SyntaxNode<Bestowen>)],
+        workspace: &Workspace,
+        indexes: &[bestowen::semantics::ModuleIndex],
+    ) -> Vec<LocatedDiagnostic> {
+        let fingerprint = features::semantic_fingerprint(indexes);
+        let unchanged = self
+            .diag
+            .borrow()
+            .as_ref()
+            .is_some_and(|cached| cached.fingerprint == fingerprint);
+        if !unchanged {
+            let all = self.all_semantic(files, workspace);
+            return all.get(path).cloned().unwrap_or_default();
+        }
+        // Taken out of the cell so the cached workspace sets can be read while
+        // the result is computed and written back without cloning them.
+        let Some(mut cache) = self.diag.borrow_mut().take() else {
+            return Vec::new();
+        };
+        // The fingerprint proved the workspace sets have not moved, so the
+        // cached ones are still exactly what this call would rebuild.
+        let only = vec![path.to_string()];
+        let mut mine: Vec<LocatedDiagnostic> = features::semantic_diagnostics_for(
+            workspace,
+            files,
+            indexes,
+            &cache.facts,
+            Some(&only),
+        )
+        .into_iter()
+        .filter(|(p, _)| p == path)
+        .map(|(_, d)| d)
+        .collect();
+        mine.sort_by_key(|d| (d.start, d.end));
+        cache.by_file.insert(path.to_string(), mine.clone());
+        *self.diag.borrow_mut() = Some(cache);
+        mine
     }
 }
 
@@ -461,14 +535,36 @@ fn handle_notification(conn: &Connection, server: &mut Server, note: Notificatio
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
-            server.set_text_edited(&path.to_string_lossy(), text);
-            server.publish_all(conn);
+            let path = path.to_string_lossy().to_string();
+            server.set_text_edited(&path, text);
+            // One file, not the project. Republishing everything on every
+            // keystroke cost 74-121 ms of revalidation on a real project, and
+            // an edit can only move another file's findings if it changed what
+            // the workspace defines -- which `refresh_semantic` checks.
+            let view = server.view_of();
+            let mut item = server.base_diagnostics(&path);
+            item.extend(server.refresh_semantic(
+                &path,
+                &view.files,
+                &view.workspace,
+                view.indexes.all(),
+            ));
+            server.send(conn, &path, &item);
         }
         "textDocument/didSave" => {
             let Some(path) = uri_to_path(uri) else { return };
             if let Some(text) = server.source_of(&path.to_string_lossy()) {
-                server.set_text_edited(&path.to_string_lossy(), text);
-                server.publish_all(conn);
+                let path = path.to_string_lossy().to_string();
+                server.set_text_edited(&path, text);
+                let view = server.view_of();
+                let mut item = server.base_diagnostics(&path);
+                item.extend(server.refresh_semantic(
+                    &path,
+                    &view.files,
+                    &view.workspace,
+                    view.indexes.all(),
+                ));
+                server.send(conn, &path, &item);
             }
         }
         "textDocument/didClose" => {

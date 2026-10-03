@@ -774,6 +774,102 @@ pub fn semantic_diagnostics(
         rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
     )],
 ) -> Vec<(String, LocatedDiagnostic)> {
+    let indexes: Vec<crate::semantics::ModuleIndex> = files
+        .iter()
+        .map(|(_, src, tree)| module_index(tree, src))
+        .collect();
+    let facts = WorkspaceFacts::of(&indexes);
+    semantic_diagnostics_for(workspace, files, &indexes, &facts, None)
+}
+
+/// The two workspace-wide sets every file's semantic findings are judged
+/// against: everything defined anywhere, and the modules a `use` may generate.
+///
+/// Derived once per workspace state and reused across edits. Rebuilding them
+/// allocated a `String` per definition on every keystroke and was the largest
+/// remaining cost in an edit.
+pub struct WorkspaceFacts {
+    pub defines: std::collections::HashSet<(String, String, u32)>,
+    pub macro_derived: std::collections::HashSet<String>,
+}
+
+impl WorkspaceFacts {
+    pub fn of(indexes: &[crate::semantics::ModuleIndex]) -> Self {
+        let mut defines = std::collections::HashSet::new();
+        let mut macro_derived = std::collections::HashSet::new();
+        for index in indexes {
+            for module in &index.modules {
+                for def in &module.defs {
+                    defines.insert((module.name.clone(), def.name.clone(), def.arity));
+                }
+                let owns_use = index.directives.iter().any(|d| {
+                    d.kind == crate::semantics::DirectiveKind::Use
+                        && nearest_module(index, d.range).as_deref() == Some(module.name.as_str())
+                });
+                if owns_use {
+                    macro_derived.insert(module.name.clone());
+                }
+            }
+        }
+        WorkspaceFacts {
+            defines,
+            macro_derived,
+        }
+    }
+}
+
+/// What every file's semantic findings depend on besides the file itself: the
+/// set of definitions anywhere in the workspace, and the set of modules whose
+/// contents a `use` may generate.
+///
+/// Two edits with the same fingerprint cannot change each other's findings, so
+/// the editor can revalidate one file instead of the project. It walks the
+/// indexes, which are already built, and parses nothing.
+pub fn semantic_fingerprint(indexes: &[crate::semantics::ModuleIndex]) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    // Hashed in traversal order, which is already deterministic for a given
+    // file list, and without copying any name. Sorting per file and cloning
+    // every name made this the largest cost in an edit -- more than the
+    // findings it guards.
+    for index in indexes {
+        index.modules.len().hash(&mut hasher);
+        for module in &index.modules {
+            module.name.hash(&mut hasher);
+            module.defs.len().hash(&mut hasher);
+            for def in &module.defs {
+                def.name.hash(&mut hasher);
+                def.arity.hash(&mut hasher);
+                std::mem::discriminant(&def.kind).hash(&mut hasher);
+            }
+        }
+        index.directives.len().hash(&mut hasher);
+        for directive in &index.directives {
+            std::mem::discriminant(&directive.kind).hash(&mut hasher);
+            directive.target.hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
+/// `only` restricts the *reporting* to those paths while still computing the
+/// workspace-wide sets every file's findings depend on.
+///
+/// A one-character edit revalidates one file; that is only sound when the
+/// sets it is judged against have not moved, which is what
+/// [`semantic_fingerprint`] is for.
+pub fn semantic_diagnostics_for(
+    workspace: &Workspace,
+    files: &[(
+        String,
+        String,
+        rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+    )],
+    indexes: &[crate::semantics::ModuleIndex],
+    facts: &WorkspaceFacts,
+    only: Option<&[String]>,
+) -> Vec<(String, LocatedDiagnostic)> {
     let mut out: Vec<(String, LocatedDiagnostic)> = Vec::new();
 
     // Modules whose contents may be macro-generated. `use Ecto.Repo` defines
@@ -784,35 +880,10 @@ pub fn semantic_diagnostics(
     //
     // Built workspace-wide because the `use` sits in the file that *declares*
     // the module while the call is in another one.
-    let mut macro_derived: std::collections::HashSet<String> = std::collections::HashSet::new();
-    //
-    // One pass builds every per-file index and both lookup sets. Asking
-    // "does module M define name/arity" by rebuilding each file's index --
-    // once per call site, over every file -- made this quadratic in a way that
-    // was invisible on a 9-file fixture: `ecto`'s 126 files took 78 s, and
-    // 50 files took 13 s while any single one took 0.11 s.
-    let indexes: Vec<crate::semantics::ModuleIndex> = files
-        .iter()
-        .map(|(_, src, tree)| module_index(tree, src))
-        .collect();
-    let mut defines: std::collections::HashSet<(String, String, u32)> =
-        std::collections::HashSet::new();
-    for index in &indexes {
-        for module in &index.modules {
-            for def in &module.defs {
-                defines.insert((module.name.clone(), def.name.clone(), def.arity));
-            }
-            let owns_use = index.directives.iter().any(|d| {
-                d.kind == crate::semantics::DirectiveKind::Use
-                    && nearest_module(index, d.range).as_deref() == Some(module.name.as_str())
-            });
-            if owns_use {
-                macro_derived.insert(module.name.clone());
-            }
+    for ((path, src, tree), index) in files.iter().zip(indexes.iter()) {
+        if only.is_some_and(|paths| !paths.iter().any(|p| p == path)) {
+            continue;
         }
-    }
-
-    for ((path, src, tree), index) in files.iter().zip(&indexes) {
         let lines = LineIndex::new(src);
 
         // A name defined twice under different visibility is always a bug:
@@ -858,10 +929,13 @@ pub fn semantic_diagnostics(
             if !workspace.declares(&target) {
                 continue;
             }
-            if macro_derived.contains(&target) {
+            if facts.macro_derived.contains(&target) {
                 continue;
             }
-            if !defines.contains(&(target.clone(), call.name.clone(), call.arity)) {
+            if !facts
+                .defines
+                .contains(&(target.clone(), call.name.clone(), call.arity))
+            {
                 let (line, column) = lines.line_col(src, u32::from(call.range.start()) as usize);
                 out.push((
                     path.clone(),
@@ -1059,6 +1133,11 @@ impl FileIndexes {
             self.by_tree.remove(&key);
         }
         self.by_tree.insert(tree_key(tree), at);
+    }
+
+    /// The per-file indexes, for callers that already hold this set.
+    pub fn all(&self) -> &[crate::semantics::ModuleIndex] {
+        &self.indexes
     }
 
     /// Every `(module, name, arity)` defined anywhere in the workspace.
@@ -1300,6 +1379,64 @@ mod tests {
             .map(|c| c.name.as_str())
             .collect();
         assert_eq!(fields, ["name", "age"]);
+    }
+
+    /// A file asked for alone must get exactly what the full pass would say.
+    ///
+    /// The editor revalidates one file per keystroke instead of the project,
+    /// and that is only sound if restricting the report to one path changes
+    /// nothing about it. Compared per file, not in total: the totals would
+    /// agree while every individual file disagreed.
+    #[test]
+    fn a_restricted_pass_agrees_with_the_whole_workspace() {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differential/fixture");
+        let mut files = Vec::new();
+        let mut stack = vec![root.clone()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|e| e == "ex" || e == "exs") {
+                    let src = std::fs::read_to_string(&p).unwrap();
+                    files.push((
+                        p.to_string_lossy().to_string(),
+                        src.clone(),
+                        parse_str(&src).syntax,
+                    ));
+                }
+            }
+        }
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        let indexes: Vec<crate::semantics::ModuleIndex> = files
+            .iter()
+            .map(|(_, src, tree)| crate::semantics::module_index(tree, src))
+            .collect();
+        let facts = WorkspaceFacts::of(&indexes);
+        let ws = crate::semantics::Workspace::from_files(
+            files
+                .iter()
+                .map(|(p, s, t)| (p.clone(), crate::semantics::file_facts(t, s)))
+                .collect(),
+        );
+
+        let whole = semantic_diagnostics_for(&ws, &files, &indexes, &facts, None);
+        for (path, _, _) in &files {
+            let only = vec![path.clone()];
+            let one = semantic_diagnostics_for(&ws, &files, &indexes, &facts, Some(&only));
+            let key = |v: Vec<(String, crate::features::LocatedDiagnostic)>| -> Vec<(String, u32, String)> {
+                v.into_iter().map(|(p, d)| (p, d.start, d.message)).collect()
+            };
+            let expected: Vec<_> = key(whole.clone())
+                .into_iter()
+                .filter(|(p, _, _)| p == path)
+                .collect();
+            assert_eq!(key(one), expected, "{path}: restricted pass disagrees");
+        }
     }
 
     /// The index must answer exactly what the scan answers.
