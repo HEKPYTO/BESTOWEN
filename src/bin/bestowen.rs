@@ -190,6 +190,19 @@ impl Server {
             self.publish(conn, path, &files, &workspace);
         }
     }
+
+    /// Publish one file's diagnostics.
+    ///
+    /// `didOpen` carries the content an editor already had on disk, so opening
+    /// a file cannot change what any *other* file resolves to. Republishing the
+    /// whole workspace on every open made a cold start on a real project
+    /// unusable: one diagnostics pass over `ecto`'s 126 files takes 78 s, and
+    /// opening N files repeated it N times. `didChange` is the event that
+    /// genuinely can move another file's diagnostics, and it still goes wide.
+    fn publish_one(&self, conn: &Connection, path: &str) {
+        let (files, workspace) = self.view();
+        self.publish(conn, path, &files, &workspace);
+    }
 }
 
 fn severity_code(severity: features::Severity) -> u8 {
@@ -276,9 +289,12 @@ fn handle_notification(conn: &Connection, server: &mut Server, note: Notificatio
                 .unwrap_or_default()
                 .to_string();
             server.set_text(&path.to_string_lossy(), text);
-            // Workspace-wide, not per file: a rename or an alias change in one
-            // file can change what another file resolves to.
-            server.publish_all(conn);
+            // This file only. The workspace-wide sweep below is right for
+            // `didChange`, where an edit really can move another file's
+            // resolution, but an editor opens every file in a project on load.
+            // Publishing the workspace on each open turned a 9-file fixture into
+            // milliseconds and a 126-file project into 78 s per file opened.
+            server.publish_one(conn, &path.to_string_lossy());
         }
         "textDocument/didChange" => {
             let Some(path) = uri_to_path(uri) else { return };

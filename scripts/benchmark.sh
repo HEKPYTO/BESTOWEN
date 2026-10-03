@@ -37,6 +37,15 @@ ORACLE=tests/differential/expert-oracle.json
 PROBES=${PROBES:-30}
 REPEATS=${REPEATS:-15}
 COLD_N=${COLD_N:-3}
+# `expert`'s server start shells out to `mix deps.converge`, which reaches the
+# Hex registry. With no route to hex.pm that call times out after 60 s *per
+# dependency*, so on any real corpus the script printed the corpus header and
+# then stalled without printing a row for either tool -- which reads as a broken
+# benchmark and is not one. `HEX_OFFLINE=1` makes Hex converge from the
+# project's local `deps/`. Measured: index 0K after 24 minutes becomes 94,822K
+# in 20 s.
+export HEX_OFFLINE="${HEX_OFFLINE:-1}"
+
 RUN_PARITY=yes
 ARTIFACTS=${ARTIFACTS:-/tmp/bestowen-benchmark}
 TIMEOUT=${TIMEOUT:-600}
