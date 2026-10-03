@@ -135,8 +135,13 @@ fn path_to_uri(path: &str) -> String {
 }
 
 /// A two-file project where one file calls into the other.
-fn fixture() -> PathBuf {
-    let root = std::env::temp_dir().join(format!("bestowen-lsp-{}", std::process::id()));
+fn fixture(name: &str) -> PathBuf {
+    // One directory per test, for the same reason the SARIF fixtures are: the
+    // tests run in parallel threads of one binary, and a shared path means one
+    // test removes another's files while the server is reading them. That is an
+    // intermittent failure with no message worth having, so the path is never
+    // shared again.
+    let root = std::env::temp_dir().join(format!("bestowen-lsp-{}-{name}", std::process::id()));
     let lib = root.join("lib");
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&lib).expect("creating the fixture directory");
@@ -156,7 +161,7 @@ fn fixture() -> PathBuf {
 
 #[test]
 fn the_server_answers_the_four_features() {
-    let root = fixture();
+    let root = fixture("features");
     let mut session = Session::start();
 
     // 1. It initializes and advertises what it actually implements.
@@ -260,7 +265,7 @@ fn the_server_answers_the_four_features() {
 fn opening_broken_code_publishes_a_diagnostic() {
     // The whole product promise: keep answering while the file does not
     // compile. A truncated `def` must produce a squiggle, not a dead server.
-    let root = fixture();
+    let root = fixture("broken");
     let mut session = Session::start();
     session.initialize(&root);
 
@@ -319,7 +324,7 @@ fn opening_broken_code_publishes_a_diagnostic() {
 /// loaded CI runner and teach everyone to ignore it.
 #[test]
 fn reports_the_warm_path_after_a_one_character_edit() {
-    let root = fixture();
+    let root = fixture("warm");
     let mut session = Session::start();
     session.initialize(&root);
 
