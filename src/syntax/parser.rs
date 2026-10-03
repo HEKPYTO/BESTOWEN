@@ -264,6 +264,14 @@ impl<'a> Parser<'a> {
             // that as a definition invented a `def` function the source never
             // declares.
             && self.kind_at(1) != InMatch
+            // `defguard(args, expr, caller)` and `defdelegate(Kernel, :erlang)`
+            // are *calls* to the macro, not declarations. A parenthesis does
+            // not by itself decide it: `defmacro (..) do` declares
+            // `Kernel../2`, so the parenthesised form is a definition exactly
+            // when what it wraps is an operator. Reading the call form as a
+            // definition invented three phantom definitions in the Elixir
+            // standard library; refusing every parenthesised form lost `../2`.
+            && (self.kind_at(1) != LParen || self.kind_at(2).as_infix_class().is_some())
     }
 
     /// True when the current token is an operator being used as a name.
