@@ -793,6 +793,59 @@ pub struct WorkspaceFacts {
     pub macro_derived: std::collections::HashSet<String>,
 }
 
+/// What the editor revalidates after an edit, and what it had to recompute.
+pub struct Revalidation {
+    pub findings: Vec<LocatedDiagnostic>,
+    /// False when only the edited file was re-checked, true when the whole
+    /// workspace had to be.
+    pub whole_workspace: bool,
+}
+
+/// Re-check `path` after an edit, reusing `cached` when the workspace it is
+/// judged against has not moved.
+///
+/// The decision lives here rather than in the server so it can be tested
+/// without a process. A fingerprint that missed a rename would leave a caller
+/// silently reporting a definition that no longer exists, and nothing else
+/// would notice.
+pub fn revalidate(
+    workspace: &Workspace,
+    files: &[(
+        String,
+        String,
+        rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+    )],
+    indexes: &[crate::semantics::ModuleIndex],
+    path: &str,
+    cached: Option<(u64, &WorkspaceFacts)>,
+) -> Revalidation {
+    let fingerprint = semantic_fingerprint(indexes);
+    match cached {
+        Some((seen, facts)) if seen == fingerprint => {
+            let only = vec![path.to_string()];
+            Revalidation {
+                findings: semantic_diagnostics_for(workspace, files, indexes, facts, Some(&only))
+                    .into_iter()
+                    .filter(|(p, _)| p == path)
+                    .map(|(_, d)| d)
+                    .collect(),
+                whole_workspace: false,
+            }
+        }
+        _ => {
+            let fresh = WorkspaceFacts::of(indexes);
+            Revalidation {
+                findings: semantic_diagnostics_for(workspace, files, indexes, &fresh, None)
+                    .into_iter()
+                    .filter(|(p, _)| p == path)
+                    .map(|(_, d)| d)
+                    .collect(),
+                whole_workspace: true,
+            }
+        }
+    }
+}
+
 impl WorkspaceFacts {
     pub fn of(indexes: &[crate::semantics::ModuleIndex]) -> Self {
         let mut defines = std::collections::HashSet::new();
@@ -1379,6 +1432,169 @@ mod tests {
             .map(|c| c.name.as_str())
             .collect();
         assert_eq!(fields, ["name", "age"]);
+    }
+
+    /// An edit that changes definitions must reach the file that calls them.
+    ///
+    /// This is the whole risk of the fast path. Reusing a cached pass is only
+    /// legal when the workspace has not moved; when it has, the caller must
+    /// start reporting a definition that no longer exists. A fingerprint that
+    /// missed a rename would leave it silently, permanently wrong.
+    #[test]
+    fn a_renamed_definition_reaches_the_caller_that_uses_it() {
+        let helper_before = "defmodule Helper do\n  def run(x), do: x\nend\n";
+        let caller = "defmodule Caller do\n  alias Helper\n  def go(v), do: Helper.run(v)\nend\n";
+
+        let build = |helper: &str| {
+            let files: Vec<(String, String, _)> = vec![
+                (
+                    "/p/helper.ex".to_string(),
+                    helper.to_string(),
+                    parse_str(helper).syntax,
+                ),
+                (
+                    "/p/caller.ex".to_string(),
+                    caller.to_string(),
+                    parse_str(caller).syntax,
+                ),
+            ];
+            let indexes: Vec<crate::semantics::ModuleIndex> = files
+                .iter()
+                .map(|(_, src, tree)| crate::semantics::module_index(tree, src))
+                .collect();
+            let facts = WorkspaceFacts::of(&indexes);
+            let fingerprint = semantic_fingerprint(&indexes);
+            let ws = crate::semantics::Workspace::from_files(
+                files
+                    .iter()
+                    .map(|(p, src, t)| (p.clone(), crate::semantics::file_facts(t, src)))
+                    .collect(),
+            );
+            (files, indexes, facts, fingerprint, ws)
+        };
+
+        let (files, indexes, facts, fingerprint, ws) = build(helper_before);
+
+        let cold = revalidate(&ws, &files, &indexes, "/p/caller.ex", None);
+        assert!(
+            cold.whole_workspace,
+            "with nothing cached the whole pass must run"
+        );
+        assert!(
+            cold.findings.is_empty(),
+            "the caller resolves before the rename: {:?}",
+            cold.findings
+        );
+
+        // The rename moves the fingerprint, so the fast path must be refused
+        // and the caller must start reporting `run/1`.
+        let helper_after = "defmodule Helper do\n  def renamed(x), do: x\nend\n";
+        let (files2, indexes2, _, _, ws2) = build(helper_after);
+        let stale = revalidate(
+            &ws2,
+            &files2,
+            &indexes2,
+            "/p/caller.ex",
+            Some((fingerprint, &facts)),
+        );
+        assert!(
+            stale.whole_workspace,
+            "a rename must refuse the cached pass"
+        );
+        assert!(
+            stale.findings.iter().any(|d| d.message.contains("run/1")),
+            "the caller must report the renamed definition: {:?}",
+            stale.findings
+        );
+
+        // A body-only edit keeps the fingerprint, so the fast path is legal --
+        // and must still agree with the whole pass.
+        let helper_touched = "defmodule Helper do\n  def run(x), do: x * 2\nend\n";
+        let (files3, indexes3, _, fingerprint3, ws3) = build(helper_touched);
+        assert_eq!(
+            fingerprint, fingerprint3,
+            "a body edit must not move the fingerprint"
+        );
+        let fast = revalidate(
+            &ws3,
+            &files3,
+            &indexes3,
+            "/p/caller.ex",
+            Some((fingerprint, &facts)),
+        );
+        assert!(!fast.whole_workspace, "a body edit may reuse the cache");
+        assert!(
+            fast.findings.is_empty(),
+            "the caller still resolves after a body edit: {:?}",
+            fast.findings
+        );
+    }
+
+    /// The fingerprint must move exactly when another file's findings could.
+    ///
+    /// It is what lets the editor revalidate one file instead of the project,
+    /// and the failure it hides is not slow -- it is *stale diagnostics*, which
+    /// nothing else would report. So it is tested in both directions: a body
+    /// edit must not move it, and anything that changes what the workspace
+    /// defines must.
+    #[test]
+    fn the_fingerprint_moves_only_when_the_workspace_moves() {
+        let base = "defmodule A do\n  def f(x), do: x\n  def g(x), do: x\nend\n";
+        let at = |src: &str| {
+            let tree = parse_str(src).syntax;
+            semantic_fingerprint(&[crate::semantics::module_index(&tree, src)])
+        };
+
+        // A body edit changes no definition, so another file's findings
+        // cannot have moved.
+        for (what, body) in [
+            (
+                "an expression in a body",
+                "defmodule A do\n  def f(x), do: x * 2\n  def g(x), do: x\nend\n",
+            ),
+            (
+                "a `do` block written out longhand",
+                "defmodule A do\n  def f(x) do\n    x * 2\n  end\n  def g(x), do: x\nend\n",
+            ),
+            (
+                "a comment",
+                "defmodule A do\n  # a note\n  def f(x), do: x\n  def g(x), do: x\nend\n",
+            ),
+        ] {
+            assert_eq!(at(base), at(body), "{what} must not move the fingerprint");
+        }
+
+        // Each of these changes what the workspace defines, or what it may
+        // generate, and each must move it.
+        for (what, src) in [
+            (
+                "a new definition",
+                "defmodule A do\n  def f(x), do: x\n  def g(x), do: x\n  def h, do: 0\nend\n",
+            ),
+            (
+                "a changed arity",
+                "defmodule A do\n  def f(x, y), do: x\n  def g(x), do: x\nend\n",
+            ),
+            (
+                "a renamed definition",
+                "defmodule A do\n  def renamed(x), do: x\n  def g(x), do: x\nend\n",
+            ),
+            (
+                "a definition added inside a block body",
+                "defmodule A do\n  def f(x) do\n    y = helper(x)\n    y\n  end\n  def g(x), do: x\n  defp helper(y), do: y\nend\n",
+            ),
+        ] {
+            assert_ne!(at(base), at(src), "{what} must move the fingerprint");
+        }
+
+        // `use` decides what a module may contain without a `def`, so it is
+        // the one directive that can create findings in another file.
+        let uses = "defmodule A do\n  use Repo\n  def f(x), do: x\n  def g(x), do: x\nend\n";
+        assert_ne!(
+            at(base),
+            at(uses),
+            "adding a `use` must move the fingerprint"
+        );
     }
 
     /// A file asked for alone must get exactly what the full pass would say.
