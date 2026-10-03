@@ -16,6 +16,7 @@
 //! `--unresolved N` adds a systematic sample of those as probes too, so the
 //! cost of that filter is measurable rather than assumed.
 
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use bestowen::features::{self, site_under};
@@ -156,6 +157,21 @@ fn main() {
     }
     eprintln!("parsed: {} file(s)", files.len());
 
+    // How many modules define each `name/arity`. Built from the same trees the
+    // probes come from, so the filter is a property of the corpus.
+    let mut defining_modules: HashMap<(String, u32), BTreeSet<String>> = HashMap::new();
+    for (_, src, tree) in &files {
+        for m in module_index(tree, src).modules.iter() {
+            for d in &m.defs {
+                defining_modules
+                    .entry((d.name.clone(), d.arity))
+                    .or_default()
+                    .insert(m.name.clone());
+            }
+        }
+    }
+    let mut ambiguous_probes = 0usize;
+
     // One resolver for the whole corpus. `definition_target` rebuilds every
     // file's index per call, so calling it per candidate cost thousands of
     // index builds and never finished on a real corpus.
@@ -198,6 +214,23 @@ fn main() {
                 }
             }
             let target = resolver.target(tree, &site);
+            // `expert` attributes a reference to a definition by name and
+            // arity across *every* module, so on a corpus where `changeset/2`
+            // is defined in a dozen modules it reports 154 hits for a target
+            // that has 2. Those probes measure the oracle, not this engine.
+            // Keep only probes whose `name/arity` is defined in exactly one
+            // module in the workspace -- a property of the corpus, decided
+            // before any answer is seen.
+            if let Some((_, n, a)) = &target {
+                if defining_modules
+                    .get(&(n.clone(), *a))
+                    .map_or(0, |m| m.len())
+                    > 1
+                {
+                    ambiguous_probes += 1;
+                    continue;
+                }
+            }
             // A macro call site yields no runtime reference: `expert` answers
             // `[]` for one, and `docs/spec/testing.md` counts macro results
             // separately, never as failures. Probing one measures expansion, so
@@ -229,7 +262,8 @@ fn main() {
         }
     }
     eprintln!(
-        "candidates: {} call site(s), {macro_probes} excluded as macros",
+        "candidates: {} call site(s), {macro_probes} excluded as macros, \
+         {ambiguous_probes} excluded as name/arity shared across modules",
         probes.len()
     );
 
