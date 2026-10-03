@@ -266,6 +266,35 @@ impl<'a> Parser<'a> {
             && self.kind_at(1) != InMatch
     }
 
+    /// True when the current token is an operator being used as a name.
+    ///
+    /// `def +value do`, `defmacro !value` and `def <<>> do` all name the
+    /// function with one. Only punctuation counts: `value` is an identifier
+    /// and belongs on the ordinary path.
+    fn at_operator_name(&self) -> bool {
+        let text = self.text();
+        !text.is_empty()
+            && text.bytes().all(|b| {
+                matches!(
+                    b,
+                    b'+' | b'-'
+                        | b'*'
+                        | b'/'
+                        | b'<'
+                        | b'>'
+                        | b'='
+                        | b'!'
+                        | b'^'
+                        | b'&'
+                        | b'|'
+                        | b'~'
+                        | b'.'
+                        | b'?'
+                        | b'\\'
+                )
+            })
+    }
+
     // ---- emission -----------------------------------------------------
 
     /// Write every not-yet-written token before the current one, so trivia is
@@ -509,6 +538,18 @@ impl<'a> Parser<'a> {
 
     /// `name(args) when guard` and the bodiless `def name, args:` forms.
     fn parse_def_head(&mut self) {
+        // `def +value do` names the function with an operator. Parsing that as
+        // an expression expects a left operand and fails, so the whole
+        // definition was dropped: the Elixir standard library's `Kernel`
+        // declares nine this way -- `+`, `-`, `*`, `==`, `!` and their macro
+        // forms -- and the corpus test named every one as "not in the index".
+        if self.at_operator_name() {
+            self.bump();
+            if !self.at(Do) && !self.at(LParen) && !self.at_eof() {
+                self.bump();
+            }
+            return;
+        }
         if self.at_kw_key() {
             self.parse_kw_pair();
             return;
