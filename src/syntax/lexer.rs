@@ -169,12 +169,22 @@ impl<'a> Lexer<'a> {
                 let _ = self.scan_sigil_heredoc_interpolating(quote);
                 return Heredoc;
             }
+            let depth_before = self.interp_depth;
             let _ = self.scan_to_closing_quote(quote);
             // The resumed tail of a hole-bearing literal is still a candidate
             // keyword key: `["#{@pre}/config.exs": "config.exs"]` is one, and
             // Phoenix writes that shape. Without the colon riding along the
             // bare `:` was lexed as an atom and every such file reported
             // "invalid atom literal".
+            //
+            // Only when the scan reached the *closing* quote, though. When it
+            // stopped at another `#{` the token ends on the hole opener, and
+            // taking a colon there swallowed the hole: `"#{a}-#{b}"` produced
+            // one identifier `-#{` and then lost the second interpolation
+            // entirely.
+            if self.interp_depth != depth_before {
+                return Heredoc;
+            }
             return if self.takes_key_colon() {
                 Identifier
             } else {
@@ -1686,6 +1696,28 @@ mod tests {
                 .filter_map(|c| c.into_token())
                 .any(|t| t.kind() == crate::syntax::SyntaxKind::Sigil && t.text().ends_with("#{"));
             assert!(opened, "no Sigil token ends at a hole in:\n{}", src);
+        }
+    }
+
+    /// A resumed string suffix stops at the next hole.
+    ///
+    /// `"#{a}-#{:rand.uniform(n)}"` is two holes in one literal. The suffix
+    /// after the first is `-#{`; treating it as finished and looking for a
+    /// keyword colon there produced a single identifier `-#{` and lost the
+    /// second interpolation entirely.
+    #[test]
+    fn a_string_may_hold_several_holes() {
+        for src in [
+            "defmodule A do\n  def f(a, b), do: \"#{a}-#{b}\"\nend\n",
+            "defmodule B do\n  def f(dir), do: \"#{dir}-#{:rand.uniform(1_000_000)}\"\nend\n",
+            "defmodule C do\n  def f(a, b, c), do: \"#{a}-#{b}-#{c}\"\nend\n",
+        ] {
+            assert_eq!(
+                crate::syntax::parse_str(src).diagnostics.len(),
+                0,
+                "expected no diagnostics:\n{}",
+                src
+            );
         }
     }
 }
