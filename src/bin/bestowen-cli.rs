@@ -277,6 +277,7 @@ fn index_command(args: &[String]) -> Result<ExitCode, std::string::String> {
     files.sort();
 
     let mut modules = Vec::new();
+    let mut definitions = Vec::new();
     let mut defs = 0usize;
     let mut files_with_errors = 0usize;
     for path in &files {
@@ -290,6 +291,16 @@ fn index_command(args: &[String]) -> Result<ExitCode, std::string::String> {
         }
         defs += index.defs().count();
         for module in &index.modules {
+            // Every `name/arity` the index holds, so the set can be compared
+            // against a compiler's own record rather than a count. A count
+            // agrees by coincidence often enough to be worth not trusting.
+            for d in &module.defs {
+                definitions.push(json!({
+                    "module": module.name,
+                    "name": d.name,
+                    "arity": d.arity,
+                }));
+            }
             modules.push(json!({
                 "file": path.display().to_string(),
                 "name": module.name,
@@ -307,6 +318,7 @@ fn index_command(args: &[String]) -> Result<ExitCode, std::string::String> {
             "modules": modules.len(),
             "defs": defs,
             "table": modules,
+            "definitions": definitions,
         });
         println!(
             "{}",

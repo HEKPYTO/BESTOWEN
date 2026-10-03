@@ -1,15 +1,22 @@
 #!/usr/bin/env bash
-# Run exactly what CI runs, in the same order.
+# Run the pull-request gate locally, then the checks that need a corpus.
 #
 #   scripts/ci.sh
 #
-# There is a pull request gate and no local runner for it, which means "CI is
-# green" is a claim nobody can check without pushing -- and this project has
-# pushed nothing. This is that runner: the steps below are copied from
-# `.github/workflows/ci.yml`, so a change to one that is not mirrored in the
-# other is a bug in one of them.
+# There is a PR gate and no local runner for it, which means "CI is green" is a
+# claim nobody can check without pushing -- and this project has pushed nothing.
+# This is that runner.
 #
-# Exits non-zero on the first failure, naming the step.
+# The *commands* here are the ones `.github/workflows/ci.yml` runs, and a
+# command added to one and not the other is a bug in one of them. The step
+# boundaries deliberately do not match: the workflow bundles the three checker
+# scripts under one named step, and this splits them so a failure names itself.
+#
+# `compare_compiler` is the one command not mirrored there. It needs a compiled
+# corpus, and the runner has none, so in CI it would be a green step that
+# compared nothing. It runs here, and skips with a printed notice when
+# BESTOWEN_CORPUS is unset, so it is checkable before pushing rather than only
+# after.
 set -uo pipefail
 
 cd "$(dirname "$0")/.." || exit 2
@@ -36,6 +43,11 @@ step "build (for the checkers)" cargo build --release --bin bestowen-cli
 step "recall_check --selftest"   python3 scripts/recall_check.py --selftest
 step "verify_references --selftest" python3 scripts/verify_references.py --selftest
 step "unclosed_brackets"   python3 scripts/unclosed_brackets.py
+# Needs a compiled corpus, so it self-skips when one is not pointed at. Unset
+# must resolve to a path that is not a directory: `Path("")` is the current
+# one, which would quietly compare the index against this repository.
+step "compare_compiler"    python3 scripts/compare_compiler.py \
+  "${BESTOWEN_CORPUS:-/nonexistent}" "${BESTOWEN_EBIN:-/nonexistent}"
 
 echo
 if [ "$fail" -ne 0 ]; then

@@ -435,10 +435,24 @@ fn arity_range(clause: &SyntaxNode<Bestowen>) -> (u32, u32) {
         }
         match token.kind() {
             SyntaxKind::LParen if depth == 0 => depth = 1,
+            SyntaxKind::InMatch if depth == 1 => defaults += 1,
+            SyntaxKind::Comma if depth == 1 => commas += 1,
             SyntaxKind::LParen
             | SyntaxKind::LBracket
             | SyntaxKind::LCurly
-            | SyntaxKind::LBitstring => depth += 1,
+            | SyntaxKind::LBitstring => {
+                // A parameter is allowed to be a destructuring pattern, so the
+                // token that opens one already makes the list non-empty.
+                // Counting only tokens at depth 1 meant `def f([a | rest])`,
+                // `def f({a, b})` and `def f(<<x::8>>)` never saw a token at
+                // depth 1 at all and read as arity 0. Since `definition_target`
+                // resolves on (name, arity), that made every such definition
+                // unreachable from its own call sites.
+                if depth >= 1 {
+                    saw_parameter = true;
+                }
+                depth += 1;
+            }
             SyntaxKind::RParen
             | SyntaxKind::RBracket
             | SyntaxKind::RCurly
@@ -452,9 +466,7 @@ fn arity_range(clause: &SyntaxNode<Bestowen>) -> (u32, u32) {
                     return (written.saturating_sub(defaults), written);
                 }
             }
-            SyntaxKind::InMatch if depth == 1 => defaults += 1,
-            SyntaxKind::Comma if depth == 1 => commas += 1,
-            _ if depth == 1 => saw_parameter = true,
+            _ if depth >= 1 => saw_parameter = true,
             _ => {}
         }
     }
@@ -1283,6 +1295,29 @@ mod tests {
             [2],
             "a guard does not hide the parameter list"
         );
+    }
+
+    #[test]
+    fn a_destructured_parameter_still_counts_as_one_argument() {
+        // The parameters can be patterns, so when the *only* parameter is one
+        // every token inside the list sits below depth 1. Counting only
+        // tokens at depth 1 read these as arity 0, and since
+        // `definition_target` resolves on (name, arity), that made each of
+        // them unreachable from its own call sites. Found by comparing the
+        // index against Elixir's own compiler on the owner's corpus; the
+        // expected arities below are what the compiler records.
+        let src = "defmodule A do\n  \
+                   def cons([head | _tail]), do: head\n  \
+                   def pair({a, b}), do: {a, b}\n  \
+                   def bits(<<byte::8>>), do: byte\n  \
+                   def mixed([head | _tail], other), do: {head, other}\n  \
+                   def plain(a), do: a\n\
+                   end\n";
+        assert_eq!(arities_of(src, "cons"), [1]);
+        assert_eq!(arities_of(src, "pair"), [1]);
+        assert_eq!(arities_of(src, "bits"), [1]);
+        assert_eq!(arities_of(src, "mixed"), [2]);
+        assert_eq!(arities_of(src, "plain"), [1]);
     }
 
     #[test]
