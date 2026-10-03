@@ -304,7 +304,7 @@ impl<'a> Parser<'a> {
     /// True for `defmacro @expr` -- a definition named after a module
     /// attribute, which is how `Kernel` declares `@`.
     fn at_attribute_name(&self) -> bool {
-        self.at(At) && self.kind_at(1) == Identifier
+        self.at(At) && matches!(self.kind_at(1), Identifier | LCurly | LBracket)
     }
 
     // ---- emission -----------------------------------------------------
@@ -1081,6 +1081,15 @@ impl<'a> Parser<'a> {
             Fn => self.parse_fn(),
             LParen => {
                 self.bump();
+                // `()` is the empty tuple. Everything below parses an
+                // expression inside the parentheses, and with nothing there the
+                // parser recovered instead -- which cost the rest of the
+                // enclosing definition. The Elixir standard library writes it
+                // both as a value and as a nullary `fn` pattern.
+                if self.at(RParen) {
+                    self.bump();
+                    return;
+                }
                 if self.at(Stab) {
                     // A zero-arity function type: `@type f :: (-> result)` and
                     // `@callback c((-> result), opts :: Keyword.t())`. The `->`
@@ -1154,6 +1163,15 @@ impl<'a> Parser<'a> {
                       // Parameters, or a `->` immediately for the nullary case.
             let saved = p.no_stab;
             p.no_stab = true;
+            // `fn () -> body end` is a nullary function written with explicit
+            // parentheses, and it is not rare: the Elixir standard library's
+            // own `quote_test.exs` writes `() -> 1`. Parsing `()` as a
+            // parenthesised expression expects something inside it, so the
+            // whole file failed to parse past that line.
+            if p.at(LParen) && p.kind_at(1) == RParen {
+                p.bump();
+                p.bump();
+            }
             while !p.at(Stab) && !p.at(End) && !p.at_eof() {
                 let before = p.pos;
                 p.parse_expr(0);
