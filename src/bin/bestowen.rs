@@ -415,9 +415,9 @@ fn handle_request(conn: &Connection, server: &Server, request: Request) {
             None => Ok(Value::Null),
         },
         "textDocument/definition" => Ok(definition(
-            &files,
+            files,
             &path,
-            &src_of(&files, &path),
+            &src_of(files, &path),
             line,
             column,
         )),
@@ -429,7 +429,7 @@ fn handle_request(conn: &Connection, server: &Server, request: Request) {
             line,
             column,
         )),
-        "textDocument/hover" => Ok(hover(&files, &workspace, &path, line, column)),
+        "textDocument/hover" => Ok(hover(files, workspace, &path, line, column)),
         other => Err(format!("unsupported request {other}")),
     };
 
