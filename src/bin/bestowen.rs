@@ -604,6 +604,7 @@ fn handle_request(conn: &Connection, server: &Server, request: Request) {
         },
         "textDocument/definition" => Ok(definition(
             files,
+            &view.indexes,
             &path,
             &src_of(files, &path),
             line,
@@ -617,7 +618,7 @@ fn handle_request(conn: &Connection, server: &Server, request: Request) {
             line,
             column,
         )),
-        "textDocument/hover" => Ok(hover(files, workspace, &path, line, column)),
+        "textDocument/hover" => Ok(hover(files, workspace, &view.indexes, &path, line, column)),
         other => Err(format!("unsupported request {other}")),
     };
 
@@ -675,6 +676,7 @@ fn site_at(
 
 fn definition(
     files: &[(String, String, rowan::SyntaxNode<Bestowen>)],
+    pre: &bestowen::features::FileIndexes,
     path: &str,
     src: &str,
     line: u32,
@@ -684,7 +686,7 @@ fn definition(
         return Value::Null;
     };
     let _ = src;
-    match features::goto_definition(files, &site, path) {
+    match features::goto_definition_in(files, pre, &site, path) {
         Some(found) => location_json(&found.location.file, &found.location),
         None => Value::Null,
     }
@@ -718,6 +720,7 @@ fn references(
 fn hover(
     files: &[(String, String, rowan::SyntaxNode<Bestowen>)],
     workspace: &Workspace,
+    pre: &bestowen::features::FileIndexes,
     path: &str,
     line: u32,
     column: u32,
@@ -726,7 +729,7 @@ fn hover(
         return Value::Null;
     };
     let Some((module, name, arity)) =
-        features::definition_target(files, tree_of(files, path), &site)
+        features::definition_target_in(files, pre, tree_of(files, path), &site)
     else {
         return Value::Null;
     };

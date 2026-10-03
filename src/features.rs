@@ -1248,6 +1248,11 @@ impl FileIndexes {
         self.by_tree.insert(tree_key(tree), at);
     }
 
+    /// The whole set, for callers that already hold it.
+    pub fn all_indexes(&self) -> &Self {
+        self
+    }
+
     /// The per-file indexes, for callers that already hold this set.
     pub fn all(&self) -> &[crate::semantics::ModuleIndex] {
         &self.indexes
@@ -1438,7 +1443,26 @@ pub fn goto_definition(
     from_file: &str,
 ) -> Option<Definition> {
     let pre = FileIndexes::build(files);
-    Resolver::with_indexes(files, &pre).goto(call, from_file)
+    goto_definition_in(files, &pre, call, from_file)
+}
+
+/// `goto_definition` over indexes the caller already holds.
+///
+/// Building them per request cost 15-16 ms of the ~16 ms this took, against
+/// 0.65 ms for `references` -- which resolves the same position through the same
+/// `Resolver::target` and only differs in taking the cached set. The server
+/// keeps one set per workspace; this is how both features reach it.
+pub fn goto_definition_in(
+    files: &[(
+        String,
+        String,
+        rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+    )],
+    pre: &FileIndexes,
+    call: &CallSite,
+    from_file: &str,
+) -> Option<Definition> {
+    Resolver::with_indexes(files, pre).goto(call, from_file)
 }
 
 /// The modules a call site could mean, most likely first.
