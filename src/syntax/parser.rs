@@ -1336,12 +1336,12 @@ mod tests {
         (index.modules.len(), defs)
     }
 
-    /// Eight shapes that all shipped broken.
-    ///
-    /// Each was found by putting the Elixir standard library in the corpus
-    /// sweep, which needs a third-party checkout no CI has. Left unguarded
-    /// here, they would regress the moment that corpus is not run -- the same
-    /// silence that let them ship in the first place.
+    // Eight shapes that all shipped broken.
+    //
+    // Each was found by putting the Elixir standard library in the corpus
+    // sweep, which needs a third-party checkout no CI has. Left unguarded
+    // here they would regress the moment that corpus is not run -- the same
+    // silence that let them ship in the first place.
 
     /// `defmodule(Foo, do: ...)` is a call to the macro, not a declaration.
     /// Read as a declaration it invented four modules in `guard_test.exs`.
