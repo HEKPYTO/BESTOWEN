@@ -76,8 +76,9 @@ code; it is read from an absolute path and never committed.
 | Cold index of `<example_project>`, roadmap 4.2 | **34.4 ms** median (n=9, 34.2-36.6) | Process launch through "120 files, 143 modules, 1148 definitions", run from the shell against `<example_project>`. The bar is 500 ms |
 | Cold index of the whole corpus | **127.5 ms** median (n=7, 119.4-135.7) | The corpus sweep in `tests/corpus.rs`, run with `BESTOWEN_CORPUS` pointed at this population: walk, read, lex, parse and index every file, timed around the whole loop. Cold — one run, no warm repeat |
 | Files parsed with an error | **2.40%** | The same sweep, counting files that contain an `ErrorNode`. The bar is ≤ 5% of files, and `tests/corpus.rs` asserts it |
-| Warm query, LSP end to end | **0.25-0.78 ms** median | `textDocument/references` written to the release `bestowen` binary over stdio, whole corpus open first, 9-51 positions x 3 repeats per corpus: `ecto` 0.26 ms (n=9), `credo` 0.25 ms (n=51), `phoenix` 0.78 ms (n=30). Every one under the 50 ms bar |
-| Warm edit, LSP end to end | **1.3-1.9 ms** median | `didChange` plus the `references` that follows it, over the same three corpora: `ecto` 1.3 ms, `phoenix` 1.3 ms, `credo` 1.9 ms. The edit is folded into the derived view and revalidates one file, because a fingerprint proves the workspace it is judged against has not moved. It was 136-207 ms before either half of that was true |
+| Warm query + load, the owner's `<example_project>`, over LSP | **120 files, 130 ms** to load and answer; **0.77 ms** median, 1.58 ms p95 for `references` | `scripts/measure_lsp.py ~/.../<example_project> --sites sites.json`, with probe positions from `examples/sites.rs`. Committed, and re-runnable by anyone |
+| Warm query, LSP end to end (corpora no longer on disk) | **0.25-0.78 ms** median | `textDocument/references` written to the release `bestowen` binary over stdio, whole corpus open first, 9-51 positions x 3 repeats per corpus: `ecto` 0.26 ms (n=9), `credo` 0.25 ms (n=51), `phoenix` 0.78 ms (n=30). Every one under the 50 ms bar |
+| Warm edit, LSP end to end (corpora no longer on disk) | **1.3-1.9 ms** median | `didChange` plus the `references` that follows it, over the same three corpora: `ecto` 1.3 ms, `phoenix` 1.3 ms, `credo` 1.9 ms. The edit is folded into the derived view and revalidates one file, because a fingerprint proves the workspace it is judged against has not moved. It was 136-207 ms before either half of that was true |
 | Phoenix, an independent corpus | **206 files, 1 (0.49%)** with a parse error; lossless | `BESTOWEN_CORPUS=/path/to/phoenix cargo test --release --test corpus`. A second, larger and much harder corpus than the owner's, included because the owner's alone never exercised six parser defects: calls inside string interpolations, `x \|> f()` at arity 0, `...` in a typespec, `(-> result)`, `quote bind_quoted:`, an interpolated string as a keyword key, `:{}`, `&>/2`, `:<<>>`, `defexception` and `~s"""` with a hole. It started at 8 files failing and now fails one |
 | Semantic findings on valid code | **205** across 327 files | `reports_semantic_diagnostics` in `tests/corpus.rs`. Not a speed number but a correctness one: each finding is a function reported as undefined that exists in the file. This was 248 before `b4bf984`, which read a definition's arity from the first parenthesised group in its *body* rather than its head — 43 findings, ~17%, were false positives created by that one defect |
 
@@ -85,7 +86,7 @@ Machine: Apple M2, 8 cores, 24 GiB, macOS 26.5.1. The host was heavily loaded
 throughout — load average around 60 — so read every number as an upper bound,
 not a floor.
 
-Every figure above is printed by a committed test. Anyone can re-run them:
+Most figures above are printed by a committed test:
 
 ```sh
 # the LSP end-to-end round trip, and the warm edit at the query layer
@@ -93,10 +94,21 @@ cargo test --release --test lsp -- --nocapture
 
 # the corpus sweep: cold index, error rate, byte loss, index agreement
 BESTOWEN_CORPUS=/path/to/corpus cargo test --release --test corpus -- --nocapture
+
+# load and warm query over the protocol, on a real project
+scripts/measure_lsp.py /path/to/project --sites /tmp/sites.json
 ```
 
-The corpus figures come from the 1,249-file population named above. The LSP
-round trip runs against a small fixture, so it proves the loop has no
+Two rows are **not** re-runnable as written. The `ecto`, `credo` and `phoenix`
+latencies came from a scratch driver against checkouts this box later cleared;
+they are marked because nobody can reproduce them today. That is why
+`scripts/measure_lsp.py` is committed -- every latency above was taken with a
+throwaway script, and the ones that mattered became unreproducible when `/tmp`
+was cleared.
+
+The corpus figures come from the population named above, and the file count for
+each one is readable from `bestowen-cli index --json <root> | jq .files`.
+The LSP round trip runs against a small fixture, so it proves the loop has no
 O(project) blow-up rather than proving the bar at scale; the corpus row covers
 scale and the LSP row covers the transport. Neither alone is the roadmap's
 50 ms bar, which is a target for every feature on every file.

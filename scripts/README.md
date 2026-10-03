@@ -76,3 +76,28 @@ schema*, not that it serialises to JSON with the right keys. `tests/sarif.rs`
 checks the structural invariants so a regression names itself without any
 validator installed; this script is the stronger check, running a real JSON
 Schema validator over a real corpus.
+
+## `measure_lsp.py`
+
+Load and warm-query latency over the LSP protocol on a real project:
+
+```sh
+scripts/measure_lsp.py /path/to/project --sites /tmp/sites.json
+```
+
+Two numbers, because they are different operations: **load** is every file
+opened through to the first answered request, and **warm query** is
+`textDocument/references` at each probe position afterwards.
+
+It prints the number of files it opened, and that printout is the point. A
+timing means nothing without its population, and this project published three
+load figures whose file counts turned out to be wrong -- one of them because the
+walk counted `.muse` agent worktrees, which `bestowen-cli index` excludes. To
+check a run against the population the CLI used:
+
+```sh
+bestowen-cli index --json /path/to/project | jq .files
+```
+
+Probe positions come from `examples/sites.rs`, so they are the ones the
+differential harness picks rather than a hand-picked set.
