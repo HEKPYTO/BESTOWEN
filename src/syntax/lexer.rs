@@ -1720,4 +1720,25 @@ mod tests {
             );
         }
     }
+
+    /// A parenthesised function type may have several parameters.
+    ///
+    /// `(term -> term)` already parsed; `(term, term -> term)` stopped at the
+    /// comma and the `)` became unexpected. Elixir's own `@type` declarations
+    /// use the multi-parameter form throughout -- 36 of the 73 files that still
+    /// failed on the stdlib were this one construct.
+    #[test]
+    fn a_function_type_may_declare_several_parameters() {
+        for src in [
+            "defmodule A do\n  @type t :: (term, term -> term)\nend\n",
+            "defmodule B do\n  @type t :: (:get, data, (term -> term) -> new_data :: container)\nend\n",
+        ] {
+            assert_eq!(
+                crate::syntax::parse_str(src).diagnostics.len(),
+                0,
+                "expected no diagnostics:\n{}",
+                src
+            );
+        }
+    }
 }

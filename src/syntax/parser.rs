@@ -1012,7 +1012,21 @@ impl<'a> Parser<'a> {
                     // rest of `ecto/lib/ecto/repo.ex` its definitions.
                     self.bump();
                 }
+                // A parenthesised function type: `(term -> term)` and
+                // `(term, term -> term)`. The parameters are comma-separated
+                // before the arrow, so a single `parse_expr` stops at the
+                // comma and the `)` is then unexpected. `(term -> term)`
+                // alone already worked, which is why this only surfaced on
+                // Elixir's own `@type` declarations.
                 self.parse_expr(0);
+                while self.at(Comma) && self.kind_at(1) != RParen {
+                    self.bump();
+                    self.parse_expr(0);
+                }
+                if self.at(Stab) {
+                    self.bump();
+                    self.parse_expr(0);
+                }
                 self.eat_or_recover(RParen, "`)`");
             }
             LBracket => self.parse_list(),
