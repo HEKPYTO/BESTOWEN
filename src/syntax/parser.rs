@@ -244,8 +244,14 @@ impl<'a> Parser<'a> {
         // indexed 54 modules where the file declares 52.
         self.kind_at(1) != LParen
     }
-
-    /// True for the keywords that introduce a definition.
+    /// `defmodule (Name, opts...) do` -- a parenthesised form that opens a
+    /// module body, rather than `defmodule(Foo, do: bar)`, a call to the macro.
+    ///
+    /// Keying on the parenthesis alone cannot tell them apart, and getting it
+    /// wrong is silent in both directions: treating `defmodule ((( A do` as a
+    /// call let a file that does not compile parse with no `ErrorNode` and no
+    /// diagnostic, which is exactly the silent recovery `spec/testing.md` says
+    /// cannot happen. What follows the closing parenthesis decides it -- a module
     fn at_def(&self) -> bool {
         self.kind() == Identifier
             && matches!(
@@ -521,7 +527,13 @@ impl<'a> Parser<'a> {
     fn parse_module(&mut self) {
         self.wrap(Module, |p| {
             p.bump(); // defmodule / defprotocol / defimpl
-            if !p.at(Do) && !p.at_eof() {
+                      // The name must be an alias. `defmodule ((( A do` was accepted
+                      // silently -- `(((A))` is a well-formed parenthesised term, so the
+                      // expression rule swallowed a file that does not compile and
+                      // reported nothing for it. Elixir requires a module name here.
+            if !p.at(Alias) && !p.at(Do) && !p.at_eof() {
+                p.recover("a module name");
+            } else if !p.at(Do) && !p.at_eof() {
                 p.parse_expr(0);
                 // `defimpl Protocol, for: Type do ... end`
                 if p.at(Comma) {
