@@ -569,8 +569,14 @@ pub fn call_sites(
         // `x |> f()` is `f(x)`: the pipe supplies the argument the parens do
         // not. Counting the parens alone gives arity 0, so every piped call was
         // invisible to `references` -- and piping is idiomatic Elixir.
+        // `x |> Mod.f(a)` puts `.`, `Mod` and `|>` between the pipe and the
+        // name, so the pipe is three tokens back when the call is qualified and
+        // one back when it is not. Looking only one back meant every qualified
+        // piped call lost the piped argument and resolved at one arity too
+        // low -- `state() |> Picker.set_have([3])` read as `set_have/1` for a
+        // two-argument function.
         let piped = tokens
-            .get(i.wrapping_sub(1))
+            .get(i.saturating_sub(if qualifier.is_some() { 3 } else { 1 }))
             .is_some_and(|t| t.kind() == SyntaxKind::Pipe);
         let next_is_call = tokens
             .get(i + 1)
@@ -637,7 +643,21 @@ fn arity_at(
             SyntaxKind::LParen
             | SyntaxKind::LBracket
             | SyntaxKind::LCurly
-            | SyntaxKind::LBitstring => depth += 1,
+            | SyntaxKind::LBitstring => {
+                // An argument is allowed to be a list, tuple, bitstring or
+                // nested call, so the token opening one already means the list
+                // is not empty. Counting only tokens at depth exactly 1 made
+                // `f(["a"])`, `f({1, 2})` and `f(<<x>>)` report arity 0.
+                //
+                // That is not a cosmetic error. Resolution is on (name, arity),
+                // so a call read as arity 0 resolves against `f/0`, finds
+                // nothing, and is reported as undefined -- a false positive on
+                // correct code, one per call site.
+                if depth >= 1 {
+                    any = true;
+                }
+                depth += 1;
+            }
             SyntaxKind::RParen
             | SyntaxKind::RBracket
             | SyntaxKind::RCurly
@@ -648,7 +668,7 @@ fn arity_at(
                 }
             }
             SyntaxKind::Comma if depth == 1 && blocks == 0 => commas += 1,
-            _ if depth == 1 => any = true,
+            _ if depth >= 1 => any = true,
             _ => {}
         }
     }
@@ -1065,9 +1085,20 @@ fn all_call_sites(tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>) -> Ve
         {
             continue;
         }
-        let Some(arity) = arity_at(&tokens, i + 1) else {
+        let Some(mut arity) = arity_at(&tokens, i + 1) else {
             continue;
         };
+        // The pipe supplies an argument the parens do not: `x |> Mod.f(a)` is
+        // `Mod.f(x, a)`. This scan had no pipe handling at all, so a piped call
+        // reported one arity too low and every such call came back as a false
+        // "does not define" finding. `call_sites` has the rule already; the
+        // qualified name puts `|>` three tokens back rather than one.
+        if tokens
+            .get(i.saturating_sub(3))
+            .is_some_and(|t| t.kind() == SyntaxKind::Pipe)
+        {
+            arity += 1;
+        }
         out.push(CallSite {
             name: token.text().to_string(),
             arity,
@@ -1833,6 +1864,56 @@ mod tests {
             sites.len(),
             4,
             "four two-argument calls, none of them split by an inner comma"
+        );
+    }
+
+    /// A bracketed argument is still an argument.
+    ///
+    /// The counter only marked a parameter list non-empty on a token at bracket
+    /// depth exactly 1, so a call whose *only* argument was a list, tuple or
+    /// bitstring read as arity 0. Resolution is on (name, arity), so those
+    /// sites resolved against `f/0`, found nothing, and were reported as
+    /// undefined. On the owner's corpus this was 56 false positives on correct
+    /// code, one per call site.
+    #[test]
+    fn a_bracketed_argument_still_counts_as_one_argument() {
+        let src = "defmodule T do\n  def with_list(a), do: a\n  def with_tuple(a), do: a\n  def bits(a), do: a\n  def pair(a, b), do: {a, b}\nend\n\
+                   defmodule C do\n  def go do\n    {T.with_list([1]), T.with_tuple({1, 2}), T.bits(<<1>>), T.pair([1], 2)}\n  end\nend\n";
+        let tree = parse_str(src).syntax;
+        for (name, arity) in [
+            ("with_list", 1),
+            ("with_tuple", 1),
+            ("bits", 1),
+            ("pair", 2),
+        ] {
+            assert_eq!(
+                call_sites(&tree, Some(name), Some(arity)).len(),
+                1,
+                "{name} is called once at arity {arity}"
+            );
+        }
+    }
+
+    /// `x |> Mod.f(a)` is `Mod.f(x, a)`.
+    ///
+    /// The pipe is three tokens back on a qualified call and one back on a bare
+    /// one, and the scan behind `references` only ever looked one back, so every
+    /// piped *qualified* call lost the piped argument. The diagnostic scan had
+    /// no pipe handling at all.
+    #[test]
+    fn a_piped_qualified_call_counts_the_piped_value() {
+        let src = "defmodule T do\n  def take(a, b), do: {a, b}\n  def one(a), do: a\nend\n\
+                   defmodule C do\n  def go do\n    state() |> T.take([3])\n    T.take(state(), [3])\n    state() |> T.one()\n  end\nend\n";
+        let tree = parse_str(src).syntax;
+        assert_eq!(
+            call_sites(&tree, Some("take"), Some(2)).len(),
+            2,
+            "the piped call and the explicit two-argument call are both arity 2"
+        );
+        assert_eq!(
+            call_sites(&tree, Some("one"), Some(1)).len(),
+            1,
+            "the pipe supplies the argument the empty parens do not"
         );
     }
     #[test]
