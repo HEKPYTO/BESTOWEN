@@ -34,6 +34,13 @@ use bestowen::syntax::LineIndex;
 struct Server {
     db: salsa::DatabaseImpl,
     files: BTreeMap<String, SourceFile>,
+    /// Workspace semantic diagnostics, keyed by file path.
+    ///
+    /// One pass over the workspace costs 78 s on `ecto` against 0.11 s to index
+    /// it, and an editor opens every file in a project on load. Recomputing per
+    /// opened file made `bestowen --stdio` take minutes before answering one
+    /// request. Computed once, invalidated whenever a file's text changes.
+    diag: std::cell::RefCell<Option<BTreeMap<String, Vec<LocatedDiagnostic>>>>,
 }
 
 impl Server {
@@ -41,6 +48,7 @@ impl Server {
         Server {
             db: salsa::DatabaseImpl::new(),
             files: BTreeMap::new(),
+            diag: std::cell::RefCell::new(None),
         }
     }
 
@@ -64,6 +72,13 @@ impl Server {
         }
     }
 
+    /// Record a file's text without discarding the workspace diagnostics.
+    ///
+    /// `didOpen` carries what was already on disk, and `snapshot()` reads
+    /// unopened files from disk anyway, so opening a file cannot change a
+    /// single diagnostic. Clearing here meant every file an editor opened
+    /// recomputed the workspace pass -- opening `phoenix`'s 206 files ran it
+    /// 206 times, and never finished.
     fn set_text(&mut self, path: &str, text: String) {
         let new = Arc::<str>::from(text);
         match self.files.get(path).copied() {
@@ -110,27 +125,14 @@ impl Server {
     /// The workspace is passed in rather than rebuilt. Rebuilding it per file
     /// is quadratic -- parsing every file once per file published -- and on a
     /// 120-file project that is tens of thousands of parses for one edit.
-    fn diagnostics_for(
-        &self,
-        path: &str,
-        files: &[(String, String, rowan::SyntaxNode<Bestowen>)],
-        workspace: &Workspace,
-    ) -> Vec<LocatedDiagnostic> {
+    /// Parse diagnostics for one file, without the workspace pass.
+    fn base_diagnostics(&self, path: &str) -> Vec<LocatedDiagnostic> {
         let (Some(source), Some(input)) = (self.source_of(path), self.files.get(path)) else {
             return Vec::new();
         };
         let parsed = parse(&self.db, *input);
-        let mut out = features::diagnostics(&source, &parsed.diagnostics);
-        out.extend(
-            features::semantic_diagnostics(workspace, files)
-                .into_iter()
-                .map(|(_, d)| d),
-        );
-        out.sort_by_key(|d| (d.start, d.end));
-        out
+        features::diagnostics(&source, &parsed.diagnostics)
     }
-
-    /// A parse-and-index view of the whole workspace, built once.
     fn view(
         &self,
     ) -> (
@@ -142,13 +144,8 @@ impl Server {
         (files, workspace)
     }
 
-    fn publish(
-        &self,
-        conn: &Connection,
-        path: &str,
-        files: &[(String, String, rowan::SyntaxNode<Bestowen>)],
-        workspace: &Workspace,
-    ) {
+    /// Send one file's diagnostics to the editor.
+    fn send(&self, conn: &Connection, path: &str, items: &[LocatedDiagnostic]) {
         let Some(source) = self.source_of(path) else {
             return;
         };
@@ -156,9 +153,8 @@ impl Server {
         // line. Reusing `line` for both ends collapses every range to a point,
         // so an editor underlines nothing.
         let lines = LineIndex::new(&source);
-        let items: Vec<Value> = self
-            .diagnostics_for(path, files, workspace)
-            .into_iter()
+        let value: Vec<Value> = items
+            .iter()
             .map(|d| {
                 let (sl, sc) = lines.line_col(&source, d.start as usize);
                 let (el, ec) = lines.line_col(&source, d.end as usize);
@@ -176,8 +172,14 @@ impl Server {
         send_notification(
             conn,
             "textDocument/publishDiagnostics",
-            json!({"uri": path_to_uri(path), "diagnostics": items}),
+            json!({"uri": path_to_uri(path), "diagnostics": value}),
         );
+    }
+
+    /// Record a file's text after an *edit*, discarding cached diagnostics.
+    fn set_text_edited(&mut self, path: &str, text: String) {
+        self.set_text(path, text);
+        *self.diag.borrow_mut() = None;
     }
 
     /// Republish every file from one workspace view.
@@ -186,9 +188,29 @@ impl Server {
     /// alias change in one file can change what another file resolves to.
     fn publish_all(&self, conn: &Connection) {
         let (files, workspace) = self.view();
+        let all = self.all_semantic(&files, &workspace);
         for path in self.files.keys() {
-            self.publish(conn, path, &files, &workspace);
+            let mut item = self.base_diagnostics(path);
+            item.extend(all.get(path).into_iter().flatten().cloned());
+            self.send(conn, path, &item);
         }
+    }
+
+    /// Workspace semantic diagnostics, computed at most once per edit.
+    fn all_semantic(
+        &self,
+        files: &[(String, String, rowan::SyntaxNode<Bestowen>)],
+        workspace: &Workspace,
+    ) -> BTreeMap<String, Vec<LocatedDiagnostic>> {
+        if let Some(hit) = self.diag.borrow().as_ref() {
+            return hit.clone();
+        }
+        let mut by_file: BTreeMap<String, Vec<LocatedDiagnostic>> = BTreeMap::new();
+        for (path, d) in features::semantic_diagnostics(workspace, files) {
+            by_file.entry(path).or_default().push(d);
+        }
+        *self.diag.borrow_mut() = Some(by_file.clone());
+        by_file
     }
 
     /// Publish one file's diagnostics.
@@ -201,7 +223,10 @@ impl Server {
     /// genuinely can move another file's diagnostics, and it still goes wide.
     fn publish_one(&self, conn: &Connection, path: &str) {
         let (files, workspace) = self.view();
-        self.publish(conn, path, &files, &workspace);
+        let all = self.all_semantic(&files, &workspace);
+        let mut item = self.base_diagnostics(path);
+        item.extend(all.get(path).into_iter().flatten().cloned());
+        self.send(conn, path, &item);
     }
 }
 
@@ -311,13 +336,13 @@ fn handle_notification(conn: &Connection, server: &mut Server, note: Notificatio
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
-            server.set_text(&path.to_string_lossy(), text);
+            server.set_text_edited(&path.to_string_lossy(), text);
             server.publish_all(conn);
         }
         "textDocument/didSave" => {
             let Some(path) = uri_to_path(uri) else { return };
             if let Some(text) = server.source_of(&path.to_string_lossy()) {
-                server.set_text(&path.to_string_lossy(), text);
+                server.set_text_edited(&path.to_string_lossy(), text);
                 server.publish_all(conn);
             }
         }
