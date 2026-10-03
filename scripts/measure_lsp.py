@@ -113,6 +113,18 @@ class Server:
             }
         )
 
+    def edit(self, path: pathlib.Path, text: str, version: int) -> None:
+        self.send(
+            {
+                "jsonrpc": "2.0",
+                "method": "textDocument/didChange",
+                "params": {
+                    "textDocument": {"uri": path.as_uri(), "version": version},
+                    "contentChanges": [{"text": text}],
+                },
+            }
+        )
+
     def references(self, ident: int, path: pathlib.Path, line: int, column: int) -> None:
         self.send(
             {
@@ -138,6 +150,8 @@ def main() -> int:
     parser.add_argument("corpus", help="a project root to open over LSP")
     parser.add_argument("--sites", help="sites.json from examples/sites.rs")
     parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--edits", type=int, default=15,
+                        help="one-character edits to time after the warm queries")
     parser.add_argument("--binary", default="target/release/bestowen")
     args = parser.parse_args()
 
@@ -180,6 +194,28 @@ def main() -> int:
         print(
             f"references warm: n={len(latencies)}  median {percentile(latencies, 0.5):.2f} ms  "
             f"p95 {percentile(latencies, 0.95):.2f} ms  max {max(latencies):.2f} ms"
+        )
+
+    # A one-character edit, then the query it triggers. This is the operation an
+    # editor feels on every keystroke, and it is a different number from the one
+    # above: the edit has to be folded into the derived view and the file
+    # revalidated.
+    editable = [p for p in files if p.stat().st_size > 0]
+    if editable:
+        target = editable[0]
+        base = target.read_text(errors="replace")
+        edits: list[float] = []
+        for i in range(args.edits):
+            server.edit(target, base + (" " if i % 2 else "\n"), 100 + i)
+            probe = probes[0]
+            ident = 5000 + i
+            started = time.time()
+            server.references(ident, root / probe["file"], probe["line"], probe["char"])
+            server.await_reply(ident)
+            edits.append((time.time() - started) * 1000)
+        print(
+            f"warm edit + query: n={len(edits)}  median {percentile(edits, 0.5):.2f} ms  "
+            f"p95 {percentile(edits, 0.95):.2f} ms  max {max(edits):.2f} ms"
         )
     return 0
 
