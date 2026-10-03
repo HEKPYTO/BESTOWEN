@@ -43,10 +43,23 @@ def call_arity(text: str) -> int | None:
             if c == in_str:
                 in_str = None
         elif c in "\"'":
+            # A string is an argument. Without counting the opening quote,
+            # `f("text")` read as arity 0, so every piped call whose only
+            # written argument was a string came back one short of its true
+            # arity and the checker called it unjustified.
+            if depth == 1:
+                seen = True
             in_str = c
         elif c in "([{<":
             # `<` opens a bitstring, whose commas are not argument separators:
             # `frame(6, <<index::32, begin::32>>)` is arity 2, not 4.
+            #
+            # An argument is allowed to be bracketed, so the token opening one
+            # already makes the list non-empty. Marking `seen` only on an
+            # unbracketed argument read `f(<<0, 1, 2>>)` and `f([1])` as arity 0
+            # -- the same depth-at-exactly-1 mistake the engine had, ported here.
+            if depth >= 1:
+                seen = True
             depth += 1
         elif c in ")]}>":
             depth -= 1
@@ -59,6 +72,41 @@ def call_arity(text: str) -> int | None:
                 seen = True
         i += 1
     return None
+
+
+# `x |> f(...)` and `x |> Mod.f(...)`, ending exactly where the call name does.
+PIPE_INTO = re.compile(r"\|>\s*(?:[A-Z][\w.]*\.)?\s*$")
+
+
+# The identifier sitting immediately before an opening parenthesis.
+NAME_BEFORE_OPEN = re.compile(r"[A-Za-z_]\w*\??\s*\(")
+
+
+def name_offset(text: str, at: int) -> int:
+    """Where the called name starts, given where the reference was reported.
+
+    A qualified call is reported from the start of the whole expression --
+    `RC4.crypt(payload)` is reported at the dot before `crypt`, because the
+    qualified expression is the reference and an editor highlights all of it.
+    Reading the arity from the reported column therefore started on `crypt`
+    being one character too far left, and counted the wrong call.
+    """
+    m = NAME_BEFORE_OPEN.search(text, at)
+    return m.start() if m else at
+
+
+def piped_into(prefix: str) -> bool:
+    """Whether the call starting at the end of `prefix` is fed by a pipe.
+
+    `x |> Mod.f(a)` is `Mod.f(x, a)`, so the call carries one argument more
+    than its parentheses show. The engine has always known this -- piping is
+    idiomatic Elixir and counting parens alone hides every piped call -- and
+    this checker did not, so it called every piped reference unjustified.
+
+    `prefix` ends where the called name starts, so after a pipe it holds either
+    nothing, a module, or a module and the dot that follows it.
+    """
+    return bool(PIPE_INTO.search(prefix))
 
 
 def selftest() -> int:
@@ -155,7 +203,10 @@ def main() -> int:
                 bad += 1
                 print(f"  not a call to {name}: {hit['file']}:{hit['line']}:{hit['char']}  {text.strip()[:60]}")
                 continue
-            got = call_arity(text[hit["char"]:]) if hit["char"] < len(text) else None
+            at = name_offset(text, hit["char"])
+            got = call_arity(text[at:]) if at < len(text) else None
+            if got is not None and piped_into(text[:at]):
+                got += 1
             if got is not None and got != want:
                 bad += 1
                 print(f"  arity {got} != {want}: {hit['file']}:{hit['line']}:{hit['char']}  {text.strip()[:60]}")

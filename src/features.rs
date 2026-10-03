@@ -558,6 +558,9 @@ pub fn call_sites(
         // bare call made `references` report `:code.purge/1` as a caller of a
         // local `purge/1` defined in the same file, inventing two references
         // that do not exist.
+        //
+        // Two tokens back is the whole qualifier: a nested module lexes as one
+        // token, so `Deep.Nested.Thing` is a single `Alias`, not three.
         let qualifier = if i >= 2 && tokens[i - 1].kind() == SyntaxKind::Dot {
             match tokens[i - 2].kind() {
                 SyntaxKind::Alias | SyntaxKind::Atom => Some(tokens[i - 2].text().to_string()),
@@ -566,18 +569,7 @@ pub fn call_sites(
         } else {
             None
         };
-        // `x |> f()` is `f(x)`: the pipe supplies the argument the parens do
-        // not. Counting the parens alone gives arity 0, so every piped call was
-        // invisible to `references` -- and piping is idiomatic Elixir.
-        // `x |> Mod.f(a)` puts `.`, `Mod` and `|>` between the pipe and the
-        // name, so the pipe is three tokens back when the call is qualified and
-        // one back when it is not. Looking only one back meant every qualified
-        // piped call lost the piped argument and resolved at one arity too
-        // low -- `state() |> Picker.set_have([3])` read as `set_have/1` for a
-        // two-argument function.
-        let piped = tokens
-            .get(i.saturating_sub(if qualifier.is_some() { 3 } else { 1 }))
-            .is_some_and(|t| t.kind() == SyntaxKind::Pipe);
+        let piped = piped_before(&tokens, i, qualifier.is_some());
         let next_is_call = tokens
             .get(i + 1)
             .is_some_and(|t| t.kind() == SyntaxKind::LParen);
@@ -1089,14 +1081,12 @@ fn all_call_sites(tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>) -> Ve
             continue;
         };
         // The pipe supplies an argument the parens do not: `x |> Mod.f(a)` is
-        // `Mod.f(x, a)`. This scan had no pipe handling at all, so a piped call
-        // reported one arity too low and every such call came back as a false
-        // "does not define" finding. `call_sites` has the rule already; the
-        // qualified name puts `|>` three tokens back rather than one.
-        if tokens
-            .get(i.saturating_sub(3))
-            .is_some_and(|t| t.kind() == SyntaxKind::Pipe)
-        {
+        // `Mod.f(x, a)`. This scan had no pipe handling at all, so every piped
+        // call reported one arity too low and came back as a false "does not
+        // define" finding. The rule and the offset both come from the shared
+        // helper: these two copies of this scan had already drifted once, and
+        // that drift is how the bug reached one and not the other.
+        if piped_before(&tokens, i, true) {
             arity += 1;
         }
         out.push(CallSite {
@@ -1107,6 +1097,32 @@ fn all_call_sites(tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>) -> Ve
         });
     }
     out
+}
+
+/// Whether the call at `i` is the right-hand side of a pipe.
+///
+/// `x |> f()` is `f(x)`: the pipe supplies the argument the parens do not, so
+/// a call with empty parens after one is arity 1, not 0. Piping is idiomatic
+/// Elixir, so without this every piped call was invisible to `references` and
+/// came back from the diagnostics as a false "does not define".
+///
+/// `qualified` is the flag the caller already computed for the qualifier, so
+/// this is not a second scan: the pipe sits one token back from a bare name
+/// and three from a qualified one, because `Mod.f` writes `.`, `Mod`, `|>`
+/// ahead of it. A nested module is a single token, so three is right for
+/// `A.B.C.f` too.
+///
+/// Both scans that resolve a call site call this. They are two copies of one
+/// scan and had already drifted -- one knew about pipes, the other did not --
+/// so the rule lives here once.
+fn piped_before(
+    tokens: &[rowan::SyntaxToken<crate::syntax::kind::Bestowen>],
+    i: usize,
+    qualified: bool,
+) -> bool {
+    tokens
+        .get(i.saturating_sub(if qualified { 3 } else { 1 }))
+        .is_some_and(|t| t.kind() == SyntaxKind::Pipe)
 }
 
 /// The call site whose name token covers `offset`, if there is one.
@@ -2312,6 +2328,39 @@ mod tests {
             found[0].1.severity,
             Severity::Information,
             "an unknown function is a hint, not an error: macros may have defined it"
+        );
+    }
+
+    /// The pipe, through the diagnostic path rather than `call_sites`.
+    ///
+    /// The two other tests in this area drive `call_sites`, and the pipe bug
+    /// lived only in the separate scan behind `semantic_diagnostics` -- so both
+    /// of them stayed green straight through it. This drives the diagnostic
+    /// path, which is what the corpus measures, and removing the pipe bonus
+    /// from that scan makes it fail.
+    ///
+    /// A nested module is one token, not three: `Deep.Nested.Thing` lexes as a
+    /// single `Alias`, so the qualifier is read two tokens back.
+    #[test]
+    fn a_piped_qualified_call_reports_no_diagnostic() {
+        let (ws, files) = workspace_of(&[
+            (
+                "deep.ex",
+                "defmodule Deep.Nested.Thing do\n  def take(a, b), do: {a, b}\n  \
+                 def chunk(bin), do: bin\nend\n",
+            ),
+            (
+                "user.ex",
+                "defmodule User do\n  def go(bytes) do\n    \
+                   [bytes |> Deep.Nested.Thing.take([1]),\n     \
+                    Deep.Nested.Thing.take(bytes, [1]),\n     \
+                    bytes |> Deep.Nested.Thing.chunk()]\n  end\nend\n",
+            ),
+        ]);
+        assert!(
+            semantic_diagnostics(&ws, &files).is_empty(),
+            "three qualified calls that all resolve, piped or not: {:?}",
+            semantic_diagnostics(&ws, &files)
         );
     }
 
