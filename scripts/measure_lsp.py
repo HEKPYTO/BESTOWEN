@@ -126,18 +126,17 @@ class Server:
         )
 
     def references(self, ident: int, path: pathlib.Path, line: int, column: int) -> None:
-        self.send(
-            {
-                "jsonrpc": "2.0",
-                "id": ident,
-                "method": "textDocument/references",
-                "params": {
-                    "textDocument": {"uri": path.as_uri()},
-                    "position": {"line": line, "character": column},
-                    "context": {"includeDeclaration": False},
-                },
-            }
-        )
+        self.position_request(ident, "textDocument/references", path, line, column,
+                              extra={"context": {"includeDeclaration": False}})
+
+    def position_request(self, ident: int, method: str, path: pathlib.Path,
+                         line: int, column: int, extra: dict | None = None) -> None:
+        params = {
+            "textDocument": {"uri": path.as_uri()},
+            "position": {"line": line, "character": column},
+        }
+        params.update(extra or {})
+        self.send({"jsonrpc": "2.0", "id": ident, "method": method, "params": params})
 
 
 def percentile(values: list[float], q: float) -> float:
@@ -195,6 +194,39 @@ def main() -> int:
             f"references warm: n={len(latencies)}  median {percentile(latencies, 0.5):.2f} ms  "
             f"p95 {percentile(latencies, 0.95):.2f} ms  max {max(latencies):.2f} ms"
         )
+
+    # The bar in `architecture.md` is every feature on every file, not the one
+    # that was convenient to measure. `definition` and `hover` go through the
+    # same position machinery and are worth knowing separately; `documentSymbol`
+    # takes no position at all.
+    def timed(label: str, method: str, positional: bool) -> None:
+        samples: list[float] = []
+        base = 7000
+        for position, probe in enumerate(probes):
+            for repeat in range(args.repeats):
+                ident = base + position * 10 + repeat
+                target = root / probe["file"]
+                started = time.time()
+                if positional:
+                    server.position_request(ident, method, target,
+                                            probe["line"], probe["char"])
+                else:
+                    server.send({
+                        "jsonrpc": "2.0", "id": ident, "method": method,
+                        "params": {"textDocument": {"uri": target.as_uri()}},
+                    })
+                server.await_reply(ident)
+                samples.append((time.time() - started) * 1000)
+        if samples:
+            print(
+                f"{label:16} n={len(samples)}  median {percentile(samples, 0.5):.2f} ms  "
+                f"p95 {percentile(samples, 0.95):.2f} ms  max {max(samples):.2f} ms"
+            )
+
+    timed("definition", "textDocument/definition", True)
+    timed("hover", "textDocument/hover", True)
+    timed("documentSymbol", "textDocument/documentSymbol", False)
+
 
     # A one-character edit, then the query it triggers. This is the operation an
     # editor feels on every keystroke, and it is a different number from the one
