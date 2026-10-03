@@ -25,14 +25,24 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
 
-      # The corpus sweep in tests/corpus.rs needs BESTOWEN_CORPUS, a
+      # The corpus sweep in tests/corpus.rs wants BESTOWEN_CORPUS, a
       # colon-separated list of real Elixir project roots. That corpus is the
       # owner's private code and is never committed or uploaded, so CI does not
-      # set it. With the variable unset every test in that file prints
-      # "BESTOWEN_CORPUS unset; corpus test skipped" to stderr and returns
-      # before doing any work, so the run stays green and checks nothing. That
-      # is deliberate: `cargo test` must pass on a machine with no corpus.
-      # See CONTRIBUTING.md for how to run it locally against real projects.
+      # set it -- and `roots()` falls back to the committed Elixir fixture,
+      # printing a notice to stderr. So this run *does* parse: seven real
+      # `.ex` files, through the same losslessness and shape checks the full
+      # corpus gets.
+      #
+      # It is a small population, and the honest limit is that: CI proves the
+      # parser works on real Elixir, not that it holds up on a project. The
+      # 0.73%-error figure over 1,646 files, and the parser defects that came
+      # out of it, came from running the corpus locally. See
+      # CONTRIBUTING.md for how, and docs/spec/testing.md for what it found.
+      #
+      # This comment once claimed the run "checks nothing". It was wrong in the
+      # stricter direction than it sounds -- CI was parsing, and saying
+      # otherwise would have been trusting a weaker guarantee than the one that
+      # holds.
       - name: Test
         run: cargo test --locked
 
