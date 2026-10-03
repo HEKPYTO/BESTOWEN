@@ -1825,6 +1825,30 @@ mod tests {
         }
     }
 
+    /// `\0` is a complete escape on its own.
+    ///
+    /// Consuming three octal digits unconditionally ate the closing quote of
+    /// `"\0"`, ran the string to end of line, and dropped every definition
+    /// after it in the file. The Elixir standard library's `File` module lost
+    /// four that way, and its `normalize_modes` clauses with them.
+    #[test]
+    fn an_octal_escape_is_one_to_three_digits() {
+        for src in [
+            "defmodule A do\n  def f, do: \"\\0\"\nend\n",
+            "defmodule B do\n  def f, do: \"\\07\"\nend\n",
+            "defmodule C do\n  def f, do: \"\\077\"\nend\n",
+            "defmodule D do\n  def f, do: :binary.match(x, \"\\0\")\nend\n",
+            "defmodule E do\n  def f, do: \"a\\0b\"\nend\n",
+        ] {
+            assert_eq!(
+                crate::syntax::parse_str(src).diagnostics.len(),
+                0,
+                "expected no diagnostics:\n{}",
+                src
+            );
+        }
+    }
+
     /// An atom whose *name* is escaped.
     ///
     /// `:\\n`, `:\\s`, `:\\\\`, `:\"`, `:\\<` are ordinary in code that compares

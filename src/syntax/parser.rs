@@ -568,6 +568,17 @@ impl<'a> Parser<'a> {
             self.bump();
             return;
         }
+        // `defmacro (..) do` declares `Kernel../2`: the operator is the name,
+        // parenthesised. Reading `(..)` as an expression wants an operand on
+        // each side of the range operator and finds neither.
+        if self.at(LParen) && self.kind_at(1).as_infix_class().is_some() {
+            self.bump();
+            self.bump();
+            if self.at(RParen) {
+                self.bump();
+            }
+            return;
+        }
         if self.at_operator_name() {
             self.bump();
             if !self.at(Do) && !self.at(LParen) && !self.at_eof() {
@@ -1301,6 +1312,119 @@ impl<'a> Parser<'a> {
 mod tests {
     use super::*;
     use crate::syntax::SyntaxKind;
+
+    /// How many modules and distinct functions a source yields.
+    ///
+    /// Counted through `ModuleIndex`, not by counting `Def` nodes: the parser
+    /// emits one `Def` per clause and the index groups the clauses of one
+    /// function, so the two differ by design and only the index is what a
+    /// consumer sees.
+    fn shape(src: &str) -> (usize, usize) {
+        let parse = parse_str(src);
+        assert_eq!(
+            parse.diagnostics.len(),
+            0,
+            "must parse clean: {:?}",
+            parse
+                .diagnostics
+                .iter()
+                .map(|d| d.message.clone())
+                .collect::<Vec<_>>()
+        );
+        let index = crate::semantics::module_index(&parse.syntax, src);
+        let defs: usize = index.modules.iter().map(|m| m.defs.len()).sum();
+        (index.modules.len(), defs)
+    }
+
+    /// Eight shapes that all shipped broken.
+    ///
+    /// Each was found by putting the Elixir standard library in the corpus
+    /// sweep, which needs a third-party checkout no CI has. Left unguarded
+    /// here, they would regress the moment that corpus is not run -- the same
+    /// silence that let them ship in the first place.
+
+    /// `defmodule(Foo, do: ...)` is a call to the macro, not a declaration.
+    /// Read as a declaration it invented four modules in `guard_test.exs`.
+    #[test]
+    fn a_parenthesised_defmodule_is_a_call() {
+        assert_eq!(
+            shape("defmodule(LiteralUsage, do: defguard(1))\n"),
+            (0, 0),
+            "a call declares nothing"
+        );
+        assert_eq!(
+            shape("defmodule A do\nend\n").0,
+            1,
+            "the bare form still declares a module"
+        );
+    }
+
+    /// `def +value do` names a function with an operator. Parsing that as an
+    /// expression wants a left operand, so nine definitions in `Kernel` were
+    /// dropped.
+    #[test]
+    fn an_operator_can_name_a_function() {
+        assert_eq!(
+            shape("defmodule A do\n  def +value do\n    1\n  end\nend\n").1,
+            1
+        );
+        assert_eq!(
+            shape("defmodule A do\n  defmacro !value do\n    1\n  end\nend\n").1,
+            1
+        );
+    }
+
+    /// `def not value do` names `Kernel.not/1`, and `not` lexes as a keyword
+    /// rather than an identifier.
+    #[test]
+    fn a_keyword_operator_can_name_a_function() {
+        assert_eq!(
+            shape("defmodule A do\n  def not value do\n    1\n  end\nend\n").1,
+            1
+        );
+    }
+
+    /// `defmacro @expr` declares a function named after a module attribute,
+    /// which is how `Kernel` declares `@`.
+    #[test]
+    fn a_module_attribute_can_name_a_function() {
+        // Two clauses of one function: the index groups them, so this is one.
+        assert_eq!(
+            shape("defmodule A do\n  defmacro @expr\n  defmacro @expr do\n    1\n  end\nend\n").1,
+            1
+        );
+        assert_eq!(shape("defmodule A do\n  defmacro @expr\nend\n").1, 1);
+    }
+
+    /// `()` is the empty tuple, and also a nullary `fn` pattern.
+    /// `quote_test.exs` writes `() -> 1` and would not parse past it.
+    #[test]
+    fn an_empty_pair_is_a_tuple_and_a_nullary_pattern() {
+        assert_eq!(
+            shape("defmodule A do\n  def f do\n    x = ()\n    x\n  end\nend\n").1,
+            1
+        );
+        assert_eq!(
+            shape("defmodule A do\n  def f do\n    fn () -> 1 end\n  end\nend\n").1,
+            1
+        );
+    }
+
+    /// `defguard(args, expr, caller)` is a call; `defmacro (..) do` declares
+    /// `Kernel../2`. A parenthesis does not by itself decide which.
+    #[test]
+    fn a_parenthesis_after_a_definition_keyword_is_not_always_a_call() {
+        assert_eq!(
+            shape("defmodule A do\n  defguard(args, expr, caller)\nend\n").1,
+            0,
+            "the call form declares nothing"
+        );
+        assert_eq!(
+            shape("defmodule A do\n  defmacro (..) do\n    1\n  end\nend\n").1,
+            1,
+            "a parenthesised operator is still a name"
+        );
+    }
 
     /// The test that proves the product. From `spec/testing.md` Part 3,
     /// unchanged. All three assertions matter, and none may be weakened.
