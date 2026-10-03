@@ -999,14 +999,13 @@ mod tests {
         assert_eq!(fields, ["name", "age"]);
     }
 
-    #[test]
     /// A `fn` body is one argument, however many commas it contains.
     ///
     /// The shape is not synthetic: `phoenix/test/mix/tasks/
     /// phx.gen.context_test.exs` calls `in_tmp_project(config.test, fn ->
     /// assert_raise Mix.Error, ~r/.../, fn -> ... end end)`, and counting the
-    /// body's commas reported arity 4, so eighteen ordinary two-argument calls
-    /// in that file resolved to nothing and disappeared from `references`.
+    /// body's commas reported arity 4, so three ordinary two-argument calls in
+    /// that file resolved to nothing and vanished from `references`.
     #[test]
     fn a_fn_body_counts_as_one_argument() {
         let src = "defmodule A do\n  def run(cfg, f), do: :ok\n  def go do\n    run(cfg, fn ->\n      assert_raise E, msg, fn -> 1 end\n    end)\n    run(cfg, fn -> 1 end)\n    run(cfg, [a: 1, b: 2])\n    run(cfg, %{do: 1, end: 2})\n  end\nend\n";
@@ -1018,6 +1017,7 @@ mod tests {
             "four two-argument calls, none of them split by an inner comma"
         );
     }
+    #[test]
 
     fn call_sites_match_on_name_and_arity() {
         let src = "defmodule A do\n  def run(a), do: :ok\n  def run(a, b), do: :ok\n  def go, do: run(1) + run(1, 2) + run(1, 2, 3)\nend\n";
