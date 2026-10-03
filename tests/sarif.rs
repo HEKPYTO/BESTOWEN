@@ -35,7 +35,12 @@ fn fixture(name: &str) -> String {
     // on entry, and cargo runs the tests in parallel threads of one binary --
     // so one deleted the other's files while a CLI process was still reading
     // them. That was an intermittent failure with no message worth having.
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    // Unique per *call*, not just per test: a name per test stopped two tests
+    // sharing a path, and a counter stops two calls racing inside one binary,
+    // which is the same class of failure again.
+    static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{n}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
