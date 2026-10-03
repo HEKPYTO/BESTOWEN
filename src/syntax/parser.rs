@@ -740,6 +740,16 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_unary(&mut self) {
+        // A module block is a complete expression in any position, not only
+        // where a statement may start: Elixir's own tests write
+        // `result = defmodule Sample do ... end`, and `parse_expr` is what the
+        // right-hand side of `=` goes through. Definitions are deliberately
+        // *not* added here -- doing so leaked defs out of a quote body and
+        // turned `for def <- defs` into a definition.
+        if self.quote_depth == 0 && self.at_module_def() {
+            self.parse_module();
+            return;
+        }
         match self.kind() {
             At => {
                 self.parse_attribute();
@@ -1638,6 +1648,41 @@ end
                 .filter(|n| n.kind() == SyntaxKind::Module)
                 .count();
             assert_eq!(modules, want, "{label} lost a module");
+        }
+    }
+
+    /// A module block is an expression in any position.
+    ///
+    /// Beyond being a call argument (see the other test here), Elixir's own
+    /// tests write `result = defmodule Sample do ... end`. `parse_expr` -- which
+    /// is what the right-hand side of `=` goes through -- had no `defmodule`
+    /// case, so the module never became a node.
+    ///
+    /// Definition keywords are deliberately *not* accepted here: adding them
+    /// leaked definitions out of a quote body and turned `for def <- defs` into
+    /// a definition.
+    #[test]
+    fn a_module_block_is_an_expression_in_any_position() {
+        for (label, src, want) in [
+            (
+                "assignment right-hand side",
+                "defmodule A do\n  test \"x\" do\n    result =\n      defmodule Sample do\n        1 + 2\n      end\n\n    assert result\n  end\nend\n",
+                2usize,
+            ),
+            (
+                "inside a quote it stays opaque",
+                "defmodule B do\n  defmacro m do\n    quote do\n      defmodule Inner do\n        def a, do: 1\n      end\n    end\n  end\nend\n",
+                1usize,
+            ),
+        ] {
+            let parse = parse_str(src);
+            assert_eq!(parse.diagnostics.len(), 0, "{label} produced {:?}", parse.diagnostics);
+            let modules = parse
+                .syntax
+                .descendants()
+                .filter(|n| n.kind() == SyntaxKind::Module)
+                .count();
+            assert_eq!(modules, want, "{label}");
         }
     }
 }
