@@ -86,7 +86,7 @@ Machine: Apple M2, 8 cores, 24 GiB, macOS 26.5.1. The host was heavily loaded
 throughout — load average around 60 — so read every number as an upper bound,
 not a floor.
 
-Most figures above are printed by a committed test:
+Most figures above come from a committed test or script:
 
 ```sh
 # the LSP end-to-end round trip, and the warm edit at the query layer
@@ -102,9 +102,9 @@ scripts/measure_lsp.py /path/to/project --sites /tmp/sites.json
 Two rows are **not** re-runnable as written. The `ecto`, `credo` and `phoenix`
 latencies came from a scratch driver against checkouts this box later cleared;
 they are marked because nobody can reproduce them today. That is why
-`scripts/measure_lsp.py` is committed -- every latency above was taken with a
-throwaway script, and the ones that mattered became unreproducible when `/tmp`
-was cleared.
+`scripts/measure_lsp.py` is committed: those three were each measured with a
+throwaway script, and each became unreproducible when this box cleared `/tmp`.
+The `<example_project>` row uses the committed one, so it can be re-run.
 
 The corpus figures come from the population named above, and the file count for
 each one is readable from `bestowen-cli index --json <root> | jq .files`.

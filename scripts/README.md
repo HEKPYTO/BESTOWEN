@@ -10,6 +10,7 @@ shipped in the crate.
 | `benchmark.sh` | Measures Bestowen against `expert` on this machine, today: cold and warm separately, every figure a median with its spread, the load average printed, and the references parity figure printed next to the timings. |
 | `refresh_oracle_answers.py` | Re-records **only** the `bestowen` answers in `tests/differential/expert-oracle.json`, by driving the release server over the committed probe list. It never touches an `expert` answer and refuses to write if one would change. Run it after any parser or resolution change, or the differential test fails on its own stale recording rather than on the code. |
 | `benchmark_lsp.py` | The LSP half of `benchmark.sh`. Imports `Server` from `tests/differential/capture.py` rather than driving a second protocol of its own. |
+| `measure_lsp.py` | Load and warm-query latency over the LSP protocol on one project, with no `expert` involved. Prints the file count it opened, so the timing can be checked against `bestowen-cli index --json \| jq .files` rather than trusted. This exists because every latency in the README was first taken with a throwaway script, and the ones that mattered became unreproducible when this box cleared `/tmp`. |
 
 `hooks/` is not on `PATH` and git does not read it until you point it there,
 which is the whole install:
@@ -76,28 +77,3 @@ schema*, not that it serialises to JSON with the right keys. `tests/sarif.rs`
 checks the structural invariants so a regression names itself without any
 validator installed; this script is the stronger check, running a real JSON
 Schema validator over a real corpus.
-
-## `measure_lsp.py`
-
-Load and warm-query latency over the LSP protocol on a real project:
-
-```sh
-scripts/measure_lsp.py /path/to/project --sites /tmp/sites.json
-```
-
-Two numbers, because they are different operations: **load** is every file
-opened through to the first answered request, and **warm query** is
-`textDocument/references` at each probe position afterwards.
-
-It prints the number of files it opened, and that printout is the point. A
-timing means nothing without its population, and this project published three
-load figures whose file counts turned out to be wrong -- one of them because the
-walk counted `.muse` agent worktrees, which `bestowen-cli index` excludes. To
-check a run against the population the CLI used:
-
-```sh
-bestowen-cli index --json /path/to/project | jq .files
-```
-
-Probe positions come from `examples/sites.rs`, so they are the ones the
-differential harness picks rather than a hand-picked set.
