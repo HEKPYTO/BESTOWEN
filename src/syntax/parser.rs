@@ -231,7 +231,18 @@ impl<'a> Parser<'a> {
 
     /// True for the keywords that introduce a module body.
     fn at_module_def(&self) -> bool {
-        matches!(self.text(), "defmodule" | "defprotocol" | "defimpl") && self.kind() == Identifier
+        if self.kind() != Identifier
+            || !matches!(self.text(), "defmodule" | "defprotocol" | "defimpl")
+        {
+            return false;
+        }
+        // A declaration names its module bare -- `defmodule Foo do`. The
+        // parenthesised form is a *call* to the macro, and reading it as a
+        // declaration invented modules: the Elixir standard library's
+        // `guard_test.exs` contains `defmodule(LiteralUsage, do:
+        // defguard("literal is bad"))`, testing exactly that shape, and we
+        // indexed 54 modules where the file declares 52.
+        self.kind_at(1) != LParen
     }
 
     /// True for the keywords that introduce a definition.
