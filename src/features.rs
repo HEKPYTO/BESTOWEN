@@ -320,12 +320,16 @@ pub fn call_sites(
         ) {
             continue;
         }
-        // `Foo.name(args)` puts a Dot and a qualifier before the name.
-        let qualifier = if i >= 2
-            && tokens[i - 1].kind() == SyntaxKind::Dot
-            && tokens[i - 2].kind() == SyntaxKind::Alias
-        {
-            Some(tokens[i - 2].text().to_string())
+        // `Foo.name(args)` puts a Dot and a qualifier before the name. An
+        // Erlang module is an atom -- `:code.purge(m)` -- and reading it as a
+        // bare call made `references` report `:code.purge/1` as a caller of a
+        // local `purge/1` defined in the same file, inventing two references
+        // that do not exist.
+        let qualifier = if i >= 2 && tokens[i - 1].kind() == SyntaxKind::Dot {
+            match tokens[i - 2].kind() {
+                SyntaxKind::Alias | SyntaxKind::Atom => Some(tokens[i - 2].text().to_string()),
+                _ => None,
+            }
         } else {
             None
         };
@@ -381,11 +385,22 @@ fn arity_at(
     open: usize,
 ) -> Option<u32> {
     let mut depth = 0i32;
+    let mut blocks = 0i32;
     let mut commas = 0u32;
     let mut any = false;
 
-    for token in tokens.iter().skip(open) {
+    for (i, token) in tokens.iter().enumerate().skip(open) {
         match token.kind() {
+            // A `fn -> ... end` body is one argument, however many commas its
+            // own arguments contain. Without this, `in_tmp_project(cfg, fn ->
+            // assert_raise Error, msg, fn -> ... end end)` counted three commas
+            // inside the body as separators and reported arity 4 for a call
+            // with two arguments, so those sites vanished from `references`.
+            //
+            // `do:` is a keyword key, not a block opener.
+            SyntaxKind::Fn => blocks += 1,
+            SyntaxKind::Do if tokens.get(i + 1).is_none_or(|t| t.text() != ":") => blocks += 1,
+            SyntaxKind::End if blocks > 0 => blocks -= 1,
             SyntaxKind::LParen
             | SyntaxKind::LBracket
             | SyntaxKind::LCurly
@@ -399,7 +414,7 @@ fn arity_at(
                     return Some(u32::from(any) + commas);
                 }
             }
-            SyntaxKind::Comma if depth == 1 => commas += 1,
+            SyntaxKind::Comma if depth == 1 && blocks == 0 => commas += 1,
             _ if depth == 1 => any = true,
             _ => {}
         }
@@ -985,6 +1000,25 @@ mod tests {
     }
 
     #[test]
+    /// A `fn` body is one argument, however many commas it contains.
+    ///
+    /// The shape is not synthetic: `phoenix/test/mix/tasks/
+    /// phx.gen.context_test.exs` calls `in_tmp_project(config.test, fn ->
+    /// assert_raise Mix.Error, ~r/.../, fn -> ... end end)`, and counting the
+    /// body's commas reported arity 4, so eighteen ordinary two-argument calls
+    /// in that file resolved to nothing and disappeared from `references`.
+    #[test]
+    fn a_fn_body_counts_as_one_argument() {
+        let src = "defmodule A do\n  def run(cfg, f), do: :ok\n  def go do\n    run(cfg, fn ->\n      assert_raise E, msg, fn -> 1 end\n    end)\n    run(cfg, fn -> 1 end)\n    run(cfg, [a: 1, b: 2])\n    run(cfg, %{do: 1, end: 2})\n  end\nend\n";
+        let tree = parse_str(src).syntax;
+        let sites = call_sites(&tree, "run", Some(2));
+        assert_eq!(
+            sites.len(),
+            4,
+            "four two-argument calls, none of them split by an inner comma"
+        );
+    }
+
     fn call_sites_match_on_name_and_arity() {
         let src = "defmodule A do\n  def run(a), do: :ok\n  def run(a, b), do: :ok\n  def go, do: run(1) + run(1, 2) + run(1, 2, 3)\nend\n";
         let sites = call_sites(&tree_of(src), "run", Some(1));

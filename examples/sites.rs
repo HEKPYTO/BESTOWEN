@@ -171,6 +171,7 @@ fn main() {
         }
     }
     let mut ambiguous_probes = 0usize;
+    let mut macro_sites: Vec<serde_json::Value> = Vec::new();
 
     // One resolver for the whole corpus. `definition_target` rebuilds every
     // file's index per call, so calling it per candidate cost thousands of
@@ -243,6 +244,17 @@ fn main() {
                         | Some(bestowen::semantics::DefKind::Defguard)
                         | Some(bestowen::semantics::DefKind::Defguardp)
                 ) {
+                    // Recorded, not just counted: the differential counts a
+                    // macro call site's result separately and never as a
+                    // failure, and it finds them by comparing against this
+                    // list. A corpus run that omits it scores every macro hit
+                    // as a missed reference.
+                    let (ml, mc) = lines.line_col(src, offset as usize);
+                    macro_sites.push(serde_json::json!({
+                        "file": path,
+                        "line": ml - 1,
+                        "char": mc - 1,
+                    }));
                     macro_probes += 1;
                     continue;
                 }
@@ -310,7 +322,9 @@ fn main() {
             quote(probe.target.clone())
         ));
     }
-    json.push_str("\n  ]\n}\n");
+    json.push_str("\n  ],\n  \"macro_sites\": ");
+    json.push_str(&serde_json::to_string(&macro_sites).expect("macro sites"));
+    json.push_str("\n}\n");
     if out.is_empty() {
         print!("{json}");
     } else {

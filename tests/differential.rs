@@ -194,8 +194,41 @@ fn in_def(root: &Path, hit: &Hit) -> bool {
     let Some(offset) = byte_offset(root, hit) else {
         return false;
     };
-    declaration_starts(root, &hit.0).contains(&offset)
+    if declaration_starts(root, &hit.0).contains(&offset) {
+        return true;
+    }
+    // ExUnit heads declare a named block with a macro call, so they have no
+    // `FunctionClause` name token for `declaration_starts` to find, and the hit
+    // lands on the `test` / `describe` keyword. `expert` returns it as a
+    // reference anyway; `includeDeclaration: false` excludes it, so counting
+    // it charges a resolution miss for a declaration we never report.
+    //
+    // The keyword must begin at the hit's own column. A prefix test alone
+    // would swallow `def f(x), do: g(y)`, whose `g` is a real reference in the
+    // head -- the exact loss the doc above warns about.
+    let line = line_of(root, &hit.0, hit.1);
+    let col = hit.2 as usize;
+    line.is_char_boundary(col) && DECLARATION_HEADS.iter().any(|k| line[col..].starts_with(k))
 }
+
+/// Keywords that begin a declaration head, in either of the two forms: a
+/// `FunctionClause` name token, which `declaration_starts` finds in the tree,
+/// or a macro call such as `test "..." do`, which has no name token at all.
+const DECLARATION_HEADS: [&str; 13] = [
+    "def ",
+    "defp ",
+    "defmacro ",
+    "defmacrop ",
+    "defguard ",
+    "defguardp ",
+    "defdelegate ",
+    "defexception ",
+    "defstruct ",
+    "test ",
+    "describe ",
+    "setup ",
+    "setup_all ",
+];
 
 /// Byte offsets of each definition's own name token.
 fn declaration_starts(root: &Path, file: &str) -> &'static [u32] {
@@ -241,28 +274,9 @@ fn category(root: &Path, macro_sites: &BTreeSet<Hit>, hit: &Hit) -> &'static str
         return "definition-site";
     }
     let source = line_of(root, &hit.0, hit.1);
-    // `expert` returns the definition's own line among its references, for
-    // every keyword and not just macros. We drop every definition, by design,
-    // so these are a named disagreement and must not be charged to the
-    // `local` bucket -- doing so understates ordinary resolution by however
-    // many definitions a corpus happens to declare.
-    let trimmed = source.trim_start();
-    if [
-        "def ",
-        "defp ",
-        "defmacro ",
-        "defmacrop ",
-        "defguard ",
-        "defguardp ",
-        "defdelegate ",
-        "defexception ",
-        "defstruct ",
-    ]
-    .iter()
-    .any(|k| trimmed.starts_with(k))
-    {
-        return "definition-site";
-    }
+    // `in_def` already covers every declaration keyword and requires the
+    // keyword to begin at the hit's column. This older prefix test did not, so
+    // it also swallowed real calls inside a head like `def f(x), do: g(y)`.
     if in_interpolation(&source, hit.2) {
         return "interpolation";
     }
@@ -524,7 +538,22 @@ fn references_parity_against_expert() {
         // which would make the headline a measure of a protocol violation.
         let raw: BTreeSet<Hit> =
             hits(record.get("expert"), root).unwrap_or_else(|| panic!("{id} has no expert answer"));
-        let expected: BTreeSet<Hit> = raw.iter().filter(|h| !in_def(root, h)).cloned().collect();
+        // `expert` is arity-loose: on `phoenix`, a probe for
+        // `Phoenix.Token.sign/3` came back carrying every `Token.sign/4` call,
+        // because `def sign(context, salt, data, opts \\ [])` defines both and
+        // the oracle answers by name. Same reasoning as `in_def`: those hits
+        // are the oracle being wrong, and counting them charges this engine
+        // with misses it cannot win.
+        let want_arity = site_at(&files, root, &position(probe)).map(|s| s.arity);
+        let expected: BTreeSet<Hit> = raw
+            .iter()
+            .filter(|h| !in_def(root, h))
+            .filter(|h| match (want_arity, site_at(&files, root, h)) {
+                (Some(want), Some(site)) => site.arity == want,
+                _ => true,
+            })
+            .cloned()
+            .collect();
         let expected_plain: BTreeSet<Hit> = expected.difference(&macro_sites).cloned().collect();
 
         let found = ours(&files, root, &position(probe));
