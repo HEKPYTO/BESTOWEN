@@ -217,6 +217,15 @@ pub fn references(
         let aliases = crate::semantics::AliasTable::from_index(&index);
         let lines = LineIndex::new(src);
         let local_module = owns_module(&index, module);
+        // A bare call also reaches a module this file imports, not just the
+        // one it defines. `Mix.Tasks.Ecto.Create` does `import Mix.Ecto` and
+        // then calls `ensure_implements/3` bare; `definition_target` resolves
+        // that, but a bare call gated on `local_module` alone reported zero
+        // references for a function with two call sites.
+        let imported = crate::semantics::ImportGraph::from_index(&index)
+            .importers_of(module)
+            .iter()
+            .any(|e| matches!(e.kind, crate::semantics::DirectiveKind::Import));
 
         for call in call_sites(tree, name, Some(arity)) {
             let written = call.name.clone();
@@ -230,8 +239,9 @@ pub fn references(
                         None
                     }
                 }
-                // Bare `run(x)`: only inside the defining module itself.
-                None => local_module.then(|| module.to_string()),
+                // Bare `run(x)`: inside the defining module, or in a file
+                // that imports it.
+                None => (local_module || imported).then(|| module.to_string()),
             };
             if target.is_none() {
                 continue;

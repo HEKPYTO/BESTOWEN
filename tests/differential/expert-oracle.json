@@ -1,6 +1,7 @@
 {
   "expert_version": "0.1.11",
-  "fixture": "fixture",
+  "corpus": "fixture",
+  "source_files": 9,
   "results": [
     {
       "kind": "probe",
@@ -886,7 +887,13 @@
           4
         ]
       ],
-      "bestowen": []
+      "bestowen": [
+        [
+          "lib/fixture/macro_user.ex",
+          4,
+          4
+        ]
+      ]
     },
     {
       "kind": "probe",
@@ -903,7 +910,13 @@
           4
         ]
       ],
-      "bestowen": []
+      "bestowen": [
+        [
+          "lib/fixture/macro_user.ex",
+          8,
+          4
+        ]
+      ]
     },
     {
       "kind": "probe",
@@ -920,7 +933,13 @@
           4
         ]
       ],
-      "bestowen": []
+      "bestowen": [
+        [
+          "lib/fixture/macro_user.ex",
+          12,
+          4
+        ]
+      ]
     },
     {
       "kind": "definition",
