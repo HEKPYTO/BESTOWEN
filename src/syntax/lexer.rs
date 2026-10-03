@@ -1878,4 +1878,26 @@ mod tests {
             );
         }
     }
+
+    /// An atom may carry a keyword key's colon.
+    ///
+    /// `[:%: :%{}]` is how Elixir's own `map_test.exs` writes it. The lexer
+    /// already produced `Atom ":%:"`; the parser's `at_kw_key` only accepted an
+    /// `Identifier`, so the pair was parsed as an expression. A *quoted* atom
+    /// must stay excluded -- `:"a:"` also ends in a colon but is a value.
+    #[test]
+    fn an_atom_carries_a_keyword_key_colon() {
+        for src in [
+            "defmodule A do\n  def f, do: [:%: :%{}]\nend\n",
+            "defmodule B do\n  def f, do: [:\"a:\"]\nend\n",
+            "defmodule C do\n  def f, do: [a: 1]\nend\n",
+        ] {
+            assert_eq!(
+                crate::syntax::parse_str(src).diagnostics.len(),
+                0,
+                "expected no diagnostics:\n{}",
+                src
+            );
+        }
+    }
 }

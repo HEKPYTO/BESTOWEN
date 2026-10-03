@@ -189,7 +189,17 @@ impl<'a> Parser<'a> {
     /// An `Identifier` whose text ends in a colon: `do:`, `else:`, `Engine:`.
     /// The lexer put the colon in the token, so this is the whole test.
     fn at_kw_key(&self) -> bool {
-        self.kind() == Identifier && self.text().ends_with(':') && self.text() != "::"
+        if !self.text().ends_with(':') || self.text() == "::" {
+            return false;
+        }
+        match self.kind() {
+            Identifier => true,
+            // An atom can carry the colon too: `[:%: :%{}]` is a keyword pair
+            // whose key is the atom `:%`. A *quoted* atom is excluded -- `:"a:"`
+            // also ends in a colon but is a value, not a key.
+            Atom => !self.text().starts_with(":\""),
+            _ => false,
+        }
     }
 
     /// Is the `quote` we are sitting on the head of a block form?
