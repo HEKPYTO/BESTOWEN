@@ -394,8 +394,25 @@ impl Server {
             .as_ref()
             .is_some_and(|cached| cached.fingerprint == fingerprint);
         if !unchanged {
-            let all = self.all_semantic(files, workspace);
-            return all.get(path).cloned().unwrap_or_default();
+            // The workspace sets moved, so nothing cached is trustworthy --
+            // including `diag` itself, which `set_text_edited` deliberately
+            // keeps. Going through `all_semantic` here returned the stale map
+            // and filed it as current: an edit that added a module revalidated
+            // nothing and still looked fast.
+            let facts = features::WorkspaceFacts::of(indexes);
+            let mut by_file: BTreeMap<String, Vec<LocatedDiagnostic>> = BTreeMap::new();
+            for (p, d) in
+                features::semantic_diagnostics_for(workspace, files, indexes, &facts, None)
+            {
+                by_file.entry(p).or_default().push(d);
+            }
+            let mine = by_file.get(path).cloned().unwrap_or_default();
+            *self.diag.borrow_mut() = Some(DiagCache {
+                by_file,
+                fingerprint,
+                facts,
+            });
+            return mine;
         }
         // Taken out of the cell so the cached workspace sets can be read while
         // the result is computed and written back without cloning them.
