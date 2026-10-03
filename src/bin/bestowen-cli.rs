@@ -24,6 +24,7 @@ USAGE:
     bestowen-cli parse <file> [--json] [--no-trivia]
     bestowen-cli index <dir> [--json]
     bestowen-cli check <dir> [--format sarif|json|text] [--fail-on <level>]
+    bestowen-cli references <dir> <file>:<line>:<char> [--json]
     bestowen-cli --help
 
 COMMANDS:
@@ -70,6 +71,7 @@ fn run(args: &[String]) -> Result<ExitCode, std::string::String> {
         "parse" => parse_command(&args[1..]),
         "index" => index_command(&args[1..]),
         "check" => check_command(&args[1..]),
+        "references" => references_command(&args[1..]),
         other => Err(format!("unknown command {other:?}\n\n{USAGE}")),
     }
 }
@@ -142,6 +144,113 @@ fn parse_command(args: &[String]) -> Result<ExitCode, std::string::String> {
 /// Roadmap 2.9. This is the same walk the LSP server does at startup, so a
 /// discrepancy between what it prints and what the server believes is a bug
 /// in exactly one place rather than two.
+/// `references` over one position, without the protocol.
+///
+/// The differential harness drives this through LSP. This exists so an answer can
+/// be checked by hand -- or by a script that does not speak LSP -- against the
+/// source it claims.
+fn references_command(args: &[String]) -> Result<ExitCode, std::string::String> {
+    let mut json_out = false;
+    let mut root: Option<&str> = None;
+    let mut at: Option<&str> = None;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => json_out = true,
+            "--help" | "-h" => {
+                print!("{USAGE}");
+                return Ok(ExitCode::SUCCESS);
+            }
+            other if root.is_none() => root = Some(other),
+            other => at = Some(other),
+        }
+    }
+    let (Some(root), Some(at)) = (root, at) else {
+        return Err("references needs <dir> and <file>:<line>:<char>\n\n".to_string() + USAGE);
+    };
+    let root = std::path::PathBuf::from(root);
+    if !root.is_dir() {
+        return Err(format!("{} is not a directory", root.display()));
+    }
+    let mut parts = at.rsplitn(3, ':');
+    let char: u32 = parts
+        .next()
+        .and_then(|c| c.parse().ok())
+        .ok_or_else(|| format!("bad position {at:?}: expected file:line:char"))?;
+    let line: u32 = parts
+        .next()
+        .and_then(|l| l.parse().ok())
+        .ok_or_else(|| format!("bad position {at:?}: expected file:line:char"))?;
+    let file = parts.next().unwrap_or_default();
+    let rel = std::path::PathBuf::from(file);
+    let abs = root.join(&rel);
+
+    let mut files = Vec::new();
+    collect(&root, &mut files);
+    files.sort();
+
+    // `definition_target` and `references` both work from the trees; no
+    // `Workspace` is needed for a single position.
+    let mut trees = Vec::new();
+    for path in &files {
+        let Ok(source) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        let parse = parse_str(&source);
+        trees.push((path.display().to_string(), source, parse.syntax));
+    }
+
+    let wanted = abs.display().to_string();
+    let Some((_, src, tree)) = trees.iter().find(|(p, _, _)| *p == wanted) else {
+        return Err(format!("{} is not in the corpus", abs.display()));
+    };
+    let offset = bestowen::syntax::LineIndex::new(src).offset_of(src, line + 1, char + 1);
+    let Some(site) = bestowen::features::site_under(tree, offset) else {
+        return Err(format!("no call site at {file}:{line}:{char}"));
+    };
+    let name = site.name.clone();
+    let Some((module, name, arity)) = bestowen::features::definition_target(&trees, tree, &site)
+    else {
+        return Err(format!(
+            "{name} does not resolve to a definition in this corpus"
+        ));
+    };
+    let found = bestowen::features::references(&trees, &module, &name, arity);
+
+    if json_out {
+        let items: Vec<serde_json::Value> = found
+            .iter()
+            .map(|r| {
+                serde_json::json!({
+                    "file": std::path::Path::new(&r.location.file)
+                        .strip_prefix(&root)
+                        .unwrap_or(std::path::Path::new(&r.location.file))
+                        .display()
+                        .to_string(),
+                    "line": r.location.line - 1,
+                    "char": r.location.column - 1,
+                })
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&items).unwrap_or_default()
+        );
+    } else {
+        for r in &found {
+            println!(
+                "{}:{}:{}",
+                std::path::Path::new(&r.location.file)
+                    .strip_prefix(&root)
+                    .unwrap_or(std::path::Path::new(&r.location.file))
+                    .display(),
+                r.location.line - 1,
+                r.location.column - 1
+            );
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn index_command(args: &[String]) -> Result<ExitCode, std::string::String> {
     let mut json_out = false;
     let mut root: Option<&str> = None;

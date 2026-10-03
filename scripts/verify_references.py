@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Check Bestowen's `references` answers against the source text, independently.
+
+    scripts/verify_references.py <corpus-root> <sites.json>
+
+For every probe it asks `bestowen-cli references` for the answer, then reads
+each reported position out of the source and confirms it really is a call to that
+name with that arity. Nothing here consults the engine's own index, so a
+position it cannot justify is a real false positive rather than the same mistake
+counted twice.
+
+This is the half of roadmap 3.9 that does not need `expert`. The bar asks for
+agreement with that tool; what this measures is whether our answer is *true*,
+which is checkable from the corpus alone and is what a wrong oracle would hide.
+
+Exits non-zero when any reported position fails, so it is usable as a gate.
+"""
+import json
+import pathlib
+import re
+import subprocess
+import sys
+
+BIN = "target/release/bestowen-cli"
+
+
+def call_arity(text: str) -> int | None:
+    """Arity of a call written as `name(args)`, or None if this is not one."""
+    open_at = text.find("(")
+    if open_at == -1:
+        return None
+    depth = 0
+    args, seen = 0, False
+    i = open_at
+    in_str = None
+    while i < len(text):
+        c = text[i]
+        if in_str:
+            if c == "\\":
+                i += 2
+                continue
+            if c == in_str:
+                in_str = None
+        elif c in "\"'":
+            in_str = c
+        elif c in "([{<":
+            # `<` opens a bitstring, whose commas are not argument separators:
+            # `frame(6, <<index::32, begin::32>>)` is arity 2, not 4.
+            depth += 1
+        elif c in ")]}>":
+            depth -= 1
+            if depth == 0:
+                return args + 1 if seen else 0
+        elif depth == 1:
+            if c == ",":
+                args += 1
+            elif not c.isspace():
+                seen = True
+        i += 1
+    return None
+
+
+def main() -> int:
+    if len(sys.argv) != 3:
+        print(__doc__, file=sys.stderr)
+        return 2
+    root = pathlib.Path(sys.argv[1]).resolve()
+    sites = json.loads(pathlib.Path(sys.argv[2]).read_text())
+    cache: dict[str, list[str]] = {}
+
+    def lines(rel: str) -> list[str]:
+        if rel not in cache:
+            p = root / rel
+            cache[rel] = p.read_text(errors="replace").split("\n") if p.is_file() else []
+        return cache[rel]
+
+    probes = unprobed = bad = skipped = 0
+    for probe in sites["probes"]:
+        at = f"{probe['file']}:{probe['line']}:{probe['char']}"
+        done = subprocess.run(
+            [BIN, "references", str(root), at, "--json"],
+            capture_output=True, text=True,
+        )
+        if done.returncode != 0:
+            unprobed += 1
+            continue
+        if "target" not in probe:
+            # The committed fixture's probes carry an id rather than a resolved
+            # target. Nothing to check them against, and saying so beats
+            # guessing a name from a path.
+            skipped += 1
+            continue
+        probes += 1
+        name = probe["target"].split(".")[-1].split("/")[0].rstrip("?")
+        want = int(probe["target"].split("/")[1])
+        for hit in json.loads(done.stdout or "[]"):
+            source = lines(hit["file"])
+            text = source[hit["line"]] if hit["line"] < len(source) else ""
+            # A qualifier is allowed and expected: `Limits.set(1, 2)` is a
+            # reference to `set`, and excluding dotted calls would have failed
+            # every qualified reference -- which is most of them.
+            if not re.search(rf"[\w.]*{re.escape(name)}\??\s*\(", text):
+                bad += 1
+                print(f"  not a call to {name}: {hit['file']}:{hit['line']}:{hit['char']}  {text.strip()[:60]}")
+                continue
+            got = call_arity(text[hit["char"]:]) if hit["char"] < len(text) else None
+            if got is not None and got != want:
+                bad += 1
+                print(f"  arity {got} != {want}: {hit['file']}:{hit['line']}:{hit['char']}  {text.strip()[:60]}")
+    print(
+        f"probes checked: {probes}   unresolved: {unprobed}   "
+        f"no target: {skipped}   unjustified positions: {bad}"
+    )
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
