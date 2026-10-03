@@ -16,12 +16,26 @@ defmodule ExtractBeamDefs do
   """
 
   def main([dir]) do
-    dir
-    |> Path.expand()
-    |> Path.join("*.beam")
-    |> Path.wildcard()
-    |> Enum.sort()
-    |> Enum.each(&emit/1)
+    paths =
+      dir
+      |> Path.expand()
+      |> Path.join("*.beam")
+      |> Path.wildcard()
+      |> Enum.sort()
+
+    {ok, skipped} = Enum.split_with(paths, &emit/1)
+
+    # A beam this script cannot decode must not disappear quietly. A module that
+    # silently drops out of the comparison shrinks the shared population, which
+    # is the direction that makes a gate look better, so the count is reported
+    # on stderr and `compare_compiler.py` surfaces it.
+    IO.puts(
+      :stderr,
+      "#{length(ok)} of #{length(paths)} beams decoded" <>
+        if(skipped == [], do: "", else: ", #{length(skipped)} SKIPPED")
+    )
+
+    for path <- skipped, do: IO.puts(:stderr, "  skipped: #{path}")
   end
 
   defp emit(path) do
@@ -47,8 +61,10 @@ defmodule ExtractBeamDefs do
             IO.puts("#{mod}\t#{plain}/#{arity}")
         end
       end
+
+      true
     else
-      _ -> :ok
+      _ -> false
     end
   end
 end

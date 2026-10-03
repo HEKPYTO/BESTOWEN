@@ -19,8 +19,9 @@ counted as failures:
   `terminate/2`, `code_change/3`, and the module has no `def` for any of them.
   `architecture.md` names macro expansion the accuracy ceiling, so not indexing
   them is the design, not a gap.
-* **Default arguments expand.** `def f(a \\ 1)` compiles to `f/0` *and* `f/1`;
-  the index records the declared arity only.
+* **Default arguments expand.** `def f(a \\ 1)` compiles to `f/0` *and* `f/1`.
+  The index records every arity from the required count up to the written one,
+  so both sides hold both; they line up and the counter stays at zero.
 
 Index-only entries run the other way and are reported, not failed. They are
 private macros: the index holds `defguardp` and `defmacrop`, and the compiler
@@ -75,8 +76,13 @@ def selftest() -> int:
     import tempfile
 
     if not shutil.which("elixir") or not shutil.which("elixirc"):
-        print("elixir is not installed; skipping")
-        return 0
+        # Loudly. `--selftest` was asked for explicitly, and returning 0 here
+        # would put a step in CI that tests nothing and reads as green -- the
+        # same vacuous pass this script already guards against for an empty
+        # corpus. Install Elixir on the runner instead.
+        print("elixir/elixirc is not installed, so the self-test cannot run",
+              file=sys.stderr)
+        return 2
 
     repo = pathlib.Path(__file__).resolve().parent.parent
     binary = repo / "target/release/bestowen-cli"
@@ -166,6 +172,11 @@ def main_with(argv: list[str]) -> int:
         if proc.returncode != 0:
             print(proc.stderr[-400:], file=sys.stderr)
             return 2
+        # The extractor reports on stderr how many beams it could not decode.
+        # Surfacing it keeps a module from leaving the comparison unnoticed --
+        # a smaller shared population is the direction that flatters a gate.
+        if proc.stderr.strip():
+            print(proc.stderr.strip())
         for line in proc.stdout.splitlines():
             if "\t" not in line:
                 continue
