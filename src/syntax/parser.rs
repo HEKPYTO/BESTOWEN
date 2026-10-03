@@ -272,6 +272,12 @@ impl<'a> Parser<'a> {
     /// function with one. Only punctuation counts: `value` is an identifier
     /// and belongs on the ordinary path.
     fn at_operator_name(&self) -> bool {
+        // `not`, `and`, `or` and `in` lex as keywords, not identifiers, and
+        // `def not value do` names `Kernel.not/1` exactly as `def not(value)`
+        // does.
+        if matches!(self.kind(), Not | And | Or | In) {
+            return true;
+        }
         let text = self.text();
         !text.is_empty()
             && text.bytes().all(|b| {
@@ -293,6 +299,12 @@ impl<'a> Parser<'a> {
                         | b'\\'
                 )
             })
+    }
+
+    /// True for `defmacro @expr` -- a definition named after a module
+    /// attribute, which is how `Kernel` declares `@`.
+    fn at_attribute_name(&self) -> bool {
+        self.at(At) && self.kind_at(1) == Identifier
     }
 
     // ---- emission -----------------------------------------------------
@@ -543,6 +555,11 @@ impl<'a> Parser<'a> {
         // definition was dropped: the Elixir standard library's `Kernel`
         // declares nine this way -- `+`, `-`, `*`, `==`, `!` and their macro
         // forms -- and the corpus test named every one as "not in the index".
+        if self.at_attribute_name() {
+            self.bump();
+            self.bump();
+            return;
+        }
         if self.at_operator_name() {
             self.bump();
             if !self.at(Do) && !self.at(LParen) && !self.at_eof() {
