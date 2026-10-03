@@ -571,10 +571,19 @@ impl<'a> Lexer<'a> {
                 let width = (1..=4.min(run.len()))
                     .rev()
                     .find(|&n| classify_operator(&run[..n]).is_some());
-                let Some(width) = width else {
+                let Some(mut width) = width else {
                     self.error(start, "invalid atom literal");
                     return Error;
                 };
+                // `:<<>>` is one atom. No operator table has it -- the longest
+                // classifying prefix of `<<>>` is `<<>` -- so without this the
+                // closing `>` was left dangling and every `unquote(:<<>>)` in the
+                // stdlib failed.
+                if width >= 2 && run.get(width - 2..width) == Some(b"<<") {
+                    while run.get(width) == Some(&b'>') {
+                        width += 1;
+                    }
+                }
                 // `:%{}` is one atom, not the atom `:%` followed by a
                 // brace. AST-matching code spells the empty map this way often
                 // enough that getting it wrong shows up in real code.
@@ -1818,6 +1827,28 @@ mod tests {
                 0,
                 "atom :{} did not parse",
                 name
+            );
+        }
+    }
+
+    /// `:<<>>` is one atom.
+    ///
+    /// No operator table contains it -- the longest classifying prefix of
+    /// `<<>>` is `<<` -- so the closing `>` was left dangling. `unquote(:<<>>)`
+    /// is how Elixir's `special_forms` spells a compile error, and it appeared
+    /// in five stdlib files.
+    #[test]
+    fn a_bitstring_atom_is_one_token() {
+        for src in [
+            "defmodule A do\n  def f, do: [:<<>>]\nend\n",
+            "defmodule B do\n  defmacro unquote(:<<>>)(args), do: 1\nend\n",
+            "defmodule C do\n  defp f(<<>>), do: 1\nend\n",
+        ] {
+            assert_eq!(
+                crate::syntax::parse_str(src).diagnostics.len(),
+                0,
+                "expected no diagnostics:\n{}",
+                src
             );
         }
     }
