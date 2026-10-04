@@ -276,6 +276,7 @@ impl Server {
     ///
     /// Diagnostics are workspace-wide rather than per file, so one pass covers
     /// every path rather than a walk per file.
+    ///
     /// Takes the view rather than calling `view()` itself. `view()` rebuilds
     /// from scratch, so the old shape built the entire derived view a *second*
     /// time on the first request -- another parse, another `file_facts`, another
@@ -289,10 +290,14 @@ impl Server {
         workspace: &Workspace,
     ) {
         let all = self.all_semantic(files, workspace);
+        // One read per file, as on the open path.
         for path in self.files.keys() {
-            let mut item = self.base_diagnostics(path);
+            let Some(source) = self.source_of(path) else {
+                continue;
+            };
+            let mut item = self.parse_diagnostics(path, &source);
             item.extend(all.get(path).into_iter().flatten().cloned());
-            self.send(conn, path, &item);
+            self.send_source(conn, path, &source, &item);
         }
     }
 
@@ -615,9 +620,10 @@ fn handle_notification(conn: &Connection, server: &mut Server, note: Notificatio
             // so one call per didOpen is quadratic, and on `<example_project>`'s 2,680
             // files the server did not answer within five minutes. Parse
             // diagnostics come from the file's own salsa input.
-            // One read of the text, not two: `base_diagnostics` and `send` each
-            // fetched it, so opening a 120-file project copied the whole
-            // corpus twice over before a single reply went out.
+            // One read of the text. This used to fetch it twice per file --
+            // once for the diagnostics and once to publish them -- so opening a
+            // 120-file project copied the whole corpus twice over before a
+            // single reply went out.
             let opened = path.to_string_lossy().to_string();
             let source = server.source_of(&opened).unwrap_or_default();
             let items = server.parse_diagnostics(&opened, &source);
