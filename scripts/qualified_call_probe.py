@@ -48,12 +48,13 @@ def qualified_sites(root: pathlib.Path, limit: int):
         if len(parts) != 3:
             continue
         rel, position, called = parts
-        name, _, _arity = called.rpartition("/")
+        name, _, arity = called.rpartition("/")
         if "." not in name:
             continue
         qualifier, _, name = name.rpartition(".")
         line, col = position.split(":")
-        found.append((root / rel, int(line), int(col), name, qualifier))
+        found.append((root / rel, int(line), int(col), name, qualifier,
+                      int(arity)))
         if limit and len(found) >= limit:
             break
     return found
@@ -132,12 +133,12 @@ def main() -> int:
     send({"jsonrpc": "2.0", "id": 1, "method": "initialize",
           "params": {"rootUri": root.as_uri(), "capabilities": {}}})
     send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
-    for path, i, _c, _n, _q in wanted:
+    for path, i, _c, _n, _q, _a in wanted:
         send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
             "textDocument": {"uri": path.as_uri(), "languageId": "elixir",
                              "version": 1,
                              "text": path.read_text(errors="replace")}}})
-    for n, (path, i, col, _name, _q) in enumerate(wanted):
+    for n, (path, i, col, _name, _q, _a) in enumerate(wanted):
         send({"jsonrpc": "2.0", "id": 100 + n, "method": "textDocument/definition",
               "params": {"textDocument": {"uri": path.as_uri()},
                          "position": {"line": i, "character": col}}})
@@ -151,7 +152,6 @@ def main() -> int:
         print(f"  TIMED OUT: {len(replies)} of {expected} replies arrived, "
               f"{short} missing")
     time.sleep(0.3)
-    proc.kill()
 
     # The split, which is the part that finds defects. A flat "no answer" bucket
     # cannot tell a call into stdlib from a call into a module sitting right
@@ -192,7 +192,7 @@ def main() -> int:
     absent = 0
     injected_here = 0
     here_names = {}
-    for n, (path, i, _c, name, qualifier) in enumerate(wanted):
+    for n, (path, i, _c, name, qualifier, arity) in enumerate(wanted):
         if 100 + n not in replies:
             unanswered += 1
             continue
@@ -253,6 +253,62 @@ def main() -> int:
             if wrong <= 8:
                 print(f"      WRONG {qualifier}.{name} at "
                       f"{_rel(path, root)}:{i+1} -> {shown!r}")
+    # The closed loop, the same one the bare probe runs. `definition` and
+    # `references` answer different questions, so a call resolving does not by
+    # itself prove the site is findable. For every function called qualified from
+    # two or more places, `references` at one site must return *every* sibling of
+    # the same name and arity -- asking only for "an" other site would pass a
+    # function whose remaining sites were all dropped, and asking whether the site
+    # it was handed comes back measures nothing but self-inclusion.
+    groups = {}
+    for n, (path, i, _c, name, qualifier, arity) in enumerate(wanted):
+        result = (replies.get(100 + n) or {}).get("result")
+        if not result:
+            continue
+        key = (result.get("uri") or result.get("targetUri") or "",
+               (result.get("range") or {}).get("start", {}).get("line"),
+               name, arity)
+        groups.setdefault(key, []).append((n, path, i, qualifier, _c))
+
+    multi = {k: v for k, v in groups.items() if len(v) > 1}
+    probes = {}
+    for key, members in multi.items():
+        first = members[0]
+        probes[first[0]] = key
+        path, i, _q, col = first[1], first[2], first[3], first[4]
+        send({"jsonrpc": "2.0", "id": 5000 + first[0],
+              "method": "textDocument/references",
+              "params": {"textDocument": {"uri": path.as_uri()},
+                         "position": {"line": i, "character": col},
+                         "context": {"includeDeclaration": False}}})
+    if probes:
+        want = len(probes) + len(wanted) + 1
+        dl = time.time() + 180
+        while len(replies) < want and time.time() < dl:
+            time.sleep(0.01)
+        time.sleep(0.3)
+    proc.kill()
+
+    siblings = returned = 0
+    missed = 0
+    for n, key in probes.items():
+        if 5000 + n not in replies:
+            continue
+        out = (replies.get(5000 + n) or {}).get("result") or []
+        seen = set()
+        for r in out:
+            st = (r.get("range") or r).get("start", {})
+            seen.add((pathlib.Path((r.get("uri") or "")
+                                 .replace("file://", "")).as_posix(),
+                      st.get("line"), st.get("character")))
+        probe_site = multi[key][0]
+        others = {(m[1].as_posix(), m[2], m[4]) for m in multi[key]}
+        here_pos = (probe_site[1].as_posix(), probe_site[2], probe_site[4])
+        others.discard(here_pos)
+        siblings += len(others)
+        returned += len(others & seen)
+        missed += len(others - seen)
+
     pct = 100.0 * resolved / len(wanted) if wanted else 0.0
     print(f"  resolved to a definition of that name: {resolved} ({pct:.1f}%)")
     print(f"  answered with the wrong definition: {wrong}")
@@ -265,9 +321,14 @@ def main() -> int:
         print(f"      CANDIDATE FALSE NEGATIVE {k} at {', '.join(where[:3])}")
     if unanswered:
         print(f"  no reply before the deadline, excluded: {unanswered}")
+    if probes:
+        pct_sib = 100.0 * returned / siblings if siblings else 0.0
+        print(f"  closed loop: functions called qualified from 2+ sites: "
+              f"{len(multi)}; of their {siblings} sibling sites, `references` "
+              f"returned {returned} ({pct_sib:.1f}%), missed {missed}")
     print("  The returned definition's *module* is not checked; "
           "`compare_compiler` owns that, against Elixir's own compiler.")
-    return 1 if (wrong or unanswered or here) else 0
+    return 1 if (wrong or unanswered or here or missed) else 0
 
 
 def _rel(path, root):
