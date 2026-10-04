@@ -59,7 +59,13 @@ def sites(root: pathlib.Path, limit: int):
             continue
         rel, position, called = parts
         # The qualifier precedes the name in the output, so a dotted name is a
-        # qualified call and is not this checker's population.
+        # qualified call and is not this checker's population. Deciding whether a
+        # `Mod.fun` answer landed in the right module needs the caller's alias
+        # table -- `alias X.Y, as: Z` and `alias A.{B, C}` both rename the module,
+        # and a nested `defmodule` changes which module a line belongs to -- and
+        # reimplementing any of that in a checker is how two copies of one rule
+        # drift apart. `compare_compiler` settles it against Elixir's own
+        # compiler, which is the authority.
         name, _, arity = called.rpartition("/")
         if "." in name:
             continue
