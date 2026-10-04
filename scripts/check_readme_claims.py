@@ -253,6 +253,25 @@ def main() -> int:
     claim("checker count", len(checkers),
           r"The (nine|\w+) corpus-driven checkers")
 
+    # The documentation index is a claim too: every path it lists has to exist.
+    # An index that names a file nobody can open is worse than no index, and
+    # nothing else would notice -- git does not track the empty directory a
+    # moved file leaves behind.
+    if "| Document | Contents |" not in readme:
+        failures.append("the documentation index table is missing, so the "
+                        "claim it makes cannot be checked")
+    idx = ""
+    if "| Document | Contents |" in readme:
+        idx = readme[readme.index("| Document | Contents |"):]
+        if "\n\n" in idx:
+            idx = idx[:idx.index("\n\n")]
+    root_dir = pathlib.Path(__file__).resolve().parent.parent
+    for m in re.finditer(r"`([\w./-]+\.(?:md|toml|lock))`", idx):
+        target = m.group(1)
+        if not (root_dir / target).exists():
+            failures.append(f"documentation index names {target}, which does "
+                            f"not exist")
+
     md = pathlib.Path(__file__).resolve().parent.parent
     failures.extend(_table_defects(readme, "README.md"))
     for other in sorted(md.rglob("*.md")):
