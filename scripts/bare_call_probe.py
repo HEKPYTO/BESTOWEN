@@ -7,17 +7,29 @@
 truncates in path order, so a capped run describes the alphabetically-first
 files and nothing else -- it is a sample and has to be reported as one.
 
-Bare calls are the overwhelming majority of call sites in real Elixir -- 1,325
-against 128 qualified in `<example_project>`'s engine alone -- and every expert-free
-measurement so far covers only the qualified ones. That is a coverage fact worth
-naming, and a product question worth asking: does the server answer when the
-cursor is on a bare `helper(1)`?
+Bare calls are the overwhelming majority of call sites in real Elixir -- 2,872
+against 277 qualified across the corpus, 91% -- so a checker that only looks at
+qualified ones measures the minority.
 
-This asks the server `textDocument/definition` at every bare call site it can
-find and reports how many resolved. It is deliberately *not* a parity check:
-without `expert` there is nothing to compare against, and the source text cannot
-attribute a bare call to a module. What it can say is whether the feature works
-at all on the common case, and how often it declines.
+The population comes from `bestowen-cli sites`, so what counts as a call site is
+the engine's own `call_sites`, not a text match for `name(`. Three things are
+then checked, each stronger than the last because each earlier version passed
+while measuring nothing:
+
+  1. `textDocument/definition` at every bare site, with the answer read back out
+     of the source to confirm the returned line really declares that name. A
+     wrong answer is a failure, not a miss.
+  2. Whether the returned definition's *name* is defined in the caller's own
+     module. A name defined only elsewhere is not a miss.
+  3. A closed loop: `references` at one site of each function must return
+     *every* sibling site of the same name and arity. Asking whether it returns
+     the site it was handed only measures self-inclusion.
+
+It is deliberately *not* a parity check: without `expert` there is nothing to
+compare against. Qualified calls are not in the population -- deciding whether a
+`Mod.fun` answer landed in the right module needs `as:` aliases, grouped
+`alias A.B.{C, D}`, and nested `defmodule`, which is a second implementation of
+alias resolution. `compare_compiler` settles that against Elixir's own compiler.
 
 Writes nothing. Read-only over the corpus.
 """
