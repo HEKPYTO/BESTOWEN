@@ -126,6 +126,88 @@ def server_cases(failures):
                             f"cannot recover from; the spec says exit")
 
 
+def load_case(failures):
+    """Every request answered, none dropped, none starved, under interleaving.
+
+    An editor opens files and fires queries faster than a human reads results,
+    and it sends them interleaved rather than one at a time. A server that
+    answers the first request correctly and then loses the rest is not usable,
+    and nothing else here sends overlapping traffic.
+    """
+    import pathlib
+    import threading
+
+    root = pathlib.Path("tests/differential/fixture").resolve()
+    files = sorted(root.rglob("*.ex"))
+    if not files:
+        failures.append("load: no fixture files to drive")
+        return
+    p = subprocess.Popen([SERVER, "--stdio"], stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    replies: dict[int, dict] = {}
+    lock = threading.Lock()
+
+    def reader():
+        while True:
+            try:
+                line = p.stdout.readline()
+                if line in (b"\r\n", b"\n", b""):
+                    return
+                headers = {}
+                while line not in (b"\r\n", b"\n", b""):
+                    k, _, v = line.decode().partition(":")
+                    headers[k.strip().lower()] = v.strip()
+                    line = p.stdout.readline()
+                n = int(headers.get("content-length", 0))
+                msg = json.loads(p.stdout.read(n)) if n else {}
+                if "id" in msg:
+                    with lock:
+                        replies[msg["id"]] = msg
+            except Exception:
+                return
+
+    threading.Thread(target=reader, daemon=True).start()
+
+    def send(obj):
+        p.stdin.write(frame(obj))
+        p.stdin.flush()
+
+    send({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+          "params": {"rootUri": root.as_uri(), "capabilities": {}}})
+    send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
+    for f in files:
+        send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
+            "textDocument": {"uri": f.as_uri(), "languageId": "elixir",
+                             "version": 1, "text": f.read_text()}}})
+    n_req = 400
+    for i in range(n_req):
+        send({"jsonrpc": "2.0", "id": 200 + i,
+              "method": "textDocument/documentSymbol",
+              "params": {"textDocument": {"uri": files[i % len(files)].as_uri()}}})
+
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        with lock:
+            if len(replies) >= n_req + 1:
+                break
+        time.sleep(0.02)
+    with lock:
+        got = len(replies)
+        missing = [200 + i for i in range(n_req) if (200 + i) not in replies]
+        empty = [i for i in range(200, 200 + n_req)
+                 if i in replies and not replies[i].get("result")]
+    alive = p.poll() is None
+    p.kill()
+    if missing:
+        failures.append(f"load: {len(missing)} of {n_req} interleaved requests "
+                        f"were never answered, first is id {missing[0]}")
+    if empty:
+        failures.append(f"load: {len(empty)} interleaved requests came back "
+                        f"empty although every fixture file declares symbols")
+    if not alive:
+        failures.append("load: the server did not survive the burst")
+
+
 def main() -> int:
     if sys.argv[1:2] == ["--selftest"]:
         print("selftest: this script has no oracle of its own -- it asserts "
@@ -135,9 +217,10 @@ def main() -> int:
     failures: list[str] = []
     cli_cases(failures)
     server_cases(failures)
+    load_case(failures)
     for f in failures:
         print(f"  FAIL {f}", file=sys.stderr)
-    total = len(UNRECOVERABLE) + len(RECOVERABLE) + 9
+    total = len(UNRECOVERABLE) + len(RECOVERABLE) + 9 + 1
     print(f"  {total} malformed inputs across the CLI and the server, "
           f"{len(failures)} failures")
     return 1 if failures else 0
