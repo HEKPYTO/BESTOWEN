@@ -74,9 +74,9 @@ def macro_modules(root: pathlib.Path, defined):
             text = m.read_text(errors="replace")
         except OSError:
             continue
-        hit = re.search(r"defmodule\s+([A-Z][\w.]*)[^\n]*\n(.*?)\nend", text, re.S)
-        if hit and re.search(r"^\s*use\s+[A-Z]", hit.group(2), re.M):
-            out.add(hit.group(1))
+        head = re.search(r"^\s*defmodule\s+([A-Z][\w.]*)", text, re.M)
+        if head and re.search(r"^\s*use\s+[A-Z]", text, re.M):
+            out.add(head.group(1))
     return out & defined
 
 
