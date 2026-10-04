@@ -46,7 +46,32 @@ where
     R: Send,
     F: Fn(usize, &str, &str, &rowan::SyntaxNode<crate::syntax::kind::Bestowen>) -> R + Sync,
 {
-    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    per_file_with_cores(
+        files,
+        std::thread::available_parallelism().map_or(1, |n| n.get()),
+        f,
+    )
+}
+
+/// `per_file` with the core count given.
+///
+/// Separate so a test can *require* the threaded path. `per_file` falls back to
+/// running inline on a machine reporting one core, so a test that only called
+/// it would pass there having exercised no threads at all -- green for a path
+/// it never took.
+pub fn per_file_with_cores<R, F>(
+    files: &[(
+        String,
+        String,
+        rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+    )],
+    cores: usize,
+    f: F,
+) -> Vec<R>
+where
+    R: Send,
+    F: Fn(usize, &str, &str, &rowan::SyntaxNode<crate::syntax::kind::Bestowen>) -> R + Sync,
+{
     if files.len() < 2 || cores < 2 {
         return files
             .iter()
@@ -1653,14 +1678,23 @@ pub fn references_by_file(references: &[Reference]) -> BTreeMap<String, Vec<&Ref
 
 #[cfg(test)]
 mod tests {
-    /// The parallel path must agree with the serial one, file for file.
+    /// Every worker must get the *file's own* index, and the threaded path must
+    /// actually run.
     ///
     /// `rowan::SyntaxNode` cannot cross a thread, so `per_file` rebuilds each
-    /// tree from its green node inside a worker. If that rebuild were lossy the
-    /// index would quietly differ from the serial answer on some inputs and the
-    /// engine would still look right on the fixture.
+    /// tree from its green node inside a worker. Two things can then go wrong
+    /// without any small fixture noticing: the rebuild can be lossy, or a
+    /// worker can be handed its position *within its chunk* rather than the
+    /// file's position in the workspace, and look every file up in the wrong
+    /// `ModuleIndex`.
+    ///
+    /// The second is invisible to an answer that is the same everywhere -- a
+    /// module count is 1 for every file here -- so the answer names the file it
+    /// resolved to. And `per_file` runs inline on a one-core machine, which
+    /// would let this pass having exercised no threads at all, so the core
+    /// count is given and the threads that ran are counted.
     #[test]
-    fn per_file_agrees_with_the_serial_pass() {
+    fn per_file_gives_every_file_its_own_index() {
         let sources: Vec<String> = (0..24)
             .map(|i| {
                 format!(
@@ -1690,17 +1724,31 @@ mod tests {
             .iter()
             .map(|(_, src, tree)| module_index(tree, src))
             .collect();
-        let seen: Vec<_> = per_file(&files, |i, _, src, tree| {
+        // `per_file_with_cores`, not `per_file`: on a machine reporting one core
+        // `per_file` runs everything inline, and this test would pass having
+        // exercised no threads at all. The count is given, so the threaded path
+        // is the only one that can run.
+        //
+        // The thread each file ran on comes back in the answer rather than
+        // through a shared counter: the closure is `Fn`, not `FnMut`, so it
+        // cannot append, and a lock over one test would mean a dependency.
+        let seen: Vec<_> = per_file_with_cores(&files, 4, |i, _, src, tree| {
             (
                 indexes[i].modules.first().map(|m| m.name.clone()),
                 module_index(tree, src)
                     .modules
                     .first()
                     .map(|m| m.name.clone()),
+                std::thread::current().id(),
             )
         });
+        let workers: std::collections::HashSet<_> = seen.iter().map(|(_, _, id)| *id).collect();
+        assert!(
+            workers.len() > 1,
+            "every file ran on one thread; the threaded path was not exercised"
+        );
 
-        for (i, (from_index, from_tree)) in seen.iter().enumerate() {
+        for (i, (from_index, from_tree, _thread)) in seen.iter().enumerate() {
             assert_eq!(
                 from_index, from_tree,
                 "file {i} was handed another file's index"
