@@ -129,7 +129,18 @@ class Server:
             self.proc.wait(timeout=10)
         except Exception:
             self.proc.kill()
-        return list(self.notes)
+        return self.drain_notes()
+
+    def drain_notes(self) -> list[str]:
+        """Take the notes read so far, leaving any that arrive later.
+
+        Draining rather than reading is what stops `--phases` printing the
+        server's own timings twice with identical values -- once here after the
+        load and once again at the end. Two lines that look like a doubled cost
+        are worse than no line at all.
+        """
+        out, self.notes = list(self.notes), []
+        return out
 
     def open_file(self, path: pathlib.Path) -> None:
         self.send(
@@ -213,7 +224,7 @@ def main() -> int:
     load_ms = (time.time() - started) * 1000
     print(f"{root.name}: {len(files)} files opened, first answer in {load_ms:.0f} ms")
     if args.phases:
-        for note in server.notes:
+        for note in server.drain_notes():
             print(f"  {note}")
 
     if not args.sites:

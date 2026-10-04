@@ -87,10 +87,10 @@ code; it is read from an absolute path and never committed.
 | Definitions agree with Elixir's own compiler | **0 definitions the compiler holds that the index does not**, over the 54 modules both sides see in `<example_project>`. The other direction leaves 3, all `defguardp` in one module | `scripts/compare_compiler.py`, which diffs the index against the `Dbgi` chunk of the compiled `.beam` files — the record Elixir's compiler keeps of every function it built, `defp` included. `expert` is gone from this machine; that record is the same ground truth from a different implementation, and it is already on disk after `mix compile`. The 3 are index-only because `defguardp` is a private macro and a private macro compiles to no function at all — checked on a forced rebuild and on a controlled `defguardp` module, not inferred. This found a real defect: `def f([h \| t])`, `def f({a, b})` and `def f(<<x::8>>)` each read as arity 0, which made every one of them unreachable from its own call sites |
 
 Machine: Apple M2, 8 cores, 24 GiB, macOS 26.5.1. The host is shared and was
-never quiet: the figures above were taken at load 13-34, the older ones in
-this table at load ~60. Read every number as an upper bound, not a floor, and
-do not compare across the two regimes — each row states the load it was taken
-at, and a row that does not was measured before this convention existed.
+never quiet. Read every number as an upper bound, not a floor, and do not compare
+runs taken at different loads — the box has swung between 8 and 66 today. **Each
+row states the load it was taken at**; a row that does not was measured before
+this convention existed and is not comparable to one that does.
 
 Most figures above come from a committed test or script:
 
