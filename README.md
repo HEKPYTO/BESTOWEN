@@ -51,7 +51,7 @@ still not met.**
 
 | Corpus | Probes agreeing | Rule |
 |---|---:|---|
-| committed fixture, 7 modules | **26 of 26 (100%)** | full result set |
+| committed fixture, 7 modules | **26 of 26 (100%)** | `cargo test --release --test differential`, which compares against the **recorded** oracle in `tests/differential/expert-oracle.json` -- so it runs with `expert` absent, which is how this row is still checkable |
 | `EXAMPLE_CLOUDS/controller` | 48 of 48 (100%) | full result set, measured before three parser fixes |
 | `ecto/lib/ecto` | 33 of 40 (82.5%) | full result set, measured before three parser fixes |
 
