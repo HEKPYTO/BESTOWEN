@@ -110,6 +110,12 @@ def main() -> int:
 
     claim("corpus file count", files,
           r"across ([\d,]+) files in seven projects")
+    # The parse-error row quotes the corpus size in its own words, on a different
+    # row from the one above. Two rows holding the same figure is exactly how a
+    # document ends up contradicting itself, and it costs nothing to check: the
+    # number is the same one, already derived.
+    claim("parse-error row file count", files,
+          r"\*\*0 of ([\d,]+) \(0\.00%\)\*\*")
     claim("bare call sites", bare, r"of ([\d,]+) bare call sites")
     claim("bare share", f"{100.0 * bare / (bare + qualified):.0f}",
           r"\| Bare calls, (\d+)% of all call sites \|")
