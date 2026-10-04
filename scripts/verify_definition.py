@@ -109,10 +109,26 @@ def server(root: pathlib.Path, sites: dict) -> list:
     return [replies.get(i) for i, _ in asked]
 
 
-def want_name(probe: dict) -> str:
-    """The function name a probe is asking about, from `Module.name/arity`."""
-    target = probe.get("target") or ""
-    return target.rsplit("/", 1)[0].rsplit(".", 1)[-1]
+TARGET = re.compile(r"(?:([A-Z][\w.]*)\.)?([A-Za-z_]\w*[?!]?)/(\d+)")
+MODULE_DECL = re.compile(r"^\s*defmodule\s+([A-Z][\w.]*)", re.MULTILINE)
+
+
+def want(probe: dict):
+    """(module, name, arity) the probe is asking about.
+
+    The module is returned, not discarded. Comparing name and arity alone lets
+    `Example.call/2` resolve to `Other.call/2` and pass, because the returned
+    file really does define a `call/2` -- which is the shape a grouped alias
+    bound to a same-named module elsewhere, and that happened for real.
+    """
+    m = TARGET.search(probe.get("target") or "")
+    return (m.group(1), m.group(2), m.group(3)) if m else None
+
+
+def declares(source: str, module: str) -> bool:
+    """Whether `source` declares `module`, or a module nested inside it."""
+    return any(name == module or module.startswith(name + ".")
+               for name in MODULE_DECL.findall(source))
 
 
 def main() -> int:
@@ -157,7 +173,8 @@ def main() -> int:
             wrong += 1
             print(f"  {probe['file']}: definition points at a missing file {where}")
             continue
-        src = path.read_text(errors="replace").splitlines()
+        source = path.read_text(errors="replace")
+        src = source.splitlines()
         if not 0 <= line < len(src):
             wrong += 1
             print(f"  {probe['file']}: definition line {line} is past the end")
@@ -167,10 +184,19 @@ def main() -> int:
             wrong += 1
             print(f"  {probe['file']}: resolved to {path.name}:{line + 1} which "
                   f"is not a definition: {src[line].strip()[:60]!r}")
-        elif want_name(probe) and found.group(1) != want_name(probe):
-            wrong += 1
-            print(f"  {probe['file']}: asked for {want_name(probe)} and got "
-                  f"{found.group(1)} at {path.name}:{line + 1}")
+        else:
+            asked = want(probe)
+            if asked is None:
+                continue
+            module, name, arity = asked
+            if found.group(1) != name:
+                wrong += 1
+                print(f"  {probe['file']}: asked for {name} and got "
+                      f"{found.group(1)} at {path.name}:{line + 1}")
+            elif module and not declares(source, module):
+                wrong += 1
+                print(f"  {probe['file']}: asked for {module}.{name}/{arity} and "
+                      f"got {path.name}:{line + 1}, which declares no such module")
 
     print(f"probes: {len(sites['probes'])}   resolved: {checked}   "
           f"unresolved: {unresolved}   pointing at a non-definition: {wrong}")

@@ -26,13 +26,23 @@ import time
 
 BIN = "target/release/bestowen"
 
-# `Module.fun/2` and `fun/2`, with or without a qualifier.
-TARGET = re.compile(r"(?:[A-Z][\w.]*\.)?([A-Za-z_]\w*[?!]?)/(\d+)")
+# `Module.fun/2` and `fun/2`. The module is captured, not discarded: a probe
+# asking `Example.call/2` that resolved to `Other.call/2` produces a card naming
+# the wrong function and would pass a name-and-arity comparison -- which is the
+# shape a grouped alias bound to a same-named module elsewhere, seen for real.
+TARGET = re.compile(r"(?:([A-Z][\w.]*)\.)?([A-Za-z_]\w*[?!]?)/(\d+)")
 
 
-def want(probe: dict) -> tuple[str, str] | None:
+def want(probe: dict) -> tuple[str | None, str, str] | None:
+    """(module, name, arity) the probe is asking about."""
     m = TARGET.search(probe.get("target") or "")
-    return (m.group(1), m.group(2)) if m else None
+    return (m.group(1), m.group(2), m.group(3)) if m else None
+
+
+def qualifies(card: str) -> str | None:
+    """The module the card's signature names, if it names one."""
+    m = TARGET.search(card)
+    return m.group(1) if m else None
 
 
 def server(root: pathlib.Path, sites: dict):
@@ -132,17 +142,21 @@ def main() -> int:
         asked = want(probe)
         if asked is None:
             continue
-        name, arity = asked
+        module, name, arity = asked
         # The card's first line carries the signature, e.g. `Mod.fun/2 :: ...`.
         first = text.splitlines()[0] if text.splitlines() else ""
         got = TARGET.search(first)
         if not got:
             wrong += 1
             print(f"  {probe['file']}: hover card has no signature: {first[:60]!r}")
-        elif got.group(1) != name or got.group(2) != arity:
+        elif got.group(2) != name or got.group(3) != arity:
             wrong += 1
             print(f"  {probe['file']}: asked for {name}/{arity}, hover says "
-                  f"{got.group(1)}/{got.group(2)}")
+                  f"{got.group(2)}/{got.group(3)}")
+        elif module and qualifies(first) != module:
+            wrong += 1
+            print(f"  {probe['file']}: asked for {module}.{name}/{arity}, hover "
+                  f"card names {qualifies(first)}")
 
     print(f"probes: {len(sites['probes'])}   with a card: {checked}   "
           f"no card: {unanswered}   naming the wrong function: {wrong}")
