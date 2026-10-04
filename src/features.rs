@@ -2237,7 +2237,11 @@ mod tests {
     fn a_recursive_call_in_a_list_cons_keeps_its_own_arity() {
         let src = "defmodule A do\n  defp blocks(bin) do\n    [binary_part(bin, 0, 8) | blocks(binary_part(bin, 8, 2))]\n  end\nend\n";
         let sites = call_sites(&tree_of(src), Some("blocks"), Some(1));
-        assert_eq!(sites.len(), 1, "the cons tail call is `blocks/1`, not `blocks/2`");
+        assert_eq!(
+            sites.len(),
+            1,
+            "the cons tail call is `blocks/1`, not `blocks/2`"
+        );
     }
 
     /// The pipe operator still adds the piped value.
