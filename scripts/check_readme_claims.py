@@ -54,21 +54,15 @@ CHECKERS = {
 # reason is reviewable, a missing step is invisible.
 NOT_STEPS = {"edit_profile", "measure_lsp"}
 
-WORDS = {"eleven": 11, "ten": 10,"nine": 9, "eight": 8, "ten": 10, "five": 5, "seven": 7, "four": 4}
-
-
 def _same(quoted, value) -> bool:
     """Compare a README figure with an engine figure.
 
-    The README writes thousands with a separator ("4,829") and small counts as
-    words ("nine checkers"), and both are deliberate. Treating either as a
-    mismatch would make the gate red for the wrong reason, which is how a
-    checker earns being ignored.
+    Thousands separators are deliberate and are stripped. Counts are digits on
+    both sides, so there is no word table here to fall behind: one that needs an
+    entry every time a checker is added will eventually be missing one, and it
+    then fails on the *current* number, which is the worst time to find out.
     """
-    q = quoted.strip().lower()
-    if q in WORDS:
-        return WORDS[q] == value
-    return q.replace(",", "").strip() == str(value)
+    return quoted.strip().replace(",", "").strip() == str(value)
 
 
 def main() -> int:

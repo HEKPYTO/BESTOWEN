@@ -125,6 +125,17 @@ def main() -> int:
     print(f"  files that still answered after the break: {answered} of {len(asked)}")
     print(f"  broken file has diagnostics: {bool(broken_here)}")
     print(f"  other files with diagnostics: {len(others)} of {len(notes) - len(broken_here)}")
+    if not others:
+        # Stated plainly, because the row above it is easy to over-read. The
+        # purpose in the docstring is "the *other* files still get their
+        # findings", and that half is vacuous on a corpus with no findings to
+        # lose: <example_project> has none, so 0 of 119 is correct and proves nothing.
+        # What ran here is the other two properties -- the broken file reports,
+        # and all 120 files still answer a request afterwards.
+        print("  note: this corpus has no findings of its own, so the "
+              "'other files still get theirs' half did not run. What is "
+              "verified is that the broken file reports and every file still "
+              "answers", file=sys.stderr)
     if answered != len(asked):
         print(f"  {len(asked) - answered} file(s) stopped answering once one was "
               "broken", file=sys.stderr)
