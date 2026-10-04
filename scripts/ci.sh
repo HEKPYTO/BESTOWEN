@@ -74,6 +74,11 @@ step "zero_findings"       python3 scripts/zero_findings.py \
 step "verify_definition"   python3 scripts/verify_definition.py \
   "$BESTOWEN_CORPUS" "$BESTOWEN_SITES"
 
+# Hover, checked the same way: the card must name the function and arity the
+# probe asked about. The fourth feature, and the last with no corpus-level check.
+step "verify_hover"        python3 scripts/verify_hover.py \
+  "$BESTOWEN_CORPUS" "$BESTOWEN_SITES"
+
 echo
 if [ "$fail" -ne 0 ]; then
   echo "one or more CI steps failed; each wrote /tmp/bestowen-ci-<step>.log"
