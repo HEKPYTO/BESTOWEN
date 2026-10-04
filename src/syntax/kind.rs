@@ -15,7 +15,7 @@
 //! carries the class, and the text tells the spelling apart.
 
 /// First discriminant reserved for nodes. Tokens are everything below this.
-pub const FIRST_NODE: u16 = 64;
+pub const FIRST_NODE: u16 = 65;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 #[repr(u16)]
 pub enum SyntaxKind {
@@ -70,6 +70,7 @@ pub enum SyntaxKind {
     InMatch,   // <- , \\  -- legal only where `=` is legal
     Type,      // ::
     Pipe,      // |>
+    Cons,      // |  -- list cons and bitwise or; NOT the pipe operator
     Assoc,     // =>
     Capture,   // &
     Ellipsis,  // ...
@@ -197,6 +198,7 @@ pub const TOKENS: &[SyntaxKind] = &[
     InMatch,
     Type,
     Pipe,
+    Cons,
     Assoc,
     Capture,
     Ellipsis,
@@ -258,6 +260,7 @@ impl SyntaxKind {
             When => InfixClass::When,
             Type => InfixClass::Type,
             Pipe => InfixClass::Pipe,
+            Cons => InfixClass::Pipe,
             Assoc => InfixClass::Assoc,
             Capture => InfixClass::Capture,
             Ellipsis => InfixClass::Ellipsis,
@@ -495,8 +498,17 @@ mod tests {
                 continue;
             };
             let p = class.precedence();
+            // Deduplicated by class, not by kind. `Pipe` and `Cons` are two
+            // tokens on purpose -- `|>` and `|` mean different things downstream
+            // -- and both carry `InfixClass::Pipe` so parsing is unchanged. What
+            // this test guards is a *precedence collision between two classes*,
+            // so one class reached twice is not a collision.
             match by_precedence.iter_mut().find(|(bp, _)| *bp == p) {
-                Some((_, v)) => v.push(class),
+                Some((_, v)) => {
+                    if !v.contains(&class) {
+                        v.push(class)
+                    }
+                }
                 None => by_precedence.push((p, vec![class])),
             }
         }

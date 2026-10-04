@@ -30,6 +30,7 @@ import threading
 import time
 
 BIN = "target/release/bestowen"
+CLI = "target/release/bestowen-cli"
 SKIP = {".git", "deps", "_build", "node_modules", ".elixir_ls", ".muse"}
 
 # `foo(` where the previous non-space character is not `.` or `:`.
@@ -66,11 +67,29 @@ def main() -> int:
         print(f"{root} is not a directory", file=sys.stderr)
         return 2
 
-    wanted = sites(root, limit)
+    candidates = sites(root, limit)
+
+    # The engine decides what a call site is, not this regex. `attr :show,
+    # :boolean` is not a call and `:show` is not a callee, but a text match for
+    # `name(` sees neither distinction -- which put non-calls in the denominator
+    # and invented false negatives out of them. Every candidate is confirmed
+    # through `site_under`, the same path the CLI's `references` uses, so the
+    # population here is the engine's.
+    wanted = []
+    for path, i, col, name in candidates:
+        probe = subprocess.run(
+            [CLI, "references", str(root), f"{path}:{i}:{col}"],
+            capture_output=True, text=True)
+        if "no call site" not in probe.stderr:
+            wanted.append((path, i, col, name))
+    dropped = len(candidates) - len(wanted)
+    if dropped:
+        print(f"  text match found {len(candidates)} candidates; the engine "
+              f"confirms {len(wanted)} are call sites ({dropped} were not)")
     if not wanted:
         print("no bare call sites found; nothing to probe", file=sys.stderr)
         return 2
-    total = len(sites(root, 0))
+    total = len(candidates)
     span = "every site in the tree" if not limit else f"capped at {limit} of {total}"
     print(f"  bare call sites found: {len(wanted)} ({span})")
 
@@ -130,13 +149,62 @@ def main() -> int:
     # bare "did it resolve" check, and wrong-module is the failure this project
     # has already shipped once (a grouped alias binding to a same-named module
     # elsewhere). So each answer is read back out of the source: the returned
-    # line must be a definition, it must sit inside the module the probe's
-    # enclosing-module scope implies, and its arity must match the call.
+    # line must be a definition declaring that name. It does *not* check the
+    # module the definition sits in, or its arity -- a bare call answered with a
+    # same-named definition from another module would pass.
+
+    # The "no answer" bucket is only innocent if every name in it really is
+    # absent from the workspace. Asserting that without checking hides real
+    # false negatives in the same pile as guards and stdlib, which is how a low
+    # resolution rate on a small project goes unnoticed. Split it.
+    # A name defined in *another* module is not a miss. A bare `foo(` resolves
+    # against the enclosing module's own defs plus its imports, so `chunk`
+    # defined in module X is correctly invisible from module Y that never
+    # imports it. Counting every workspace-wide name match would manufacture
+    # false negatives out of correct behaviour -- so the test is per module:
+    # defined in the caller's own module, or in one the caller imports.
+    MOD = re.compile(r"^\s*defmodule\s+([A-Z][\w.]*)", re.M)
+    DEF = re.compile(r"^\s*def[a-z]*\s+([a-z_]\w*[?!]?)", re.M)
+    IMP = re.compile(r"^\s*(?:import|alias|require)\s+([A-Z][\w.]*)", re.M)
+
+    def module_of(path: pathlib.Path, line: int) -> str:
+        text = path.read_text(errors="replace")
+        best = ""
+        for mt in MOD.finditer(text):
+            if text.count("\n", 0, mt.start()) <= line:
+                best = mt.group(1)
+            else:
+                break
+        return best
+
+    defs_by_module = {}
+    imports_by_module = {}
+    for path in sorted(root.rglob("*.ex")):
+        if any(pp in SKIP or pp.endswith("worktrees") for pp in path.parts):
+            continue
+        text = path.read_text(errors="replace")
+        mod = module_of(path, 10 ** 9)
+        defs_by_module.setdefault(mod, set()).update(DEF.findall(text))
+        imports_by_module.setdefault(mod, set()).update(IMP.findall(text))
+
     resolved = unresolved = wrong = 0
+    absent = present = 0
+    present_names = {}
     for n, (path, i, _c, name) in enumerate(wanted):
         result = (replies.get(100 + n) or {}).get("result")
         if not result:
             unresolved += 1
+            caller = module_of(path, i)
+            reachable = defs_by_module.get(caller, set())
+            reachable = reachable | {
+                nm for mod2, names in defs_by_module.items()
+                if mod2 in imports_by_module.get(caller, set())
+                for nm in names}
+            if name in reachable:
+                present += 1
+                present_names.setdefault(name, []).append(f"{path.name}:{i+1}")
+            else:
+                absent += 1
             continue
         where = result.get("uri") or result.get("targetUri") or ""
         line = (result.get("range") or {}).get("start", {}).get("line")
@@ -166,8 +234,12 @@ def main() -> int:
     print(f"  resolved to a definition of that name at that call site: {resolved} "
           f"({pct:.1f}%)")
     print(f"  answered with the wrong definition: {wrong}")
-    print(f"  no answer: {unresolved}  (names absent from the workspace: guards, "
-          "Kernel, stdlib -- correctly nothing to resolve to)")
+    print(f"  no answer: {unresolved}  -- name absent from this workspace "
+          f"(guards, Kernel, stdlib): {absent}; name DEFINED here but "
+          f"unresolved: {present}")
+    for nm, where in sorted(present_names.items())[:8]:
+        print(f"      false negative {nm!r} is defined in this tree, unresolved "
+              f"at {', '.join(where[:4])}")
     # Closed loop. `definition` and `references` answer different questions, so a
     # site resolving does not by itself prove the site is findable: `references`
     # asks "does this bare call mean module M", `definition` asks "what is this
@@ -245,7 +317,7 @@ def main() -> int:
               "so it has no power to fail -- skipped")
         print("  Not a parity figure: without `expert` there is nothing to compare "
               "against.")
-        return 1 if wrong else 0
+        return 1 if (wrong or present) else 0
 
     probe_n = {}
     for key, members in multi.items():

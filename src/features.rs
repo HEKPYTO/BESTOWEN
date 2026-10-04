@@ -2224,6 +2224,32 @@ mod tests {
         assert_eq!(sites.len(), 1, "exactly `run(1)` in the body");
     }
 
+    /// A recursive call inside a list cons is a call to its own arity.
+    ///
+    /// `[n | f(n - 1)]` lexed its `|` as `SyntaxKind::Pipe`, the same kind as
+    /// the pipe operator, so `piped_before` read it as a piped call and added the
+    /// piped value to the arity. The function was then indexed as `f/2` against a
+    /// definition of `f/1`, and `definition_target` resolves on name and arity --
+    /// so the call could not resolve to the function it is written inside. The
+    /// corpus hit it in `Example.Storage.v2_blocks/1`, which recurses through
+    /// exactly this shape.
+    #[test]
+    fn a_recursive_call_in_a_list_cons_keeps_its_own_arity() {
+        let src = "defmodule A do\n  defp blocks(bin) do\n    [binary_part(bin, 0, 8) | blocks(binary_part(bin, 8, 2))]\n  end\nend\n";
+        let sites = call_sites(&tree_of(src), Some("blocks"), Some(1));
+        assert_eq!(sites.len(), 1, "the cons tail call is `blocks/1`, not `blocks/2`");
+    }
+
+    /// The pipe operator still adds the piped value.
+    ///
+    /// The cons token split must not have cost the genuine `|>` its arity.
+    #[test]
+    fn a_piped_bare_call_still_counts_the_piped_value() {
+        let src = "defmodule A do\n  def go, do: [1] |> Enum.map(& &1)\nend\n";
+        let sites = call_sites(&tree_of(src), Some("map"), Some(2));
+        assert_eq!(sites.len(), 1, "`|> Enum.map(f)` calls `map/2`");
+    }
+
     #[test]
     fn a_qualified_call_carries_its_qualifier() {
         let src = "defmodule A do\n  def go, do: Enum.map(list, & &1)\nend\n";

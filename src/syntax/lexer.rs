@@ -1218,7 +1218,13 @@ fn classify_operator(bytes: &[u8]) -> Option<SyntaxKind> {
         b"<" | b">" => Rel,
         b"=" => Match,
         b"%" | b"%%" => Percent,
-        b"|" => Pipe,
+        // A bare `|` is a cons or a bitwise or. It is not the pipe operator,
+        // and sharing one token kind with `|>` made every recursive call in a
+        // list cons look like a piped call: `[n | f(n - 1)]` was indexed as
+        // `f/2` instead of `f/1`, so the function could not resolve from its own
+        // body. Precedence still comes from `InfixClass::Pipe`, which is what
+        // the parser reads.
+        b"|" => Cons,
         _ => return None,
     })
 }
@@ -1454,14 +1460,19 @@ mod tests {
         assert_eq!(kinds("[&&&: 2]"), [LBracket, Identifier, Int, RBracket]);
     }
     #[test]
-    fn a_bare_pipe_is_an_operator() {
-        // `[head | tail]` is a cons cell. The grammar gives `|` the same
-        // class as `|>`, and a lexer that rejects it rejects every list
-        // pattern in the language.
+    fn a_bare_pipe_is_a_cons_not_the_pipe_operator() {
+        // `[head | tail]` is a cons cell. The grammar gives `|` the same class
+        // as `|>`, so parsing is unchanged, but the two are different tokens on
+        // purpose: `piped_before` matches `Pipe` to add the piped argument, and
+        // a cons made that add one to a recursive call's arity -- `[n | f(n-1)]`
+        // was indexed as `f/2` against a definition of `f/1`, so the function
+        // could not resolve from its own body.
         assert_eq!(
             kinds("[h | t]"),
-            [LBracket, Identifier, Pipe, Identifier, RBracket]
+            [LBracket, Identifier, Cons, Identifier, RBracket]
         );
+        // The pipe operator itself keeps its own kind.
+        assert_eq!(kinds("a |> b"), [Identifier, Pipe, Identifier]);
         assert_eq!(kinds("a ||| b"), [Identifier, Or, Identifier]);
     }
 
