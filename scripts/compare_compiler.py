@@ -137,7 +137,11 @@ def main() -> int:
     # that is not a directory, and the run skipped -- which is a green step.
     corpus = (args.corpus or "").split(":")[0] if args.corpus else ""
     if not corpus or not args.ebin:
-        ap.error("corpus and ebin are required unless --selftest is given")
+        # Same posture as `zero_findings`: no corpus, no run, and say so rather
+        # than exiting non-zero -- which would turn "nothing configured" into a
+        # red gate on every machine without the corpus.
+        print("no corpus and _build given; skipping the compiler comparison")
+        return 0
     return main_with([corpus, args.ebin])
 
 
