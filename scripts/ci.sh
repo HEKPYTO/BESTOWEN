@@ -106,7 +106,7 @@ step "verify_hover"        python3 scripts/verify_hover.py \
 # call answers with a definition of some other name. Skips when unset.
 bare_probe="$HOME/<private_corpus>"
 if [ -d "$bare_probe" ]; then
-  step "bare_call_probe" python3 scripts/bare_call_probe.py "$bare_probe" 300
+  step "bare_call_probe" python3 scripts/bare_call_probe.py "$bare_probe"
 else
   echo "  (bare-call probe: <example_project> not present, skipping)"
 fi

@@ -3,6 +3,10 @@
 
     scripts/bare_call_probe.py <corpus-root> [limit]
 
+`limit` of 0, or no argument, covers every bare call site in the tree. A cap
+truncates in path order, so a capped run describes the alphabetically-first
+files and nothing else -- it is a sample and has to be reported as one.
+
 Bare calls are the overwhelming majority of call sites in real Elixir -- 1,325
 against 128 qualified in `<example_project>`'s engine alone -- and every expert-free
 measurement so far covers only the qualified ones. That is a coverage fact worth
@@ -47,7 +51,7 @@ def sites(root: pathlib.Path, limit: int):
                 if before.endswith(".") or before.endswith(":"):
                     continue  # qualified, already covered
                 found.append((path, i, m.start(1), m.group(1)))
-                if len(found) >= limit:
+                if limit and len(found) >= limit:
                     return found
     return found
 
@@ -57,7 +61,7 @@ def main() -> int:
         print(__doc__, file=sys.stderr)
         return 2
     root = pathlib.Path(sys.argv[1]).resolve()
-    limit = int(sys.argv[2]) if len(sys.argv) > 2 else 400
+    limit = int(sys.argv[2]) if len(sys.argv) > 2 else 0
     if not root.is_dir():
         print(f"{root} is not a directory", file=sys.stderr)
         return 2
@@ -66,7 +70,9 @@ def main() -> int:
     if not wanted:
         print("no bare call sites found; nothing to probe", file=sys.stderr)
         return 2
-    print(f"  bare call sites found: {len(wanted)} (capped at {limit})")
+    total = len(sites(root, 0))
+    span = "every site in the tree" if not limit else f"capped at {limit} of {total}"
+    print(f"  bare call sites found: {len(wanted)} ({span})")
 
     proc = subprocess.Popen([BIN, "--stdio"], stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -139,7 +145,7 @@ def main() -> int:
         if target.is_file() and line is not None:
             src = target.read_text(errors="replace").splitlines()
             if 0 <= line < len(src):
-                defn = re.match(r"\s*defp?\s+([a-z_]\w*[?!]?)\s*(\(|[,(]|\bdo\b)", src[line])
+                defn = re.match(r"\s*def[a-z]*\s+([a-z_]\w*[?!]?)\s*(\(|[,(]|\bdo\b)", src[line])
                 if defn and defn.group(1) == name:
                     checked = True
                 elif defn:
@@ -148,8 +154,15 @@ def main() -> int:
             resolved += 1
         else:
             wrong += 1
+            shown = src[line].strip()[:60] if 0 <= line < len(src) else "?"
+            if d := re.match(r"\s*def[a-z]*\s+([a-z_]\w*[?!]?)\s*(\(|[,(]|\bdo\b)", shown):
+                got = d.group(1)
+            else:
+                got = "not a definition"
+            print(f"      WRONG {name!r} called at {path.name}:{i+1} -> "
+                  f"{target.name}:{line+1} declares {got!r}")
     pct = 100.0 * resolved / len(wanted) if wanted else 0.0
-    print(f"  bare call sites: {len(wanted)} (path-ordered sample, one app)")
+    print(f"  bare call sites: {len(wanted)} ({'all' if not limit else str(limit) + ' sampled'} in this tree)")
     print(f"  resolved to a definition of that name at that call site: {resolved} "
           f"({pct:.1f}%)")
     print(f"  answered with the wrong definition: {wrong}")
