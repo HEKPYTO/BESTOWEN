@@ -65,6 +65,49 @@ def _same(quoted, value) -> bool:
     return quoted.strip().replace(",", "").strip() == str(value)
 
 
+def _table_defects(readme: str):
+    """Every table row must carry the same number of cells as its header.
+
+    A literal `|` breaks a GFM table cell even inside backticks, and a row that
+    lost a separator does the same -- both read as prose and render wrong.
+
+    The count is cumulative across a row's continuation lines, because this
+    README wraps long cells over several physical lines. Counting per physical
+    line reports a well-formed row as broken, and a check that cries wolf gets
+    tuned off rather than fixed. Only `\\|` is escaped, so it does not count.
+    """
+    lines = readme.splitlines()
+
+    def cells(text):
+        return len(re.findall(r"(?<!\\)\|", text))
+
+    out = []
+    header = None
+    acc = 0
+    start = 0
+    for n, line in enumerate(lines, 1):
+        if not line.strip():
+            header, acc = None, 0
+            continue
+        if line.startswith("|"):
+            if header is None:
+                header, acc, start = cells(line), 0, n
+            if not acc:
+                start = n
+            acc += cells(line)
+            # A row ends when it has as many pipes as the header. Comparing only
+            # then is what makes the continuation lines count.
+            if acc >= header:
+                if acc != header:
+                    out.append(f"table row at line {start} has {acc} pipes, its "
+                               f"header has {header}; an unescaped `|` inside a "
+                               f"cell, or a missing separator, breaks the row")
+                acc = 0
+        elif header is None:
+            continue
+    return out
+
+
 def main() -> int:
     if len(sys.argv) < 2 or not sys.argv[1]:
         print("check_readme_claims needs a corpus root; an empty check is not "
@@ -156,6 +199,8 @@ def main() -> int:
                             f"it, so nothing checks what it checks")
     claim("checker count", len(checkers),
           r"The (nine|\w+) corpus-driven checkers")
+
+    failures.extend(_table_defects(readme))
 
     print(f"  corpus files {files} · bare {bare} · qualified {qualified} "
           f"· corpus-driven checkers {len(checkers)}")
