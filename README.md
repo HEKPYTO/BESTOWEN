@@ -91,6 +91,7 @@ never quiet: the figures above were taken at load 13-34, the older ones in
 this table at load ~60. Read every number as an upper bound, not a floor, and
 do not compare across the two regimes — each row states the load it was taken
 at, and a row that does not was measured before this convention existed.
+
 Most figures above come from a committed test or script:
 
 ```sh

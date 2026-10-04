@@ -1681,22 +1681,36 @@ mod tests {
             })
             .collect();
 
-        let parallel: Vec<_> = per_file(&files, |_, _, src, tree| {
-            module_index(tree, src).modules.len()
-        });
-        let serial: Vec<_> = files
+        // Answer from the *index* the caller passes in, not from the tree in
+        // hand. A worker handed its position within its own chunk, rather than
+        // the file's position in the workspace, would look every file up in the
+        // wrong `ModuleIndex` -- and an answer that is the same everywhere,
+        // such as a module count, would not notice.
+        let indexes: Vec<_> = files
             .iter()
-            .map(|(_, src, tree)| module_index(tree, src).modules.len())
+            .map(|(_, src, tree)| module_index(tree, src))
             .collect();
+        let seen: Vec<_> = per_file(&files, |i, _, src, tree| {
+            (
+                indexes[i].modules.first().map(|m| m.name.clone()),
+                module_index(tree, src)
+                    .modules
+                    .first()
+                    .map(|m| m.name.clone()),
+            )
+        });
 
-        assert_eq!(
-            parallel, serial,
-            "the same work, one core and eight, in the same order"
-        );
-        assert!(
-            parallel.iter().all(|n| *n == 1),
-            "each file declares one module, got {parallel:?}"
-        );
+        for (i, (from_index, from_tree)) in seen.iter().enumerate() {
+            assert_eq!(
+                from_index, from_tree,
+                "file {i} was handed another file's index"
+            );
+            assert_eq!(
+                from_index.as_deref(),
+                Some(format!("M{i}").as_str()),
+                "file {i} resolved to {from_index:?}"
+            );
+        }
     }
 
     use super::*;
