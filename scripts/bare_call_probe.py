@@ -7,9 +7,12 @@
 truncates in path order, so a capped run describes the alphabetically-first
 files and nothing else -- it is a sample and has to be reported as one.
 
-Bare calls are the overwhelming majority of call sites in real Elixir -- 2,872
-against 277 qualified across the corpus, 91% -- so a checker that only looks at
-qualified ones measures the minority.
+Bare calls are a large share of real call sites but not the majority: across the
+7 corpus roots `bestowen-cli sites` counts 4,829 bare against 6,307 qualified,
+43%. An earlier version of this docstring claimed 91%, from a text scan that
+skipped every line beginning `def` or `defp` -- which is where most qualified
+calls live -- and so overcounted bare calls as well. The engine's count is the
+one to use.
 
 The population comes from `bestowen-cli sites`, so what counts as a call site is
 the engine's own `call_sites`, not a text match for `name(`. Three things are
