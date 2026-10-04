@@ -1525,7 +1525,7 @@ mod tests {
     /// showed up as 25 false "does not define" findings rather than as silence.
     #[test]
     fn a_grouped_alias_becomes_one_entry_per_member() {
-        let src = "defmodule S do\n  alias Example.Peer.{Connection, Controller}\n                     alias Solo.Helper\nend\n";
+        let src = "defmodule S do\n  alias Example.Peer.{Connection, Controller}\n  alias Solo.Helper\nend\n";
         let table = AliasTable::from_index(&index_of(src));
         assert_eq!(
             table.binding("Connection").map(|e| e.target.as_str()),
