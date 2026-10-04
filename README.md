@@ -97,13 +97,11 @@ and asking the picker for 30, 60 or 200 returns the same 17. Run across every
 project on this machine the total is **18 probes against 44 qualified references
 found in source** -- `<example_project>` (17/40) and `example` (1/4). Both halves come from
 two scripts and neither is the other's number, so they are named rather than
-summarised as "verified references":
-
-```sh
-cargo run --release --example sites -- "$<example_project>" --out /tmp/s.json
-scripts/recall_check.py       "$<example_project>" /tmp/s.json   # 40 qualified references in source, 0 not reported
-scripts/verify_references.py  "$<example_project>" /tmp/s.json   # 0 unjustified positions
-```
+summarised as "verified references": after
+`cargo run --release --example sites -- "$<example_project>" --out /tmp/s.json`,
+`scripts/recall_check.py "$<example_project>" /tmp/s.json` reports 40 qualified references
+in source and 0 not reported, and `scripts/verify_references.py` on the same pair
+reports 0 unjustified positions.
 
 `recall_check` is the recall half -- what the *source* holds for the probed
 target, every occurrence of which the engine is obliged to return.
