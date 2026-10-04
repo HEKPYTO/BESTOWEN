@@ -79,6 +79,12 @@ step "verify_definition"   python3 scripts/verify_definition.py \
 step "verify_hover"        python3 scripts/verify_hover.py \
   "$BESTOWEN_CORPUS" "$BESTOWEN_SITES"
 
+# documentSymbol against the file's own text: the source declares exactly which
+# symbols exist, so no oracle is needed. Every file is asked, and the walk uses
+# the engine's exclusions so the two agree on the population.
+step "verify_document_symbol" python3 scripts/verify_document_symbol.py \
+  "$BESTOWEN_CORPUS"
+
 echo
 if [ "$fail" -ne 0 ]; then
   echo "one or more CI steps failed; each wrote /tmp/bestowen-ci-<step>.log"
