@@ -95,14 +95,23 @@ code; it is read from an absolute path and never committed.
 request: `<example_project>` has 35 qualified call sites resolving to 15 distinct targets,
 and asking the picker for 30, 60 or 200 returns the same 17. Run across every
 project on this machine the total is **18 probes against 44 qualified references
-found in source** -- `<example_project>` (17/40) and `example` (1/4) -- and `recall_check`
-reports **0 not reported**, so every one of the 44 is returned. Those come from
-two different scripts and are not the same quantity: `recall_check` counts what
-the *source* holds for the probed target, which is the recall half, while
-`verify_references` counts every position the engine *returned* and checks each
-against the source, which is the precision half. Over the same 18 probes that is
-**219 positions**, all justified. Naming them matters -- "44 verified references"
-alone reads as either. The other five projects have no qualified
+found in source** -- `<example_project>` (17/40) and `example` (1/4). Both halves come from
+two scripts and neither is the other's number, so they are named rather than
+summarised as "verified references":
+
+```sh
+cargo run --release --example sites -- "$<example_project>" --out /tmp/s.json
+scripts/recall_check.py       "$<example_project>" /tmp/s.json   # 40 qualified references in source, 0 not reported
+scripts/verify_references.py  "$<example_project>" /tmp/s.json   # 0 unjustified positions
+```
+
+`recall_check` is the recall half -- what the *source* holds for the probed
+target, every occurrence of which the engine is obliged to return.
+`verify_references` is the precision half -- every position the engine returned,
+each read back out of the source. It counts positions rather than source
+occurrences, so its own total is larger and is deliberately not quoted here:
+no committed command re-derives it on demand, and an ungated number is the thing
+this row exists to avoid. Run it for the count. The other five projects have no qualified
 call site at all, and `recall_check` answers "found nothing to check; that is not
 a pass" rather than claiming a clean sweep on an empty set. Widening this needs a
 corpus with more qualified calls, not a larger `--probes`. The bar over bare calls needs `expert` |
