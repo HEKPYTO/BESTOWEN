@@ -66,16 +66,20 @@ def _same(quoted, value) -> bool:
     return quoted.strip().replace(",", "").strip() == str(value)
 
 
-def _table_defects(readme: str):
+def _table_defects(readme: str, where: str = "README.md"):
     """Every table row must carry the same number of cells as its header.
 
     A literal `|` breaks a GFM table cell even inside backticks, and a row that
     lost a separator does the same -- both read as prose and render wrong.
 
-    The count is cumulative across a row's continuation lines, because this
-    README wraps long cells over several physical lines. Counting per physical
+    The count is cumulative across a row's continuation lines, because these
+    files wrap long cells over several physical lines. Counting per physical
     line reports a well-formed row as broken, and a check that cries wolf gets
     tuned off rather than fixed. Only `\\|` is escaped, so it does not count.
+
+    Each table is compared to *its own* header. A file holding a second table
+    with a different column count is not broken, and comparing every row to the
+    first header in the file reports it as one.
     """
     lines = readme.splitlines()
 
@@ -100,9 +104,10 @@ def _table_defects(readme: str):
             # then is what makes the continuation lines count.
             if acc >= header:
                 if acc != header:
-                    out.append(f"table row at line {start} has {acc} pipes, its "
-                               f"header has {header}; an unescaped `|` inside a "
-                               f"cell, or a missing separator, breaks the row")
+                    out.append(f"{where}: table row at line {start} has {acc} "
+                               f"pipes, its header has {header}; an unescaped "
+                               f"`|` inside a cell, or a missing separator, "
+                               f"breaks the row")
                 acc = 0
         elif header is None:
             continue
@@ -248,7 +253,15 @@ def main() -> int:
     claim("checker count", len(checkers),
           r"The (nine|\w+) corpus-driven checkers")
 
-    failures.extend(_table_defects(readme))
+    md = pathlib.Path(__file__).resolve().parent.parent
+    failures.extend(_table_defects(readme, "README.md"))
+    for other in sorted(md.rglob("*.md")):
+        if ".git" in other.parts or "target" in other.parts or "notes" in other.parts:
+            continue
+        if other == md / "README.md":
+            continue
+        failures.extend(_table_defects(other.read_text(),
+                                       str(other.relative_to(md))))
 
     print(f"  corpus files {files} · bare {bare} · qualified {qualified} "
           f"· corpus-driven checkers {len(checkers)}")
