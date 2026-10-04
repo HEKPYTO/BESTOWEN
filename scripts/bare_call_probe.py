@@ -249,8 +249,16 @@ def main() -> int:
     time.sleep(0.3)
     proc.kill()
 
+    # Every member, not one. Asking for "at least one other site" passes a
+    # function whose remaining sites were all dropped, which is precisely the
+    # failure this is meant to catch -- `header(headers, "Port"),
+    # header(headers, "Infohash")` share a line, and a range that merged them
+    # would still satisfy "some other site came back". A group of N >= 2 has to
+    # return all N-1 of its siblings, and the figure is reported per member so
+    # the denominator is sites rather than groups.
     cross = 0
     singles = 0
+    members_total = 0
     for n, key in probe_n.items():
         result = (replies.get(5000 + n) or {}).get("result") or []
         # Tracked to the column, not the line: `wait_of(gv), wait_of(tv)` is two
@@ -265,17 +273,48 @@ def main() -> int:
             st = (r.get("range") or r).get("start", {})
             seen.add((pathlib.Path(uri.replace("file://", "")).as_posix(),
                       st.get("line"), st.get("character")))
-        if others & seen:
-            cross += 1
-        else:
-            singles += 1
-            print(f"      MISS {key[2]} @ {pathlib.Path(key[0]).name}:{key[1]+1} "
-                  f"-- {len(multi[key])} bare sites, none of the others returned")
-    pct3 = 100.0 * cross / len(probe_n) if probe_n else 0.0
+        members_total += len(others)
+        got = others & seen
+        cross += len(got)
+        singles += len(others) - len(got)
+        if others - seen:
+            print(f"      MISS {key[2]}/{key[3]} @ {pathlib.Path(key[0]).name}:"
+                  f"{key[1]+1} -- group of {len(multi[key])}, "
+                  f"{len(got)} of {len(others)} siblings returned")
+    # Control. The 98/98 above is only worth reading if the matching can tell two
+    # sites apart at all. `header(headers, "Port"), header(headers, "Infohash")`
+    # are three calls on one line, and a reference range that covered the whole
+    # line would satisfy "a sibling came back" while reporting one site for
+    # three. So find a group whose members share a line and require at least two
+    # *distinct columns* back. If ranges were merged this fails, and the figure
+    # above would have been measuring the wrong thing.
+    same_line_checked = same_line_distinct = 0
+    for n, key in probe_n.items():
+        members = multi[key]
+        by_line = {}
+        for _n2, q, i, c in members:
+            by_line.setdefault(i, []).append(c)
+        shared = [cols for cols in by_line.values() if len(cols) > 1]
+        if not shared:
+            continue
+        same_line_checked += 1
+        result = (replies.get(5000 + n) or {}).get("result") or []
+        cols = {(r.get("range") or r).get("start", {}).get("character") for r in result}
+        same_line_distinct += 1 if len(cols & set(shared[0])) > 1 else 0
+    if same_line_checked and same_line_distinct < same_line_checked:
+        print(f"  control FAILED: a group sharing one line returned a single "
+              f"merged range ({same_line_distinct}/{same_line_checked}) -- the "
+              f"match cannot separate two sites on one line")
+        return 1
+    if same_line_checked:
+        print(f"  control: {same_line_checked} group(s) share a line; "
+              f"{same_line_distinct} returned distinct columns, so the match "
+              f"can separate two calls on one line")
+
+    pct3 = 100.0 * cross / members_total if members_total else 0.0
     print(f"  closed loop: functions with 2+ bare sites: {len(multi)}; "
-          f"`references` at one site also returned another site of the same "
-          f"function: {cross} ({pct3:.1f}%), returned only itself or nothing: "
-          f"{singles}")
+          f"of their {members_total} sibling sites, `references` returned "
+          f"{cross} ({pct3:.1f}%), missed {singles}")
     print("  Not a parity figure: without `expert` there is nothing to compare "
           "against.")
     return 1 if (wrong or singles) else 0
