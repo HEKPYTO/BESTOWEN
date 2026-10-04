@@ -750,6 +750,10 @@ fn arity_at(
     let mut blocks = 0i32;
     let mut commas = 0u32;
     let mut any = false;
+    // Seeded so `f(k: 1, j: 2)` -- a call with no positional argument at all --
+    // opens its keyword run at the first argument rather than counting its
+    // commas as separators.
+    let mut in_pair_run = open.saturating_add(1) < tokens.len() && starts_a_pair(tokens, open);
 
     for (i, token) in tokens.iter().enumerate().skip(open) {
         match token.kind() {
@@ -790,7 +794,24 @@ fn arity_at(
                     return Some(u32::from(any) + commas);
                 }
             }
-            SyntaxKind::Comma if depth == 1 && blocks == 0 => commas += 1,
+            SyntaxKind::Comma if depth == 1 && blocks == 0 => {
+                // `f(a, k: 1, j: 2)` is `f(a, [k: 1, j: 2])` -- two arguments,
+                // not three. But the comma that separates `a` from the keyword
+                // list *is* a separator: skipping every comma before a `key:`
+                // read that as arity 1 and invented a different miss. So the
+                // first one counts and opens the run; the rest do not.
+                match (in_pair_run, starts_a_pair(tokens, i)) {
+                    // Inside the keyword list: one argument, not several.
+                    (true, _) => {}
+                    // The comma that *opens* it still separates the last
+                    // positional argument from the list, so it counts -- and so
+                    // does one that separates plain arguments.
+                    (false, _) => {
+                        commas += 1;
+                        in_pair_run = starts_a_pair(tokens, i);
+                    }
+                }
+            }
             _ if depth >= 1 => any = true,
             _ => {}
         }
@@ -918,12 +939,51 @@ pub fn semantic_diagnostics(
         rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
     )],
 ) -> Vec<(String, LocatedDiagnostic)> {
-    let indexes: Vec<crate::semantics::ModuleIndex> = files
-        .iter()
-        .map(|(_, src, tree)| module_index(tree, src))
-        .collect();
+    // Across the cores, like the view build. This is the path `bestowen-cli
+    // check` takes, and it was the last serial pass over the whole corpus.
+    let indexes: Vec<crate::semantics::ModuleIndex> =
+        per_file(files, |_, _, src, tree| module_index(tree, src));
     let facts = WorkspaceFacts::of(&indexes);
     semantic_diagnostics_for(workspace, files, &indexes, &facts, None)
+}
+
+/// Whether the comma at `at` is followed by a `key:` pair.
+///
+/// `f(path, a: 1, b: 2)` is `f(path, [a: 1, b: 2])` -- two arguments, not
+/// four. Elixir gathers a trailing keyword list into one argument, so counting
+/// its commas as separators reads every call that passes options one arity too
+/// high. On the owner's corpus that was the largest remaining class of false
+/// "does not define": `Example.download(path, download_dir: ..., streaming:
+/// ...)` against a `download/2`.
+///
+/// The lexer keeps the colon *in* the identifier -- `download_dir:` is one
+/// `Identifier` token, as `do:` is -- so the test is the text, not a separate
+/// `Colon` kind.
+fn starts_a_pair(tokens: &[rowan::SyntaxToken<crate::syntax::kind::Bestowen>], at: usize) -> bool {
+    let next = tokens[at + 1..]
+        .iter()
+        .find(|t| !t.kind().is_trivia())
+        .map(|t| (t.kind(), t.text()));
+    matches!(next, Some((SyntaxKind::Identifier, text)) if text.ends_with(':'))
+}
+
+/// Whether `offset` falls inside a `@type`, `@spec` or `@opaque` attribute.
+fn in_a_typespec(
+    tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+    offset: rowan::TextSize,
+) -> bool {
+    let token = match tree.token_at_offset(offset) {
+        rowan::TokenAtOffset::None => return false,
+        rowan::TokenAtOffset::Single(t) => t,
+        rowan::TokenAtOffset::Between(_, t) => t,
+    };
+    token.parent_ancestors().any(|n| {
+        n.kind() == crate::syntax::SyntaxKind::Attribute
+            && n.descendants_with_tokens()
+                .filter_map(|c| c.into_token())
+                .find(|t| t.kind() == crate::syntax::SyntaxKind::Identifier)
+                .is_some_and(|t| matches!(t.text(), "type" | "spec" | "opaque"))
+    })
 }
 
 /// The two workspace-wide sets every file's semantic findings are judged
@@ -1122,6 +1182,13 @@ pub fn semantic_diagnostics_for(
             let Some(qualifier) = call.qualifier.as_deref() else {
                 continue;
             };
+            // A typespec is not a call site. `@spec fetch_metadata(binary()) ::`
+            // and `@type king_pos :: {Board.square() | nil}` name *types*, and a
+            // type the workspace has not read is not a missing function. 25 of
+            // the 112 findings on a seven-project workspace were this.
+            if in_a_typespec(tree, call.range.start()) {
+                continue;
+            }
             let target = aliases.resolve_qualified(qualifier);
             if !workspace.declares(&target) {
                 continue;
@@ -2551,6 +2618,58 @@ mod tests {
     /// path, which is what the corpus measures, and removing the pipe bonus
     /// from that scan makes it fail.
     ///
+    /// A trailing keyword list is one argument, and the comma before it counts.
+    ///
+    /// `f(a, k: 1, j: 2)` is `f(a, [k: 1, j: 2])`: two arguments. Reading the
+    /// commas inside the list as separators gave three, so every call that
+    /// passed options was reported against the wrong arity -- the largest
+    /// remaining class of false "does not define" on the owner's corpus.
+    ///
+    /// The other half is easy to get backwards: the comma that *opens* the list
+    /// separates the last positional argument from it, so skipping that one too
+    /// reads `f(a, k: 1)` as arity 1 and invents a different miss.
+    #[test]
+    fn a_trailing_keyword_list_is_one_argument() {
+        let (ws, files) = workspace_of(&[
+            (
+                "lib.ex",
+                "defmodule T do\n                   def connect(host, port, opts), do: {host, port, opts}\n                   def download(path, opts \\\\ []), do: {path, opts}\n                   def only_opts(opts), do: opts\n                 end\n",
+            ),
+            (
+                "call.ex",
+                "defmodule C do\n  def go(host, port, path, info) do\n                     [T.connect(host, port, info_hash: info),\n                       T.download(path, dir: :tmp, streaming: false),\n                       T.only_opts(a: 1, b: 2)]\n  end\nend\n",
+            ),
+        ]);
+        assert!(
+            semantic_diagnostics(&ws, &files).is_empty(),
+            "keyword options must not change a call's arity: {:?}",
+            semantic_diagnostics(&ws, &files)
+        );
+    }
+
+    /// A typespec names types, not functions.
+    ///
+    /// `@type king_pos :: {Board.square() | nil, Board.square() | nil}` reads
+    /// as two calls to `Board.square/0`, which the module does not define
+    /// because it is a type and not a function. On a seven-project workspace
+    /// that was 25 findings, and they only became visible once a *different*
+    /// bug stopped hiding them.
+    #[test]
+    fn a_type_reference_is_not_a_missing_function() {
+        let (ws, files) = workspace_of(&[
+            (
+                "lib.ex",
+                "defmodule Fixture.Board do\n  def square(%__MODULE__{}), do: :ok\nend\n",
+            ),
+            (
+                "type.ex",
+                "defmodule Fixture.Game do\n  alias Fixture.{Board}\n                   @type king_pos :: {Board.square() | nil}\n                   @spec start() :: {:ok, Board.square()}\nend\n",
+            ),
+        ]);
+        let found = semantic_diagnostics(&ws, &files);
+        assert!(found.is_empty(), "typespecs name types; {found:?}");
+    }
+
     /// A nested module is one token, not three: `Deep.Nested.Thing` lexes as a
     /// single `Alias`, so the qualifier is read two tokens back.
     #[test]

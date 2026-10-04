@@ -533,19 +533,34 @@ fn read_directives(
             continue;
         };
 
+        // `alias Foo.{Bar, Baz}` is two aliases. Reading one target off the
+        // front put `Foo` in the table and dropped both members, so every call
+        // through the group resolved against a module that does not exist --
+        // and when another project in the same workspace declared a module of
+        // one of those names, against the *wrong* one.
+        let arg = children.get(i + 1).and_then(|c| c.as_node());
+        if kind == DirectiveKind::Alias {
+            if let Some((prefix, members)) = arg.and_then(brace_group) {
+                let range = token.text_range();
+                let (line, _) = lines.line_col(src, u32::from(range.start()) as usize);
+                for member in members {
+                    out.push(Directive {
+                        kind,
+                        target: format!("{prefix}.{member}"),
+                        options: String::new(),
+                        line,
+                        range,
+                    });
+                }
+                continue;
+            }
+        }
+
         // The directive's arguments are the *next* sibling, which the parser
         // makes a `Call`. There is no wrapper node of its own.
-        let target = children
-            .get(i + 1)
-            .and_then(|c| c.as_node())
-            .map(|n| first_alias(n).unwrap_or_default())
-            .unwrap_or_default();
+        let target = arg.and_then(first_alias).unwrap_or_default();
 
-        let options = children
-            .get(i + 1)
-            .and_then(|c| c.as_node())
-            .map(|n| options_text(n, &target))
-            .unwrap_or_default();
+        let options = arg.map(|n| options_text(n, &target)).unwrap_or_default();
 
         let range = token.text_range();
         let (line, _) = lines.line_col(src, u32::from(range.start()) as usize);
@@ -574,6 +589,40 @@ fn first_alias(node: &SyntaxNode<Bestowen>) -> Option<String> {
         .filter_map(|c| c.into_token())
         .find(|t| t.kind() == SyntaxKind::Alias)
         .map(|t| t.text().to_string())
+}
+
+/// The prefix and members of a braced alias group, if this is one.
+///
+/// `alias Example.Peer.{Connection, Controller}` parses as a `Call` holding
+/// the prefix and a nested `Call` holding `{`, the members and `}`. Reading
+/// the first `Alias` token off the front gives `Example.Peer` and loses every
+/// member, which is what made the group resolve to nothing.
+///
+/// Flat, which is what the corpus needs: eight grouped-alias prefixes across the
+/// owner's projects and their siblings, none of them nested and none with a
+/// multi-segment member. `alias Foo.{Bar.Baz}` reads fine because the member is
+/// one `Alias` token; `alias Foo.{{A, B}, C}` would stop at the first `}` and
+/// keep `C` alone, and no code here writes one.
+fn brace_group(node: &SyntaxNode<Bestowen>) -> Option<(String, Vec<String>)> {
+    let tokens: Vec<_> = node
+        .descendants_with_tokens()
+        .filter_map(|c| c.into_token())
+        .collect();
+    let open = tokens.iter().position(|t| t.kind() == SyntaxKind::LCurly)?;
+    let prefix = first_alias(node)?;
+
+    let mut members = Vec::new();
+    for token in &tokens[open + 1..] {
+        match token.kind() {
+            SyntaxKind::RCurly => break,
+            SyntaxKind::Alias => members.push(token.text().to_string()),
+            _ => {}
+        }
+    }
+    // No members means this was not an alias group: `alias Foo, opt: %{...}`
+    // carries a brace in its *options*, and returning `Some` with an empty list
+    // would emit no directive at all and lose the plain `Foo` binding.
+    (!members.is_empty()).then_some((prefix, members))
 }
 
 /// Everything in the directive after its target, verbatim.
@@ -1393,6 +1442,41 @@ mod tests {
         assert_eq!(
             f.doc, None,
             "a doc must attach to the definition it precedes"
+        );
+    }
+
+    /// `alias A.{B, C}` is two aliases, and reading one target off the front
+    /// dropped both.
+    ///
+    /// Grouped aliases are idiomatic: `example` uses `alias Fixture.{Board,
+    /// FEN, Move, MoveGen, Piece}`, and `<example_project>` uses `alias
+    /// Example.Peer.{Connection, Controller, Metadata, Picker}`. With `B` and
+    /// `C` missing from the table, every call through the group resolved against
+    /// a module that does not exist -- and in a workspace that happened to hold
+    /// a module of the same name, against the *wrong* one, which is how this
+    /// showed up as 25 false "does not define" findings rather than as silence.
+    #[test]
+    fn a_grouped_alias_becomes_one_entry_per_member() {
+        let src = "defmodule S do\n  alias Example.Peer.{Connection, Controller}\n                     alias Solo.Helper\nend\n";
+        let table = AliasTable::from_index(&index_of(src));
+        assert_eq!(
+            table.binding("Connection").map(|e| e.target.as_str()),
+            Some("Example.Peer.Connection"),
+            "the first member of the group"
+        );
+        assert_eq!(
+            table.binding("Controller").map(|e| e.target.as_str()),
+            Some("Example.Peer.Controller"),
+            "the second member of the group"
+        );
+        assert_eq!(
+            table.binding("Helper").map(|e| e.target.as_str()),
+            Some("Solo.Helper"),
+            "an ungrouped alias still works"
+        );
+        assert!(
+            table.binding("Peer").is_none(),
+            "`Example.Peer` was never one of the aliases"
         );
     }
 
