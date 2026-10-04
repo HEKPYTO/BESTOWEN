@@ -179,28 +179,26 @@ def load_case(failures):
         send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
             "textDocument": {"uri": f.as_uri(), "languageId": "elixir",
                              "version": 1, "text": f.read_text()}}})
-    n_req = 400
-    for i in range(n_req):
-        send({"jsonrpc": "2.0", "id": 200 + i,
+    sent = [200 + i for i in range(400)]
+    for i in sent:
+        send({"jsonrpc": "2.0", "id": i,
               "method": "textDocument/documentSymbol",
               "params": {"textDocument": {"uri": files[i % len(files)].as_uri()}}})
 
     deadline = time.time() + 30
     while time.time() < deadline:
         with lock:
-            if len(replies) >= n_req + 1:
+            if all(i in replies for i in sent):
                 break
         time.sleep(0.02)
     with lock:
-        got = len(replies)
-        missing = [200 + i for i in range(n_req) if (200 + i) not in replies]
-        empty = [i for i in range(200, 200 + n_req)
-                 if i in replies and not replies[i].get("result")]
+        missing = [i for i in sent if i not in replies]
+        empty = [i for i in sent if i in replies and not replies[i].get("result")]
     alive = p.poll() is None
     p.kill()
     if missing:
-        failures.append(f"load: {len(missing)} of {n_req} interleaved requests "
-                        f"were never answered, first is id {missing[0]}")
+        failures.append(f"load: {len(missing)} of {len(sent)} interleaved "
+                        f"requests were never answered, first is id {missing[0]}")
     if empty:
         failures.append(f"load: {len(empty)} interleaved requests came back "
                         f"empty although every fixture file declares symbols")
