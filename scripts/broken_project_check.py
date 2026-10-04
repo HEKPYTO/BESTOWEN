@@ -101,23 +101,33 @@ def main() -> int:
         send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
             "textDocument": {"uri": copy.as_uri(), "languageId": "elixir",
                              "version": 1, "text": copy.read_text(errors="replace")}}})
-    send({"jsonrpc": "2.0", "id": 2, "method": "textDocument/documentSymbol",
-          "params": {"textDocument": {"uri": (work / files[0].relative_to(root)).as_uri()}}})
+    # Ask *every* file, not just the broken one. "Keeps working while the code
+    # does not compile" is a claim about the other 119 files, and asking one of
+    # them gives it an empty denominator -- the broken file answers while the
+    # rest could all be blank and the run would still pass.
+    asked = []
+    for i, path in enumerate(files):
+        ident = 2 + i
+        asked.append(ident)
+        send({"jsonrpc": "2.0", "id": ident, "method": "textDocument/documentSymbol",
+              "params": {"textDocument": {"uri": (work / path.relative_to(root)).as_uri()}}})
     deadline = time.time() + 120
-    while 2 not in sent and time.time() < deadline:
+    while not all(i in sent for i in asked) and time.time() < deadline:
         time.sleep(0.01)
     time.sleep(0.5)
     server.kill()
 
-    answered = 2 in sent
+    answered = sum(1 for i in asked if i in sent)
     with_findings = {u: d for u, d in notes.items() if d}
     broken_here = [u for u in with_findings if victim.name in u]
     others = [u for u in with_findings if victim.name not in u]
     print(f"broke {victim.name}")
-    print(f"  server answered: {answered}")
+    print(f"  files that still answered after the break: {answered} of {len(asked)}")
     print(f"  broken file has diagnostics: {bool(broken_here)}")
     print(f"  other files with diagnostics: {len(others)} of {len(notes) - len(broken_here)}")
-    if not answered:
+    if answered != len(asked):
+        print(f"  {len(asked) - answered} file(s) stopped answering once one was "
+              "broken", file=sys.stderr)
         return 1
     if not broken_here:
         print("  the broken file produced nothing, so this proves nothing",
