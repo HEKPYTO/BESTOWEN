@@ -50,6 +50,20 @@ minutes. The dead call is the kind a reader skips past.
 | `bestowen-cli parse <file>` | The tree, as indented text, or the diagnostics |
 | `bestowen-cli index <dir>` | The module table; `--json` for the machine form |
 | `bestowen-cli check <dir>` | Semantic diagnostics as SARIF 2.1.0, `--fail-on-error` for CI |
+| `bestowen-cli references <dir> <file>:<line>:<char>` | Every call site of one function; `--json` for the machine form |
+| `bestowen-cli sites <dir>` | Every call site in the tree, one per line |
+
+Positions in both are **0-based** on line and column. `references` adds one
+before calling `LineIndex::offset_of`, so `<line>:<char>` is what `sites` prints
+and what either command accepts back.
+
+`sites` is the call-site oracle, the way `index` is the file-count oracle. It
+runs the same `features::call_sites` the features run, so a checker that wants
+to know what the engine considers a call should ask here rather than scan the
+text: `attr :name, :boolean` is not a call, `Mod.name(` is qualified, and a
+cons cell is not a pipe. One process covers a whole tree, where spawning
+`references` per candidate re-walked the corpus each time -- 91s against 8s over
+`<example_project>`'s engine.
 
 `index` is also the project's population oracle: `bestowen-cli index --json
 <root> | jq .files` reports how many files its own collector walked, with the
