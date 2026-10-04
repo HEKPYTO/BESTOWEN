@@ -71,6 +71,7 @@ step "zero_findings"       python3 scripts/zero_findings.py \
 
 # Goto-definition, verified against the source text at the position the engine
 # returns: a definition must really declare the name that was asked about.
+step "verify_definition --selftest" python3 scripts/verify_definition.py --selftest
 step "verify_definition"   python3 scripts/verify_definition.py \
   "$BESTOWEN_CORPUS" "$BESTOWEN_SITES"
 

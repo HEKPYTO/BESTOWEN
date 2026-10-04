@@ -2,6 +2,7 @@
 """Check that goto-definition lands on a definition of the name asked about.
 
     scripts/verify_definition.py <corpus-root> <sites.json>
+    scripts/verify_definition.py --selftest
 
 `verify_references.py` asks whether the engine ever points at a call site that
 is not one. This asks the other half: when it points at a *definition*, does
@@ -150,7 +151,77 @@ def enclosing_module(source: str, at: int) -> str | None:
     return None
 
 
+# The control that discriminates the enclosing-module gate from a file-level
+# one. Two fully-qualified modules in one file, the same function name and
+# arity in both, and a probe that asks for one while the answer lands in the
+# other: same file, same name, same arity, wrong module. A file-level check is
+# satisfied -- the file declares the asked-for module as text -- and misses it.
+#
+# Neither corpus control discriminated: `codec.ex` writes its nested module as
+# `defmodule Packet`, so a text match cannot see `Codec.Packet` either, and a
+# module name invented for the test is declared nowhere. Getting here took four
+# attempts, so the control lives in code rather than only in prose.
+TWO_MODULES = """defmodule First.Mod do
+  def shared(a), do: a
+end
+
+defmodule Second.Mod do
+  def shared(a), do: a
+end
+"""
+
+CALLER = """defmodule Caller do
+  def go, do: Second.Mod.shared(1)
+end
+"""
+
+
+def selftest() -> int:
+    import json as _json  # noqa: F401 -- used by the helper below
+    import pathlib
+    import subprocess
+    import tempfile
+
+    if not pathlib.Path(BIN).exists():
+        print(f"{BIN} is missing; build it with cargo build --release")
+        return 2
+
+    failures = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        (root / "lib").mkdir()
+        (root / "lib/two.ex").write_text(TWO_MODULES)
+        (root / "lib/call.ex").write_text(CALLER)
+        line = CALLER.splitlines()[1]
+        col = line.index("shared")
+
+        for label, target, want in [
+            # The answer is in `Second.Mod`; asking for it must pass.
+            ("the module that actually answered", "Second.Mod.shared/1", 0),
+            # Same file, same name, same arity, wrong module.
+            ("a module that shares the file and the signature",
+             "First.Mod.shared/1", 1),
+        ]:
+            sites = root / "sites.json"
+            sites.write_text(json.dumps({"probes": [
+                {"file": "lib/call.ex", "line": 1, "char": col,
+                 "target": target, "id": "p1"}]}))
+            proc = subprocess.run(
+                [sys.executable, __file__, str(root), str(sites)],
+                capture_output=True, text=True,
+            )
+            if proc.returncode != want:
+                print(f"selftest: {label} exited {proc.returncode}, "
+                      f"expected {want}\n{proc.stdout}", file=sys.stderr)
+                failures += 1
+
+    print("selftest: the enclosing-module gate, on a same-file shared signature")
+    return 1 if failures else 0
+
+
 def main() -> int:
+    if sys.argv[1:2] == ["--selftest"]:
+        return selftest()
     if len(sys.argv) != 3:
         print(__doc__, file=sys.stderr)
         return 2
