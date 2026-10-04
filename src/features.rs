@@ -684,6 +684,16 @@ pub fn call_sites(
         ) {
             continue;
         }
+        // A module attribute is not a call. `@castling_masks (for sq <- 0..63 do
+        // ... end)` was reported as a bare call to `castling_masks/1`, because
+        // the comprehension's own parentheses read as an argument list -- so a
+        // definition could be invented that no caller ever made.
+        if tokens
+            .get(i.wrapping_sub(1))
+            .is_some_and(|t| t.kind() == SyntaxKind::At)
+        {
+            continue;
+        }
         // `Foo.name(args)` puts a Dot and a qualifier before the name. An
         // Erlang module is an atom -- `:code.purge(m)` -- and reading it as a
         // bare call made `references` report `:code.purge/1` as a caller of a
@@ -2247,6 +2257,27 @@ mod tests {
     /// The pipe operator still adds the piped value.
     ///
     /// The cons token split must not have cost the genuine `|>` its arity.
+    /// A module attribute is not a call site.
+    ///
+    /// `@castling_masks (for sq <- 0..63 do ... end)` was indexed as a bare
+    /// call to `castling_masks/1`: the `@` was not consulted, and the
+    /// comprehension's own parentheses read as an argument list. Nothing calls
+    /// it, so the index held a caller that did not exist.
+    #[test]
+    fn a_module_attribute_is_not_a_call_site() {
+        let src = "defmodule A do\n  @masks (for sq <- 0..63 do\n    sq\n  end)\n  @doc \"x\"\n  def go, do: :ok\nend\n";
+        assert!(
+            call_sites(&tree_of(src), None, None).is_empty(),
+            "an attribute and its comprehension are not calls"
+        );
+        let with_call = "defmodule A do\n  def go, do: :ok\n  def other, do: go()\nend\n";
+        assert_eq!(
+            call_sites(&tree_of(with_call), Some("go"), None).len(),
+            1,
+            "a real call is still found"
+        );
+    }
+
     #[test]
     fn a_piped_bare_call_still_counts_the_piped_value() {
         let src = "defmodule A do\n  def go, do: [1] |> Enum.map(& &1)\nend\n";

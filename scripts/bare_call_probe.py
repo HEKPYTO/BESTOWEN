@@ -29,31 +29,44 @@ import sys
 import threading
 import time
 
+def _rel(root, path):
+    try:
+        return str(pathlib.Path(path).relative_to(root))
+    except ValueError:
+        return pathlib.Path(path).name
+
+
 BIN = "target/release/bestowen"
 CLI = "target/release/bestowen-cli"
 SKIP = {".git", "deps", "_build", "node_modules", ".elixir_ls", ".muse"}
 
-# `foo(` where the previous non-space character is not `.` or `:`.
-BARE = re.compile(r"(?<![\w.:])([a-z_]\w*[?!]?)\s*\(")
-SKIP_LINE = re.compile(r"^\s*(#|@|defp?\s|defmacrop?\s|defguardp?\s)")
-
-
 def sites(root: pathlib.Path, limit: int):
-    """Bare call sites as (file, line-1, column, name)."""
+    """Bare call sites as (file, line, column, name), from the engine.
+
+    The population comes from `bestowen-cli sites`, which uses the same
+    `call_sites` the features use. A text scan for `name(` cannot tell a call
+    from `attr :name, :boolean`, cannot tell a bare call from `Mod.name(`, and
+    cannot tell a cons cell from a pipe -- so it put non-calls in the denominator
+    and invented false negatives out of them. Asking the engine costs one process
+    for the whole tree instead of one per candidate position.
+    """
+    listing = subprocess.run([CLI, "sites", str(root)],
+                             capture_output=True, text=True)
     found = []
-    for path in sorted(root.rglob("*.ex")):
-        if any(p in SKIP or p.endswith("worktrees") for p in path.parts):
+    for row in listing.stdout.splitlines():
+        parts = row.split("\t")
+        if len(parts) != 3:
             continue
-        for i, line in enumerate(path.read_text(errors="replace").splitlines()):
-            if SKIP_LINE.match(line):
-                continue
-            for m in BARE.finditer(line):
-                before = line[: m.start()].rstrip()
-                if before.endswith(".") or before.endswith(":"):
-                    continue  # qualified, already covered
-                found.append((path, i, m.start(1), m.group(1)))
-                if limit and len(found) >= limit:
-                    return found
+        rel, position, called = parts
+        # The qualifier precedes the name in the output, so a dotted name is a
+        # qualified call and is not this checker's population.
+        name, _, arity = called.rpartition("/")
+        if "." in name:
+            continue
+        line, col = position.split(":")
+        found.append((root / rel, int(line), int(col), name, int(arity)))
+        if limit and len(found) >= limit:
+            return found
     return found
 
 
@@ -67,31 +80,13 @@ def main() -> int:
         print(f"{root} is not a directory", file=sys.stderr)
         return 2
 
-    candidates = sites(root, limit)
-
-    # The engine decides what a call site is, not this regex. `attr :show,
-    # :boolean` is not a call and `:show` is not a callee, but a text match for
-    # `name(` sees neither distinction -- which put non-calls in the denominator
-    # and invented false negatives out of them. Every candidate is confirmed
-    # through `site_under`, the same path the CLI's `references` uses, so the
-    # population here is the engine's.
-    wanted = []
-    for path, i, col, name in candidates:
-        probe = subprocess.run(
-            [CLI, "references", str(root), f"{path}:{i}:{col}"],
-            capture_output=True, text=True)
-        if "no call site" not in probe.stderr:
-            wanted.append((path, i, col, name))
-    dropped = len(candidates) - len(wanted)
-    if dropped:
-        print(f"  text match found {len(candidates)} candidates; the engine "
-              f"confirms {len(wanted)} are call sites ({dropped} were not)")
+    wanted = sites(root, limit)
     if not wanted:
         print("no bare call sites found; nothing to probe", file=sys.stderr)
         return 2
-    total = len(candidates)
-    span = "every site in the tree" if not limit else f"capped at {limit} of {total}"
-    print(f"  bare call sites found: {len(wanted)} ({span})")
+    span = "every site in the tree" if not limit else f"capped at {limit}"
+    print(f"  bare call sites found: {len(wanted)} ({span}, from the engine's "
+          f"own call-site scan)")
 
     proc = subprocess.Popen([BIN, "--stdio"], stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -129,12 +124,12 @@ def main() -> int:
           "params": {"rootUri": root.as_uri(), "capabilities": {}}})
     send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
 
-    for path, i, col, _name in wanted:
+    for path, i, col, _name, _a in wanted:
         send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
             "textDocument": {"uri": path.as_uri(), "languageId": "elixir",
                              "version": 1,
                              "text": path.read_text(errors="replace")}}})
-    for n, (path, i, col, _name) in enumerate(wanted):
+    for n, (path, i, col, _name, _a) in enumerate(wanted):
         send({"jsonrpc": "2.0", "id": 100 + n, "method": "textDocument/definition",
               "params": {"textDocument": {"uri": path.as_uri()},
                          "position": {"line": i, "character": col}}})
@@ -160,9 +155,8 @@ def main() -> int:
     # A name defined in *another* module is not a miss. A bare `foo(` resolves
     # against the enclosing module's own defs plus its imports, so `chunk`
     # defined in module X is correctly invisible from module Y that never
-    # imports it. Counting every workspace-wide name match would manufacture
-    # false negatives out of correct behaviour -- so the test is per module:
-    # defined in the caller's own module, or in one the caller imports.
+    # imports it. The test is therefore same-module only: defined in the
+    # caller's own module, or nowhere in this tree that could be called.
     MOD = re.compile(r"^\s*defmodule\s+([A-Z][\w.]*)", re.M)
     DEF = re.compile(r"^\s*def[a-z]*\s+([a-z_]\w*[?!]?)", re.M)
     IMP = re.compile(r"^\s*(?:import|alias|require)\s+([A-Z][\w.]*)", re.M)
@@ -179,7 +173,7 @@ def main() -> int:
 
     defs_by_module = {}
     imports_by_module = {}
-    for path in sorted(root.rglob("*.ex")):
+    for path in sorted(set(root.rglob("*.ex")) | set(root.rglob("*.exs"))):
         if any(pp in SKIP or pp.endswith("worktrees") for pp in path.parts):
             continue
         text = path.read_text(errors="replace")
@@ -190,19 +184,19 @@ def main() -> int:
     resolved = unresolved = wrong = 0
     absent = present = 0
     present_names = {}
-    for n, (path, i, _c, name) in enumerate(wanted):
+    for n, (path, i, _c, name, _a) in enumerate(wanted):
         result = (replies.get(100 + n) or {}).get("result")
         if not result:
             unresolved += 1
-            caller = module_of(path, i)
-            reachable = defs_by_module.get(caller, set())
-            reachable = reachable | {
-                nm for mod2, names in defs_by_module.items()
-                if mod2 in imports_by_module.get(caller, set())
-                for nm in names}
-            if name in reachable:
+            # Same module only. A cross-module bare call is genuinely ambiguous
+            # when an imported name collides with a Kernel auto-import: the
+            # corpus defines `send/2` in `Transport.MSE` and `Transport.Dial`,
+            # and a test calling `send(pid, msg)` means `Kernel.send/2`, which
+            # shadows the import. Treating that as a miss filed fifteen phantom
+            # defects against an engine that answered correctly.
+            if name in defs_by_module.get(module_of(path, i), set()):
                 present += 1
-                present_names.setdefault(name, []).append(f"{path.name}:{i+1}")
+                present_names.setdefault(name, []).append(f"{_rel(root, path)}:{i+1}")
             else:
                 absent += 1
             continue
@@ -227,8 +221,8 @@ def main() -> int:
                 got = d.group(1)
             else:
                 got = "not a definition"
-            print(f"      WRONG {name!r} called at {path.name}:{i+1} -> "
-                  f"{target.name}:{line+1} declares {got!r}")
+            print(f"      WRONG {name!r} called at {_rel(root, path)}:{i+1} -> "
+                  f"{_rel(root, target)}:{line+1} declares {got!r}")
     pct = 100.0 * resolved / len(wanted) if wanted else 0.0
     print(f"  bare call sites: {len(wanted)} ({'all' if not limit else str(limit) + ' sampled'} in this tree)")
     print(f"  resolved to a definition of that name at that call site: {resolved} "
@@ -237,9 +231,8 @@ def main() -> int:
     print(f"  no answer: {unresolved}  -- name absent from this workspace "
           f"(guards, Kernel, stdlib): {absent}; name DEFINED here but "
           f"unresolved: {present}")
-    for nm, where in sorted(present_names.items())[:8]:
-        print(f"      false negative {nm!r} is defined in this tree, unresolved "
-              f"at {', '.join(where[:4])}")
+    for nm, where in sorted(present_names.items()):
+        print(f"      false negative {nm!r} x{len(where)} at {', '.join(where[:3])}")
     # Closed loop. `definition` and `references` answer different questions, so a
     # site resolving does not by itself prove the site is findable: `references`
     # asks "does this bare call mean module M", `definition` asks "what is this
@@ -254,49 +247,28 @@ def main() -> int:
     # Keying on the definition alone put `defp f(a, b \\ 1)` -- which defines
     # `f/1` and `f/2` -- in one bucket, so asking at an `f/1` site could never
     # return its `f/2` siblings and every defaulted function read as a miss.
-    def arity_at(path: pathlib.Path, line: int, col: int, name: str):
-        text = path.read_text(errors="replace").splitlines()
-        if not (0 <= line < len(text)):
-            return 0
-        rest = text[line][col:]
-        open_i = rest.find("(")
-        if open_i < 0:
-            return 0
-        depth = 0
-        commas = 0
-        seen = False
-        for ch in rest[open_i:]:
-            if ch in "([{<":
-                depth += 1
-                if depth == 1 and ch == "(":
-                    continue
-                seen = True
-            elif ch in ")]}>":
-                depth -= 1
-                if depth == 0:
-                    break
-            elif ch == "," and depth == 1:
-                commas += 1
-            elif depth >= 1:
-                seen = True
-        return commas + 1 if seen else 0
-
+    # The arity comes from the engine's own scan rather than a local recount.
+    # A local count reads one line, so a call written across several --
+    # `handle(\n  transport: fn _, _ -> ...\n)` -- looked like it took no
+    # arguments, which grouped a defaulted `handle/1` with the `handle/0` sites
+    # and reported half its siblings as missing. Both paths the engine exposes
+    # return all seven, so the loss was entirely in here.
     groups = {}
-    for n, (path, i, col, name) in enumerate(wanted):
+    for n, (path, i, col, name, arity) in enumerate(wanted):
         result = (replies.get(100 + n) or {}).get("result")
         if not result:
             continue
         key = (result.get("uri") or result.get("targetUri") or "",
                (result.get("range") or {}).get("start", {}).get("line"),
-               name, arity_at(path, i, col, name))
-        groups.setdefault(key, []).append((n, path, i, col))
+               name, arity)
+        groups.setdefault(key, []).append((n, path, i, col, arity))
 
     # `references` decides `local_module || imported` against the workspace, so a
     # site in a file that was never opened cannot be attributed and comes back
     # missing. Opening only the sampled files made this look like a recall gap
     # when it was a harness. Open everything first, then ask.
     opened = set()
-    for path in sorted(root.rglob("*.ex")):
+    for path in sorted(set(root.rglob("*.ex")) | set(root.rglob("*.exs"))):
         if any(pp in SKIP or pp.endswith("worktrees") for pp in path.parts):
             continue
         opened.add(path)
@@ -343,6 +315,7 @@ def main() -> int:
     # the denominator is sites rather than groups.
     cross = 0
     singles = 0
+    unanswered = 0
     members_total = 0
     for n, key in probe_n.items():
         result = (replies.get(5000 + n) or {}).get("result") or []
@@ -351,13 +324,19 @@ def main() -> int:
         # sibling indistinguishable -- subtracting the probe emptied the set and
         # every such function read as a miss.
         here = (wanted[n][0].as_posix(), wanted[n][1], wanted[n][3])
-        others = {(q.as_posix(), i, c) for _n2, q, i, c in multi[key]} - {here}
+        others = {(q.as_posix(), i, c) for _n2, q, i, c, _a2 in multi[key]} - {here}
         seen = set()
         for r in result:
             uri = r.get("uri") or r.get("targetUri") or ""
             st = (r.get("range") or r).get("start", {})
             seen.add((pathlib.Path(uri.replace("file://", "")).as_posix(),
                       st.get("line"), st.get("character")))
+        # A reply that never arrived is a harness problem, not a recall miss.
+        # Counting it as a miss turns a slow run into a phantom defect, so those
+        # are reported separately and excluded from the figure.
+        if 5000 + n not in replies:
+            unanswered += 1
+            continue
         members_total += len(others)
         got = others & seen
         cross += len(got)
@@ -366,6 +345,10 @@ def main() -> int:
             print(f"      MISS {key[2]}/{key[3]} @ {pathlib.Path(key[0]).name}:"
                   f"{key[1]+1} -- group of {len(multi[key])}, "
                   f"{len(got)} of {len(others)} siblings returned")
+            print(f"        wanted but absent: "
+                  f"{sorted((q.split('/')[-1], i, c) for q, i, c in (others - seen))}")
+            print(f"        engine returned: "
+                  f"{sorted((u.split('/')[-1], ln, cn) for u, ln, cn in seen)}")
     # Control. The 98/98 above is only worth reading if the matching can tell two
     # sites apart at all. `header(headers, "Port"), header(headers, "Infohash")`
     # are three calls on one line, and a reference range that covered the whole
@@ -377,7 +360,7 @@ def main() -> int:
     for n, key in probe_n.items():
         members = multi[key]
         by_line = {}
-        for _n2, q, i, c in members:
+        for _n2, q, i, c, _a2 in members:
             by_line.setdefault(i, []).append(c)
         shared = [cols for cols in by_line.values() if len(cols) > 1]
         if not shared:
@@ -400,9 +383,12 @@ def main() -> int:
     print(f"  closed loop: functions with 2+ bare sites: {len(multi)}; "
           f"of their {members_total} sibling sites, `references` returned "
           f"{cross} ({pct3:.1f}%), missed {singles}")
+    if unanswered:
+        print(f"  {unanswered} probe(s) got no reply before the deadline and are "
+              f"excluded from the figure above, not counted as misses")
     print("  Not a parity figure: without `expert` there is nothing to compare "
           "against.")
-    return 1 if (wrong or singles) else 0
+    return 1 if (wrong or singles or unanswered) else 0
 
 
 if __name__ == "__main__":

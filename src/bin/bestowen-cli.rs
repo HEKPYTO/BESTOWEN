@@ -10,10 +10,11 @@
 use std::io::Write;
 use std::process::ExitCode;
 
-use bestowen::features::{semantic_diagnostics, Severity};
+use bestowen::features::{call_sites, semantic_diagnostics, Severity};
 use bestowen::semantics::{file_facts, module_index, Workspace};
 use bestowen::syntax::kind::Bestowen;
 use bestowen::syntax::parse_str;
+use bestowen::syntax::LineIndex;
 use bestowen::syntax::SyntaxKind;
 use serde_json::{json, Value};
 
@@ -25,6 +26,7 @@ USAGE:
     bestowen-cli index <dir> [--json]
     bestowen-cli check <dir> [--format sarif|json|text] [--fail-on <level>]
     bestowen-cli references <dir> <file>:<line>:<char> [--json]
+    bestowen-cli sites <dir>
     bestowen-cli --help
 
 COMMANDS:
@@ -32,6 +34,12 @@ COMMANDS:
     index <dir>     Walk a directory and print the module table.
     check <dir>     Report every finding across a project. SARIF by default,
                     for CI to ingest.
+    references <dir> <file>:<line>:<char>
+                    Every call site of one function. Positions are 0-based.
+    sites <dir>       Every call site in the tree, one per line, as
+                    `<file>\t<line>:<char>\t<name>/<arity>` with 0-based
+                    positions. The qualifier precedes the name when there is
+                    one: `Mod.fun/1`, or `fun/1` for a bare call.
 
 OPTIONS:
     --json          Machine-readable output.
@@ -72,8 +80,60 @@ fn run(args: &[String]) -> Result<ExitCode, std::string::String> {
         "index" => index_command(&args[1..]),
         "check" => check_command(&args[1..]),
         "references" => references_command(&args[1..]),
+        "sites" => sites_command(&args[1..]),
         other => Err(format!("unknown command {other:?}\n\n{USAGE}")),
     }
+}
+
+/// Every call site in a tree, one per line: `<relative path>\t<line>:<char>\t<name>/<arity>`.
+///
+/// `line` and `char` are 0-based, the same convention `references` takes as
+/// input, so a line printed here can be handed straight back. One process for a
+/// whole tree: a checker that wants to know what the engine considers a call
+/// site otherwise has to spawn a process per candidate position and re-walk the
+/// corpus each time.
+fn sites_command(args: &[String]) -> Result<ExitCode, std::string::String> {
+    let root = args
+        .first()
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| format!("sites needs a directory\n\n{USAGE}"))?;
+    if !root.is_dir() {
+        return Err(format!("{} is not a directory", root.display()));
+    }
+
+    let mut files = Vec::new();
+    collect(&root, &mut files);
+    files.sort();
+
+    for path in &files {
+        let Ok(source) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        let parse = parse_str(&source);
+        let lines = LineIndex::new(&source);
+        let Ok(rel) = path.strip_prefix(&root) else {
+            continue;
+        };
+        for site in call_sites(&parse.syntax, None, None) {
+            let (line, col) = lines.line_col(&source, u32::from(site.range.start()) as usize);
+            // The qualifier is what tells a bare call from a qualified one, and
+            // a checker measuring bare calls needs to tell them apart without
+            // re-reading the source.
+            let called = match &site.qualifier {
+                Some(q) => format!("{q}.{}", site.name),
+                None => site.name.clone(),
+            };
+            println!(
+                "{}\t{}:{}\t{}/{}",
+                rel.display(),
+                line.saturating_sub(1),
+                col.saturating_sub(1),
+                called,
+                site.arity
+            );
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn parse_command(args: &[String]) -> Result<ExitCode, std::string::String> {

@@ -411,6 +411,7 @@ fn arity_range(clause: &SyntaxNode<Bestowen>) -> (u32, u32) {
     let mut commas = 0u32;
     let mut defaults = 0u32;
     let mut saw_parameter = false;
+    let mut in_keywords = false;
 
     // Flat, not direct children: a default value is parsed as an expression,
     // so the `\\` sits inside a `BinaryOp` rather than beside the parameter.
@@ -427,7 +428,19 @@ fn arity_range(clause: &SyntaxNode<Bestowen>) -> (u32, u32) {
         if depth == 0 && matches!(element.kind(), SyntaxKind::Block | SyntaxKind::KeywordPair) {
             break;
         }
+        // `into_token` consumes, so the kind is read first: a `KeywordPair` is a
+        // node and never yields a token, which is exactly the branch below.
+        let element_kind = element.kind();
         let Some(token) = element.into_token() else {
+            // A `KeywordPair` sitting at the head's depth is a keyword argument,
+            // and every pair after it belongs to the same trailing keyword list.
+            // They are one argument between them, so the comma separating them
+            // must not be counted: `defp f(s, a: x, b: y)` is arity 2, and
+            // reading it as 3 left every call to such a function unresolvable.
+            if depth == 1 && element_kind == SyntaxKind::KeywordPair {
+                saw_parameter = true;
+                in_keywords = true;
+            }
             continue;
         };
         if token.kind().is_trivia() {
@@ -436,7 +449,7 @@ fn arity_range(clause: &SyntaxNode<Bestowen>) -> (u32, u32) {
         match token.kind() {
             SyntaxKind::LParen if depth == 0 => depth = 1,
             SyntaxKind::InMatch if depth == 1 => defaults += 1,
-            SyntaxKind::Comma if depth == 1 => commas += 1,
+            SyntaxKind::Comma if depth == 1 && !in_keywords => commas += 1,
             SyntaxKind::LParen
             | SyntaxKind::LBracket
             | SyntaxKind::LCurly
@@ -1345,6 +1358,48 @@ mod tests {
             ),
         ] {
             assert_eq!(arities_of(src, "no_args"), [0], "{what}");
+        }
+    }
+
+    /// Trailing keyword arguments are one argument, not one per pair.
+    ///
+    /// `defp reply(state, ack: a, window: w)` takes two arguments: `state` and a
+    /// keyword list. Counting the comma between the pairs made it `reply/3`, so
+    /// every call `reply(state, ack: x, window: y)` -- which `call_sites` reads
+    /// correctly as `reply/2` -- failed to resolve, because `definition_target`
+    /// matches on name and arity. Found in
+    /// `Example.Transport.UTP.ConnectionTest.reply/2`.
+    #[test]
+    fn trailing_keyword_arguments_collapse_to_one_argument() {
+        for (src, what, want) in [
+            (
+                "defmodule A do\n  def f(s, a: x), do: s\nend\n",
+                "one positional, one keyword",
+                [2],
+            ),
+            (
+                "defmodule A do\n  def f(s, a: x, b: y), do: s\nend\n",
+                "one positional, two keywords",
+                [2],
+            ),
+            // Keywords only is arity 1: the whole list is the single argument.
+            (
+                "defmodule A do\n  def f(a: x, b: y), do: x\nend\n",
+                "keywords only",
+                [1],
+            ),
+            (
+                "defmodule A do\n  def f(s, x, a: k), do: s\nend\n",
+                "two positional, one keyword",
+                [3],
+            ),
+            (
+                "defmodule A do\n  def f(s, a: [1, 2]), do: s\nend\n",
+                "a keyword whose value is a list",
+                [2],
+            ),
+        ] {
+            assert_eq!(arities_of(src, "f"), want, "{what}");
         }
     }
 
