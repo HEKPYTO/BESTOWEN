@@ -123,7 +123,7 @@ if [ "${#ROOTS[@]}" -gt 0 ]; then
   step "check_readme_claims" \
     python3 scripts/check_readme_claims.py "$(IFS=:; echo "${ROOTS[*]}")"
 else
-  echo "  (README claims: no corpus roots on this machine, skipping)"
+  echo "  (README claims: no corpus roots on this machine, so no prose was compared -- skipping)"
 fi
 
 # documentSymbol against the file's own text: the source declares exactly which

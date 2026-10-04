@@ -98,7 +98,13 @@ def main() -> int:
         if not found:
             failures.append(f"{label}: the README no longer quotes {value} "
                             f"(looked for {pattern!r})")
-        elif not _same(found.group(1), value):
+            return
+        # The matched text is printed, not just the verdict. A regex can land on
+        # the wrong span and still agree, and a check whose evidence is hidden
+        # cannot be told apart from one that is right by accident.
+        quoted = found.group(0).strip()
+        print(f"  {label}: {quoted[:72]}")
+        if not _same(found.group(1), value):
             failures.append(f"{label}: README says {found.group(1)}, "
                             f"the engine reports {value}")
 
