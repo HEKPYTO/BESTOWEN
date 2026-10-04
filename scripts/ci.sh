@@ -12,10 +12,10 @@
 # boundaries deliberately do not match: the workflow bundles the three checker
 # scripts under one named step, and this splits them so a failure names itself.
 #
-# Eleven checkers are NOT mirrored there: compare_compiler, zero_findings,
+# Twelve checkers are NOT mirrored there: compare_compiler, zero_findings,
 # verify_definition, verify_hover, verify_document_symbol, recall_check,
-# verify_references, unclosed_brackets, bare_call_probe, check_readme_claims and
-# broken_project_check. All eleven need a
+# verify_references, unclosed_brackets, bare_call_probe, qualified_call_probe,
+# check_readme_claims and broken_project_check. All twelve need a
 # corpus, and the runner has none -- they would skip, and a skip is a green step
 # that compared nothing. They run here and print a notice when BESTOWEN_CORPUS is
 # unset, so they are checkable before pushing rather than only after.
@@ -119,6 +119,8 @@ for bare_probe in "$PROJ/<example_project>/apps/engine" "$PROJ/example" \
   ROOTS+=("$bare_probe")
   step "bare_call_probe ${bare_probe##*/}" \
     python3 scripts/bare_call_probe.py "$bare_probe"
+  step "qualified_call_probe ${bare_probe##*/}" \
+    python3 scripts/qualified_call_probe.py "$bare_probe"
 done
 step "check_readme_claims --selftest" \
   python3 scripts/check_readme_claims.py --selftest
