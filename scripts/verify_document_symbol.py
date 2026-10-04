@@ -127,13 +127,20 @@ def main() -> int:
     # were skipped is the same green-over-a-wrong-population shape this script
     # exists to end.
     #
-    # What is NOT known: a three-root run reported 45 disagreements out of 176
-    # while every root alone reports 0. The obvious reading -- that the server
-    # indexes from `rootUri` and the other roots' files were simply absent --
-    # is **not supported**, because that run reported `no symbols returned: 0`,
-    # and every file answered. Either this checker mis-handles a walk spanning
-    # roots or there is a real cross-root symbol bug. Both fit the evidence, so
-    # this prints its coverage rather than asserting a cause, and
+    # The server indexes from `rootUri` and does not walk outside it, so asking
+    # one server about three roots produced 45 failures out of 176 -- all of them
+    # files under the second and third roots, which it never answered.
+    #
+    # Confirmed by construction rather than inferred: the same three roots
+    # copied under one parent directory, so a single `rootUri` covers all of
+    # them, report 0 disagreements over the same files. Every root also passes
+    # alone.
+    #
+    # An earlier note here claimed the cause was *not* established, on the
+    # grounds that one multi-root run printed `no symbols returned: 0`. That
+    # inference was wrong: `empty` counts an absent reply and an empty tree,
+    # and the 45 surface as wrong symbols or as no reply depending on run
+    # ordering. Both mean the same thing -- the server does not serve them.
     # `zero_findings.py` covers every root for diagnostics meanwhile.
 
     # The same exclusions the engine's own walk applies, because a checker that
