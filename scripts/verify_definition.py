@@ -12,9 +12,11 @@ source at the position the engine returned and must contain a `def`, `defp`,
 `defmacro`, `defmacrop`, `defdelegate` or `defguard` naming that function. An
 engine that resolved to the wrong module would be caught here and nowhere else.
 
-Every probe is asked, and a probe whose answer cannot be read is counted as
-unjustified rather than skipped -- a run that quietly covered half its probes
-would print the same thing as one that covered all of them.
+Every probe in the file was emitted by `examples/sites.rs` only because it
+resolved when the list was generated, so a probe that does not resolve now is a
+regression or a stale list and fails. A probe whose answer is not a definition
+of the name asked about fails too. Nothing is skipped: a run that quietly
+covered half its probes would print the same thing as one that covered all.
 """
 import json
 import pathlib
@@ -175,6 +177,16 @@ def main() -> int:
     if not checked:
         print("nothing resolved, so nothing was checked", file=sys.stderr)
         return 2
+    if unresolved:
+        # Every probe in this file was emitted by `examples/sites.rs` only
+        # because it resolved when the list was generated. One that does not
+        # resolve now is either an engine regression or a stale probe, and both
+        # need a person to look -- so it fails rather than passing quietly.
+        # Without this, a change that stopped most probes resolving would print
+        # the same "0 pointing at a non-definition" as a healthy run.
+        print(f"{unresolved} probe(s) did not resolve; every one of them resolved "
+              "when the probe list was generated", file=sys.stderr)
+        return 1
     return 1 if wrong else 0
 
 
