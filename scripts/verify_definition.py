@@ -125,10 +125,29 @@ def want(probe: dict):
     return (m.group(1), m.group(2), m.group(3)) if m else None
 
 
-def declares(source: str, module: str) -> bool:
-    """Whether `source` declares `module`, or a module nested inside it."""
-    return any(name == module or module.startswith(name + ".")
-               for name in MODULE_DECL.findall(source))
+def enclosing_module(source: str, at: int) -> str | None:
+    """The qualified module the line at index `at` sits inside.
+
+    Checking only that the *file* declares the module is too weak: one file can
+    declare several -- `server_test.exs` declares `Example.Session.ServerTest`
+    and `FakeConn`, `FakeController` and `FakeDHT` -- so an answer landing inside
+    `FakeController` would satisfy a probe that asked for `ServerTest.run/2`.
+    Tracked by indentation, which is how the source nests modules.
+    """
+    stack: list[tuple[int, str]] = []
+    for i, line in enumerate(source.splitlines()):
+        if i == at:
+            return stack[-1][1] if stack else None
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip())
+        while stack and indent <= stack[-1][0]:
+            stack.pop()
+        m = MODULE_DECL.match(line)
+        if m:
+            parent = stack[-1][1] if stack else ""
+            stack.append((indent, f"{parent}.{m.group(1)}" if parent else m.group(1)))
+    return None
 
 
 def main() -> int:
@@ -193,10 +212,11 @@ def main() -> int:
                 wrong += 1
                 print(f"  {probe['file']}: asked for {name} and got "
                       f"{found.group(1)} at {path.name}:{line + 1}")
-            elif module and not declares(source, module):
+            elif module and enclosing_module(source, line) != module:
                 wrong += 1
                 print(f"  {probe['file']}: asked for {module}.{name}/{arity} and "
-                      f"got {path.name}:{line + 1}, which declares no such module")
+                      f"got {path.name}:{line + 1}, inside "
+                      f"{enclosing_module(source, line)}")
 
     print(f"probes: {len(sites['probes'])}   resolved: {checked}   "
           f"unresolved: {unresolved}   pointing at a non-definition: {wrong}")
