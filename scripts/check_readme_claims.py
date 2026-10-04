@@ -44,7 +44,7 @@ CHECKERS = {
     "compare_compiler", "zero_findings", "verify_definition", "verify_hover",
     "verify_document_symbol", "recall_check", "verify_references",
     "unclosed_brackets", "bare_call_probe", "check_readme_claims",
-    "broken_project_check", "qualified_call_probe",
+    "broken_project_check", "qualified_call_probe", "protocol_robustness",
 }
 
 

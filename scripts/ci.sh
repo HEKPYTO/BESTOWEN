@@ -12,10 +12,11 @@
 # boundaries deliberately do not match: the workflow bundles the three checker
 # scripts under one named step, and this splits them so a failure names itself.
 #
-# Twelve checkers are NOT mirrored there: compare_compiler, zero_findings,
+# Thirteen checkers are NOT mirrored there: compare_compiler, zero_findings,
 # verify_definition, verify_hover, verify_document_symbol, recall_check,
 # verify_references, unclosed_brackets, bare_call_probe, qualified_call_probe,
-# check_readme_claims and broken_project_check. All twelve need a
+# protocol_robustness, check_readme_claims and broken_project_check. All thirteen
+# need a
 # corpus, and the runner has none -- they would skip, and a skip is a green step
 # that compared nothing. They run here and print a notice when BESTOWEN_CORPUS is
 # unset, so they are checkable before pushing rather than only after.
@@ -60,6 +61,9 @@ step "test"                cargo test --locked
 # effect -- and a checker that skips when its binary is missing would then be a
 # green step comparing nothing.
 step "build (for the checkers)" cargo build --release --bin bestowen-cli --bin bestowen
+# The two binaries are the whole surface an editor touches, and a crash in either
+# takes the session down rather than a test. Nothing else sends broken bytes.
+step "protocol_robustness"      python3 scripts/protocol_robustness.py
 step "recall_check --selftest"   python3 scripts/recall_check.py --selftest
 step "zero_findings --selftest" python3 scripts/zero_findings.py --selftest
 # The other half of references: how many real calls did it *miss*. Both scripts

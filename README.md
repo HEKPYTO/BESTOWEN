@@ -171,11 +171,11 @@ with a throwaway script, and each became unreproducible when this box cleared
 
 **What runs where, because it changes what a green result means.** The
 pull-request gate is toolchain, format, clippy, `cargo test --locked` and the
-`--selftest` forms of the checkers. The 12 corpus-driven checkers --
+`--selftest` forms of the checkers. The 13 corpus-driven checkers --
 `compare_compiler`, `zero_findings`, `verify_definition`, `verify_hover`,
 `verify_document_symbol`, `recall_check`, `verify_references`, `unclosed_brackets`,
-`bare_call_probe`, `qualified_call_probe`, `check_readme_claims` and
-`broken_project_check` -- are **not**
+`bare_call_probe`, `qualified_call_probe`, `protocol_robustness`,
+`check_readme_claims` and `broken_project_check` -- are **not**
 in `.github/workflows/ci.yml` and do not run on a push: the runner has no
 `BESTOWEN_CORPUS`, so each would skip, and a skip is a green step that
 compared nothing. They run through `scripts/ci.sh`,
@@ -223,7 +223,7 @@ file, not the two operations timed above.
 Verified locally, without publishing anything:
 
 - `cargo package` builds and **compiles the packaged tarball standalone**:
-  87 files, 1.1 MiB (336 KiB compressed). A crate that cannot build from its
+  88 files, 1.1 MiB (339 KiB compressed). A crate that cannot build from its
   own tarball is the commonest release failure, and it does not happen here.
 - The package carries no owner corpus. 93 tracked files, no path outside this
   repository. The 9 fixture files in it are the committed 7-module differential
