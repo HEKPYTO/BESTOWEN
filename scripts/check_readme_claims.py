@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Assert that the README's derived figures still match what the engine reports.
 
-    scripts/check_readme_claims.py <corpus-root>[:<corpus-root>...]
+    scripts/check_readme_claims.py <corpus-root>[:<corpus-root>...] [umbrella]
+    scripts/check_readme_claims.py --selftest
 
 Every stale claim found in this project so far was prose holding a number that
 some script already produces: a corpus of "299 files" when the corpus held 296,
@@ -108,7 +109,54 @@ def _table_defects(readme: str):
     return out
 
 
+def _selftest() -> int:
+    """Prove this script can still fail.
+
+    A check that has never been shown to fail is not a check -- it is an
+    assumption with a green result attached. Every mutation here is applied to a
+    small README built for the purpose, so the test needs no corpus and runs in
+    milliseconds.
+    """
+    clean = ("| Measurement | Result | How |\n"
+             "|---|---|---|\n"
+             "| a row | **1 of 296** | over 296 files in seven projects |\n"
+             "| wrapped | 1 | 71-89 ms and more text |\n"
+             "continued here |\n")
+    cases = [
+        ("a well-formed table", clean, False),
+        ("an unescaped `|` in a cell",
+         clean.replace("71-89 ms", "`a | b` 71-89 ms"), True),
+        ("a dropped separator",
+         clean.replace("| **1 of 296** |", "**1 of 296** |"), True),
+        ("a row wrapped over lines", clean + "| x | 1 | 2 |\n", False),
+    ]
+    failed = 0
+    for what, text, want_defect in cases:
+        got = bool(_table_defects(text))
+        if got != want_defect:
+            failed += 1
+            print(f"selftest: {what}: expected "
+                  f"{'a defect' if want_defect else 'no defect'}, got "
+                  f"{'one' if got else 'none'}", file=sys.stderr)
+
+    # The claim comparison must reject a wrong figure and accept a right one,
+    # with the thousands separator stripped.
+    if _same("4,829", 4829) is not True:
+        failed += 1
+        print("selftest: a separated figure did not match its plain value",
+              file=sys.stderr)
+    if _same("296", 117) is not False:
+        failed += 1
+        print("selftest: a wrong figure was accepted", file=sys.stderr)
+
+    print(f"selftest: {len(cases)} table shapes and 2 comparisons, "
+          f"{failed} failed")
+    return 1 if failed else 0
+
+
 def main() -> int:
+    if sys.argv[1:2] == ["--selftest"]:
+        return _selftest()
     if len(sys.argv) < 2 or not sys.argv[1]:
         print("check_readme_claims needs a corpus root; an empty check is not "
               "a pass", file=sys.stderr)

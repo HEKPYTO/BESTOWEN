@@ -119,6 +119,8 @@ for bare_probe in "$PROJ/<example_project>/apps/engine" "$PROJ/example" \
   step "bare_call_probe ${bare_probe##*/}" \
     python3 scripts/bare_call_probe.py "$bare_probe"
 done
+step "check_readme_claims --selftest" \
+  python3 scripts/check_readme_claims.py --selftest
 if [ "${#ROOTS[@]}" -gt 0 ]; then
   step "check_readme_claims" \
     python3 scripts/check_readme_claims.py "$(IFS=:; echo "${ROOTS[*]}")" \
