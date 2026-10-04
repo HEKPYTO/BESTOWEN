@@ -702,18 +702,11 @@ fn handle_request(conn: &Connection, server: &Server, request: Request) {
         "textDocument/documentSymbol" => match files.iter().find(|(p, _, _)| p == &path) {
             Some((_, src, tree)) => Ok(json!(features::document_symbols(tree, src)
                 .iter()
-                .map(symbol_json)
+                .map(|s| symbol_json(src, s))
                 .collect::<Vec<_>>())),
             None => Ok(Value::Null),
         },
-        "textDocument/definition" => Ok(definition(
-            files,
-            &view.indexes,
-            &path,
-            &src_of(files, &path),
-            line,
-            column,
-        )),
+        "textDocument/definition" => Ok(definition(files, &view.indexes, &path, line, column)),
         "textDocument/references" => Ok(references(
             files,
             &view.references,
@@ -766,11 +759,14 @@ fn request_position(params: &Value) -> (String, u32, u32) {
     (path, line, column)
 }
 
-fn src_of(files: &[(String, String, rowan::SyntaxNode<Bestowen>)], path: &str) -> String {
+/// The borrowed source for a path, rather than `src_of`'s clone. Converting a
+/// byte span to a UTF-16 column needs the text, and a clone per reference on
+/// the hot path is exactly what that path should not be doing.
+fn src_ref<'a>(files: &'a [(String, String, rowan::SyntaxNode<Bestowen>)], path: &str) -> &'a str {
     files
         .iter()
         .find(|(p, _, _)| p == path)
-        .map(|(_, s, _)| s.clone())
+        .map(|(_, s, _)| s.as_str())
         .unwrap_or_default()
 }
 
@@ -790,16 +786,24 @@ fn definition(
     files: &[(String, String, rowan::SyntaxNode<Bestowen>)],
     pre: &bestowen::features::FileIndexes,
     path: &str,
-    src: &str,
     line: u32,
     column: u32,
 ) -> Value {
     let Some((site, _)) = site_at(files, path, line, column) else {
         return Value::Null;
     };
-    let _ = src;
     match features::goto_definition_in(files, pre, &site, path) {
-        Some(found) => location_json(&found.location.file, &found.location),
+        Some(found) =>
+        // The *target* file's source: the byte span is an offset into it, not
+        // into the file that asked. Indexing it against the caller's source
+        // shifted the line for every cross-file goto.
+        {
+            location_json(
+                src_ref(files, &found.location.file),
+                &found.location.file,
+                &found.location,
+            )
+        }
         None => Value::Null,
     }
 }
@@ -824,7 +828,13 @@ fn references(
     Value::Array(
         found
             .iter()
-            .map(|r| location_json(&r.location.file, &r.location))
+            .map(|r| {
+                location_json(
+                    src_ref(files, &r.location.file),
+                    &r.location.file,
+                    &r.location,
+                )
+            })
             .collect(),
     )
 }
@@ -876,7 +886,33 @@ fn tree_of<'a>(
         .expect("caller checked the file exists")
 }
 
-fn symbol_json(symbol: &features::Symbol) -> Value {
+/// An LSP position for a byte offset.
+///
+/// `character` is a UTF-16 code-unit offset **within the line**, which is what
+/// the protocol says. Emitting the whole-file byte offset -- what `rowan` hands
+/// us -- puts every symbol past the first column in the wrong place, and an
+/// editor does not correct it afterwards. Each endpoint is resolved on its own,
+/// so a `def ... do` block spanning lines reports the line its *end* is on
+/// rather than the line its name is on.
+fn lsp_position(src: &str, index: &LineIndex, offset: u32) -> Value {
+    let at = (offset as usize).min(src.len());
+    let (line, _) = index.line_col(src, at);
+    let line_start = (index.offset_of(src, line, 1) as usize).min(at);
+    json!({
+        "line": line.saturating_sub(1),
+        "character": src[line_start..at].encode_utf16().count(),
+    })
+}
+
+fn range_json(src: &str, index: &LineIndex, range: rowan::TextRange) -> Value {
+    json!({
+        "start": lsp_position(src, index, u32::from(range.start())),
+        "end": lsp_position(src, index, u32::from(range.end())),
+    })
+}
+
+fn symbol_json(src: &str, symbol: &features::Symbol) -> Value {
+    let index = LineIndex::new(src);
     json!({
         "name": symbol.name,
         "detail": symbol.detail,
@@ -885,29 +921,27 @@ fn symbol_json(symbol: &features::Symbol) -> Value {
             features::SymbolKind::Function => 12,
             features::SymbolKind::Struct => 23,
         },
-        "range": position_range(symbol.line, symbol.range),
-        "selectionRange": position_range(symbol.line, symbol.selection_range),
-        "children": symbol.children.iter().map(symbol_json).collect::<Vec<_>>(),
+        "range": range_json(src, &index, symbol.range),
+        "selectionRange": range_json(src, &index, symbol.selection_range),
+        "children": symbol
+            .children
+            .iter()
+            .map(|c| symbol_json(src, c))
+            .collect::<Vec<_>>(),
     })
 }
 
-/// A range from a line and a byte span. The line is known; the column is a
-/// byte offset within the file, which is what `rowan` hands us and what an
-/// editor converts for itself.
-fn position_range(line: u32, range: rowan::TextRange) -> Value {
-    json!({
-        "start": {"line": line.saturating_sub(1), "character": u32::from(range.start())},
-        "end": {"line": line.saturating_sub(1), "character": u32::from(range.end())},
-    })
-}
-
-fn location_json(path: &str, location: &features::Location) -> Value {
+fn location_json(src: &str, path: &str, location: &features::Location) -> Value {
+    // A point range highlights nothing: the editor is told where the reference is
+    // and given no span to select. `Location` already carries the byte span the
+    // engine resolved to, so it is emitted as a real range.
+    let index = LineIndex::new(src);
     json!({
         "uri": path_to_uri(path),
-        "range": {
-            "start": {"line": location.line - 1, "character": location.column - 1},
-            "end": {"line": location.line - 1, "character": location.column - 1},
-        },
+        "range": range_json(src, &index, rowan::TextRange::new(
+            location.start.into(),
+            location.end.into(),
+        )),
     })
 }
 

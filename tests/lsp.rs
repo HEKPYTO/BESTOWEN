@@ -267,6 +267,83 @@ fn the_server_answers_the_four_features() {
     session.notify("exit", json!(null));
 }
 
+/// `character` is a UTF-16 offset **within the line**, and a range has two
+/// endpoints that can be on different lines.
+///
+/// The server emitted the whole-file byte offset that `rowan` hands it, so every
+/// symbol past the first column was reported in the wrong place -- an editor
+/// does not correct it afterwards -- and a `def ... do` block reported both ends
+/// on the line its name was on. Definition and references emitted a zero-width
+/// range, which highlights nothing.
+#[test]
+fn positions_are_utf16_columns_within_their_line() {
+    let root = fixture("ok");
+    let caller = path_to_uri(&root.join("lib/caller.ex").to_string_lossy());
+    let helper = path_to_uri(&root.join("lib/helper.ex").to_string_lossy());
+    let mut session = Session::start();
+    session.request(
+        1,
+        "initialize",
+        json!({
+            "rootUri": path_to_uri(&root.to_string_lossy()),
+            "capabilities": {},
+        }),
+    );
+    session.notify("initialized", json!({}));
+
+    let symbols = session.request(
+        2,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": caller}}),
+    );
+    let module = &symbols["result"][0];
+    assert_eq!(
+        module["range"]["start"]["character"],
+        json!(0),
+        "the module starts at the top of its line"
+    );
+    // The discriminating case. `go` is on line 2, whose first byte is well
+    // past zero, so a whole-file byte offset and a within-line column differ
+    // here even though they coincide on line 0. `  def go(v), ...` puts `def` at
+    // character 2; the byte offset of that position is 37.
+    let go = module["children"]
+        .as_array()
+        .expect("children")
+        .iter()
+        .find(|s| s["name"] == json!("go"))
+        .expect("the `go` symbol");
+    assert_eq!(go["selectionRange"]["start"]["line"], json!(2));
+    assert_eq!(
+        go["selectionRange"]["start"]["character"],
+        json!(2),
+        "`def` is the second character of its line, not byte 37: {}",
+        go["selectionRange"]
+    );
+    // The module body runs past the `defmodule` line, so its range has to end
+    // on a later one.
+    assert!(
+        module["range"]["end"]["line"].as_u64().unwrap_or(0)
+            > module["range"]["start"]["line"].as_u64().unwrap_or(0),
+        "a multi-line module's range ends on the line its end is on, got {}",
+        module["range"]
+    );
+
+    let definition = session.request(
+        3,
+        "textDocument/definition",
+        json!({"textDocument": {"uri": caller},
+               "position": {"line": 2, "character": 24}}),
+    );
+    let range = &definition["result"]["range"];
+    assert_ne!(
+        range["start"], range["end"],
+        "a definition must carry a real span, not a point: {range}"
+    );
+    assert_eq!(definition["result"]["uri"], json!(helper));
+    session.request(4, "shutdown", json!(null));
+    session.notify("exit", json!(null));
+}
+
 #[test]
 fn opening_broken_code_publishes_a_diagnostic() {
     // The whole product promise: keep answering while the file does not
