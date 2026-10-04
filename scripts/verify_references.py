@@ -25,6 +25,12 @@ import sys
 BIN = "target/release/bestowen-cli"
 
 
+# `name:` immediately after a comma -- the shape of an unbracketed keyword
+# argument. The engine's lexer keeps the colon inside the identifier token; this
+# is text, so it matches the colon directly.
+PAIR = re.compile(r"\s*[A-Za-z_][\w]*[?!]?\s*:")
+
+
 def call_arity(text: str) -> int | None:
     """Arity of a call written as `name(args)`, or None if this is not one."""
     open_at = text.find("(")
@@ -32,6 +38,9 @@ def call_arity(text: str) -> int | None:
         return None
     depth = 0
     args, seen = 0, False
+    # Seeded so `f(k: 1, j: 2)` -- no positional argument at all -- opens its
+    # keyword run at the first argument rather than counting its commas.
+    in_pair_run = PAIR.match(text, open_at + 1) is not None
     i = open_at
     in_str = None
     while i < len(text):
@@ -67,7 +76,16 @@ def call_arity(text: str) -> int | None:
                 return args + 1 if seen else 0
         elif depth == 1:
             if c == ",":
-                args += 1
+                # `f(a, k: 1, j: 2)` is `f(a, [k: 1, j: 2])`: two arguments.
+                # The comma that *opens* the keyword list still separates the
+                # last positional argument from it, so it counts; the ones after
+                # it are inside the list and do not. This is the same rule the
+                # engine's `arity_at` applies, and getting it wrong here made
+                # the checker call correct references unjustified.
+                opens_pair = PAIR.match(text, i + 1) is not None
+                if not (in_pair_run and opens_pair):
+                    args += 1
+                in_pair_run = opens_pair
             elif not c.isspace():
                 seen = True
         i += 1
@@ -110,7 +128,7 @@ def piped_into(prefix: str) -> bool:
 
 
 def selftest() -> int:
-    """The three things this checker got wrong, on inputs built to break them.
+    """The four things this checker got wrong, on inputs built to break them.
 
     All three produced confident failures on correct answers before they were
     fixed, so each is worth pinning: a vacuous run that read as a pass, a regex
@@ -152,9 +170,31 @@ def selftest() -> int:
               file=sys.stderr)
         failed += 1
 
+    # A trailing keyword list is one argument, and the comma that opens it still
+    # counts. `Worker.start_link(storage, meta, 0, notify: self(), idle_ms: 20)`
+    # is arity 4; reading it as 5 made the checker call a correct reference
+    # unjustified on the owner's own corpus.
+    #
+    # **Two** pairs, deliberately: with one there is no comma inside the list to
+    # skip, so a checker that never opened a pair run would read the single-pair
+    # case correctly by accident and hide the bug.
+    for text, want in [
+        ("start_link(a, b, c, notify: self(), idle_ms: 20)", 4),
+        ("run(a, k: 1, j: 2)", 2),
+        ("run(k: 1, j: 2)", 1),
+        ("connect(host, port, info_hash: hash)", 3),
+    ]:
+        got = call_arity(text)
+        if got != want:
+            print(f"selftest: arity of {text!r} read as {got}, expected {want}",
+                  file=sys.stderr)
+            failed += 1
+
+    # Summarised last, so it counts every check above rather than the ones that
+    # happened to run before it.
     if failed:
         print(f"selftest: {failed} check(s) failed", file=sys.stderr)
-        print("selftest: qualified calls, bitstring arity, and the vacuous guard")
+    print("selftest: qualified calls, bitstring and keyword arity, the vacuous guard")
     return 1 if failed else 0
 
 
