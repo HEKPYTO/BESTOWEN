@@ -112,6 +112,25 @@ class Server:
         self.await_reply(1)
         self.send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
 
+    def shutdown(self) -> list[str]:
+        """Close the session properly and collect whatever the server printed.
+
+        Without this the process is killed at exit, so a server that reports its
+        own timings at shutdown never gets to: the table came back empty and
+        the unaccounted time had nowhere to go.
+        """
+        self.send({"jsonrpc": "2.0", "id": 9999, "method": "shutdown", "params": {}})
+        try:
+            self.await_reply(9999)
+        except Exception:
+            pass
+        self.send({"jsonrpc": "2.0", "method": "exit", "params": {}})
+        try:
+            self.proc.wait(timeout=10)
+        except Exception:
+            self.proc.kill()
+        return list(self.notes)
+
     def open_file(self, path: pathlib.Path) -> None:
         self.send(
             {
@@ -272,6 +291,8 @@ def main() -> int:
             f"warm edit + query: n={len(edits)}  median {percentile(edits, 0.5):.2f} ms  "
             f"p95 {percentile(edits, 0.95):.2f} ms  max {max(edits):.2f} ms"
         )
+    for note in server.shutdown():
+        print(f"  {note}")
     return 0
 
 

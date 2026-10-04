@@ -185,26 +185,53 @@ impl Server {
     /// 120-file project that is tens of thousands of parses for one edit.
     /// Parse diagnostics for one file, without the workspace pass.
     fn base_diagnostics(&self, path: &str) -> Vec<LocatedDiagnostic> {
-        let (Some(source), Some(input)) = (self.source_of(path), self.files.get(path)) else {
+        let Some(source) = self.source_of(path) else {
             return Vec::new();
         };
-        let parsed = parse(&self.db, *input);
-        features::diagnostics(&source, &parsed.diagnostics)
+        self.parse_diagnostics(path, &source)
+    }
+
+    /// Parse diagnostics for a file whose source the caller already holds.
+    fn parse_diagnostics(&self, path: &str, source: &str) -> Vec<LocatedDiagnostic> {
+        let Some(input) = self.files.get(path).copied() else {
+            return Vec::new();
+        };
+        let parsed = parse(&self.db, input);
+        features::diagnostics(source, &parsed.diagnostics)
     }
     /// Send one file's diagnostics to the editor.
     fn send(&self, conn: &Connection, path: &str, items: &[LocatedDiagnostic]) {
         let Some(source) = self.source_of(path) else {
             return;
         };
+        self.send_source(conn, path, &source, items);
+    }
+
+    /// `send` with the source already in hand.
+    ///
+    /// An editor opens every file on load, and `didOpen` used to read the text
+    /// twice per file -- once for the diagnostics and once here -- so opening a
+    /// 120-file project copied the whole corpus twice.
+    fn send_source(
+        &self,
+        conn: &Connection,
+        path: &str,
+        source: &str,
+        items: &[LocatedDiagnostic],
+    ) {
+        // A line index is a pass over the whole file. Most files publish
+        // nothing, and one built for an empty list positions no diagnostic --
+        // so it was a full pass per file for load with nothing to show.
+        let lines = (!items.is_empty()).then(|| LineIndex::new(source));
         // Positions come from byte offsets, not from the diagnostic's own
         // line. Reusing `line` for both ends collapses every range to a point,
         // so an editor underlines nothing.
-        let lines = LineIndex::new(&source);
         let value: Vec<Value> = items
             .iter()
             .map(|d| {
-                let (sl, sc) = lines.line_col(&source, d.start as usize);
-                let (el, ec) = lines.line_col(&source, d.end as usize);
+                let lines = lines.as_ref().expect("built when there are diagnostics");
+                let (sl, sc) = lines.line_col(source, d.start as usize);
+                let (el, ec) = lines.line_col(source, d.end as usize);
                 json!({
                     "range": {
                         "start": {"line": sl - 1, "character": sc - 1},
@@ -512,16 +539,45 @@ fn main() {
     }
     eprintln!("bestowen: indexed {} files", server.file_count());
 
+    // Where the load went, by message kind. `BESTOWEN_TIMING=1` prints it at
+    // shutdown. The phases inside one view build are not the whole story: the
+    // first answer also carries every `didOpen` the client sent while loading,
+    // and attributing that needed the loop itself timed rather than inferred.
+    let timing = std::env::var_os("BESTOWEN_TIMING").is_some();
+    let mut spent: std::collections::BTreeMap<String, (usize, f64)> =
+        std::collections::BTreeMap::new();
     for message in &conn.receiver {
         match message {
             Message::Request(request) => {
                 if conn.handle_shutdown(&request).unwrap_or(false) {
                     break;
                 }
+                let kind = request.method.as_str().to_string();
+                let at = std::time::Instant::now();
                 handle_request(&conn, &server, request);
+                if timing {
+                    let e = spent.entry(kind).or_insert((0, 0.0));
+                    e.0 += 1;
+                    e.1 += at.elapsed().as_secs_f64();
+                }
             }
-            Message::Notification(note) => handle_notification(&conn, &mut server, note),
+            Message::Notification(note) => {
+                let kind = note.method.as_str().to_string();
+                let at = std::time::Instant::now();
+                handle_notification(&conn, &mut server, note);
+                if timing {
+                    let e = spent.entry(kind).or_insert((0, 0.0));
+                    e.0 += 1;
+                    e.1 += at.elapsed().as_secs_f64();
+                }
+            }
             Message::Response(_) => {}
+        }
+    }
+
+    if timing {
+        for (kind, (count, secs)) in &spent {
+            eprintln!("bestowen: {kind} x{count} {:.1} ms total", secs * 1000.0);
         }
     }
 
@@ -559,11 +615,13 @@ fn handle_notification(conn: &Connection, server: &mut Server, note: Notificatio
             // so one call per didOpen is quadratic, and on `<example_project>`'s 2,680
             // files the server did not answer within five minutes. Parse
             // diagnostics come from the file's own salsa input.
-            server.send(
-                conn,
-                &path.to_string_lossy(),
-                &server.base_diagnostics(&path.to_string_lossy()),
-            );
+            // One read of the text, not two: `base_diagnostics` and `send` each
+            // fetched it, so opening a 120-file project copied the whole
+            // corpus twice over before a single reply went out.
+            let opened = path.to_string_lossy().to_string();
+            let source = server.source_of(&opened).unwrap_or_default();
+            let items = server.parse_diagnostics(&opened, &source);
+            server.send_source(conn, &opened, &source, &items);
         }
         "textDocument/didChange" => {
             let Some(path) = uri_to_path(uri) else { return };
