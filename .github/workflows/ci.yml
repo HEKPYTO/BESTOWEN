@@ -55,7 +55,11 @@ jobs:
           # to exist. Without this the self-test exits 1 on a clean checkout --
           # which would read as the checker failing rather than as a missing
           # build step.
-          cargo build --release --bin bestowen-cli
+          # Both binaries. The self-tests below drive the *server* over stdio,
+          # and it was only present because `cargo test` happened to build
+          # it -- a side effect nothing states. Building it here makes the
+          # dependency explicit rather than incidental.
+          cargo build --release --bin bestowen-cli --bin bestowen
           python3 scripts/recall_check.py --selftest
           python3 scripts/verify_references.py --selftest
           python3 scripts/unclosed_brackets.py

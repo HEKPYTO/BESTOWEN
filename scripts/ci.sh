@@ -12,11 +12,15 @@
 # boundaries deliberately do not match: the workflow bundles the three checker
 # scripts under one named step, and this splits them so a failure names itself.
 #
-# `compare_compiler` is the one command not mirrored there. It needs a compiled
-# corpus, and the runner has none, so in CI it would be a green step that
-# compared nothing. It runs here, and skips with a printed notice when
-# BESTOWEN_CORPUS is unset, so it is checkable before pushing rather than only
-# after.
+# Five commands are NOT mirrored there: compare_compiler, zero_findings,
+# verify_definition, verify_hover and verify_document_symbol. All five need a
+# corpus, and the runner has none -- they would skip, and a skip is a green step
+# that compared nothing. They run here and print a notice when BESTOWEN_CORPUS is
+# unset, so they are checkable before pushing rather than only after.
+#
+# This header once said `compare_compiler` was "the one", which went stale the
+# moment the other four were added. A comment about which commands are mirrored
+# is itself a claim that needs re-checking when steps are added.
 set -uo pipefail
 
 cd "$(dirname "$0")/.." || exit 2
