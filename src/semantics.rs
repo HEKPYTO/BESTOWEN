@@ -558,7 +558,36 @@ fn read_directives(
 
         // The directive's arguments are the *next* sibling, which the parser
         // makes a `Call`. There is no wrapper node of its own.
-        let target = arg.and_then(first_alias).unwrap_or_default();
+        // `alias __MODULE__.Tracker` arrives as a *single* `Identifier` token,
+        // not an `Alias`, so `first_alias` skipped it and the directive was
+        // recorded with an empty target. Captured here because the token does
+        // not survive into `Directive`; the enclosing module is only knowable
+        // later, so the prefix is kept and expanded by `AliasTable::from_index`.
+        let self_module = arg
+            .and_then(|n| {
+                n.descendants_with_tokens()
+                    .filter_map(|c| c.into_token())
+                    .find_map(|t| match t.kind() {
+                        SyntaxKind::Identifier if t.text().starts_with("__MODULE__") => {
+                            Some(t.text().to_string())
+                        }
+                        SyntaxKind::Alias => Some(t.text().to_string()),
+                        _ => None,
+                    })
+            })
+            // `__MODULE__.Tracker` lexes as one `Identifier` token -- the dotted
+            // alias rule needs an uppercase first character and the dot-call rule
+            // needs `Alias . Identifier` -- so the parser never wraps it in the
+            // `Call` node that `alias Foo.Bar` gets, and `arg` is None here. The
+            // token is the sibling, so read the sibling as a token too.
+            .or_else(|| {
+                children
+                    .get(i + 1)
+                    .and_then(|c| c.as_token())
+                    .filter(|t| t.text().starts_with("__MODULE__"))
+                    .map(|t| t.text().to_string())
+            });
+        let target = self_module.unwrap_or_default();
 
         let options = arg.map(|n| options_text(n, &target)).unwrap_or_default();
 
@@ -740,7 +769,18 @@ impl AliasTable {
             .iter()
             .filter(|d| d.kind == DirectiveKind::Alias)
             .map(|d| {
-                let target = d.target.clone();
+                // The enclosing module is only knowable here: the alias table is
+                // consulted from resolution code that carries no module
+                // context. Unexpanded, `Tracker.start_link()` resolved to
+                // nothing -- no goto-definition, no hover, no reference -- on a
+                // module the index holds under its qualified name.
+                let target = match d.target.strip_prefix("__MODULE__.") {
+                    Some(rest) => match nearest_module_of(d.range, index) {
+                        Some(module) => format!("{module}.{rest}"),
+                        None => d.target.clone(),
+                    },
+                    None => d.target.clone(),
+                };
                 let short = alias_short_name(d)
                     .unwrap_or_else(|| target.rsplit('.').next().unwrap_or_default().to_string());
                 AliasEntry {
@@ -1442,6 +1482,34 @@ mod tests {
         assert_eq!(
             f.doc, None,
             "a doc must attach to the definition it precedes"
+        );
+    }
+
+    /// `alias __MODULE__.Tracker` means "the Tracker beside me".
+    ///
+    /// It arrives as a single `Identifier` token rather than a dotted `Alias`,
+    /// so the parser never wraps it in the `Call` node an ordinary alias gets
+    /// and `first_alias` skipped it entirely -- the directive was recorded with
+    /// an empty target. An alias fix that only looked at `Directive` would have
+    /// compiled, passed every test, and never fired.
+    ///
+    /// The enclosing module is only knowable when the table is built, so the
+    /// prefix is captured here and expanded there.
+    #[test]
+    fn a_self_module_alias_resolves_to_the_enclosing_module() {
+        let src = "defmodule Example.Peer.PEX do\n  alias __MODULE__.Tracker\n  \
+                   def go, do: Tracker.start_link([])\n\n  \
+                   defmodule Tracker do\n    def start_link(_), do: :ok\n  end\nend\n";
+        let index = index_of(src);
+        assert_eq!(
+            index.directives[0].target, "__MODULE__.Tracker",
+            "the prefix has to survive into the Directive for anything to expand it"
+        );
+        let table = AliasTable::from_index(&index);
+        assert_eq!(
+            table.binding("Tracker").map(|e| e.target.as_str()),
+            Some("Example.Peer.PEX.Tracker"),
+            "`__MODULE__` is the enclosing module, not the literal text"
         );
     }
 
