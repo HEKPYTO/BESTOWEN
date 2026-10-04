@@ -118,7 +118,6 @@ def main() -> int:
     while len(replies) < len(wanted) + 1 and time.time() < deadline:
         time.sleep(0.01)
     time.sleep(0.3)
-    proc.kill()
 
     # What counts as resolved is *the right target*, not "something came back".
     # A bare call answered with the wrong module or the wrong arity would pass a
@@ -156,9 +155,50 @@ def main() -> int:
     print(f"  answered with the wrong definition: {wrong}")
     print(f"  no answer: {unresolved}  (names absent from the workspace: guards, "
           "Kernel, stdlib -- correctly nothing to resolve to)")
+    # Closed loop. `definition` and `references` answer different questions, so
+    # a site resolving does not by itself prove the site is findable: `references`
+    # asks "does this bare call mean module M", `definition` asks "what is this
+    # bare call". Their bare rules are separate code paths, and a site can resolve
+    # and still be missing from the reference list. So take every site that
+    # resolved, ask `references` on the position it resolved to, and require the
+    # site itself to come back.
+    targets = {}
+    for n, (path, i, col, name) in enumerate(wanted):
+        result = (replies.get(100 + n) or {}).get("result")
+        if result:
+            targets[n] = result
+    returned = {}
+    for n, result in targets.items():
+        path, i, col, _name = wanted[n]
+        # Asked at the *call site*, which is where an editor sends it and what
+        # `site_under` accepts. Asking at the definition returns nothing today --
+        # a documented support gap, not a regression, and measuring it here
+        # would only report a known limitation as a fresh defect.
+        send({"jsonrpc": "2.0", "id": 5000 + n, "method": "textDocument/references",
+              "params": {"textDocument": {"uri": path.as_uri()},
+                         "position": {"line": i, "character": col},
+                         "context": {"includeDeclaration": False}}})
+    proc2_deadline = time.time() + 180
+    while len(replies) < len(targets) + len(wanted) + 1 and time.time() < proc2_deadline:
+        time.sleep(0.01)
+    time.sleep(0.3)
+    proc.kill()
+    for n in targets:
+        path, i, col, _name = wanted[n]
+        result = (replies.get(5000 + n) or {}).get("result") or []
+        for r in result:
+            loc = r.get("range") or r
+            uri = r.get("uri") or r.get("targetUri") or ""
+            if uri.rstrip("/") == path.as_uri().rstrip("/") and loc.get("start", {}).get("line") == i:
+                returned[n] = True
+                break
+    missed = len(targets) - len(returned)
+    pct2 = 100.0 * len(returned) / len(targets) if targets else 0.0
+    print(f"  of those, found again by `references` on its own target: "
+          f"{len(returned)} ({pct2:.1f}%), missed {missed}")
     print("  Not a parity figure: without `expert` there is nothing to compare "
           "against.")
-    return 1 if wrong else 0
+    return 1 if (wrong or missed) else 0
 
 
 if __name__ == "__main__":

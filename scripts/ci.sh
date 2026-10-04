@@ -58,6 +58,19 @@ step "test"                cargo test --locked
 # green step comparing nothing.
 step "build (for the checkers)" cargo build --release --bin bestowen-cli --bin bestowen
 step "recall_check --selftest"   python3 scripts/recall_check.py --selftest
+# The other half of references: how many real calls did it *miss*. Both scripts
+# take ONE root -- the paths in the sites file are relative to the umbrella, so
+# handing them the colon-separated multi-root list resolves nothing and they
+# return 2 on a vacuous run. That is why the probes name `apps/engine/...`.
+if [ -n "${BESTOWEN_SITES:-}" ] && [ -n "${BESTOWEN_CORPUS:-}" ]; then
+  refs_root="${BESTOWEN_CORPUS%%:*}"
+  step "recall_check (corpus)"   python3 scripts/recall_check.py \
+    "$refs_root" "$BESTOWEN_SITES"
+  step "verify_references (corpus)" python3 scripts/verify_references.py \
+    "$refs_root" "$BESTOWEN_SITES"
+else
+  echo "  (references corpus recall: no sites file, skipping)"
+fi
 step "verify_references --selftest" python3 scripts/verify_references.py --selftest
 step "unclosed_brackets"   python3 scripts/unclosed_brackets.py
 # Needs a compiled corpus, so it self-skips when one is not pointed at. Unset
