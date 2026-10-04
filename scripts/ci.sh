@@ -21,6 +21,14 @@ set -uo pipefail
 
 cd "$(dirname "$0")/.." || exit 2
 
+# Defaulted once, here, rather than per step. Under `set -u` every later
+# reference to an unset corpus variable aborts the whole gate, and that has now
+# happened on two different steps; a third would have been a red gate for
+# everyone running without a corpus. The scripts themselves skip with a notice.
+BESTOWEN_CORPUS="${BESTOWEN_CORPUS:-}"
+BESTOWEN_EBIN="${BESTOWEN_EBIN:-}"
+BESTOWEN_SITES="${BESTOWEN_SITES:-}"
+
 fail=0
 step() {
   local name=$1
@@ -53,18 +61,18 @@ step "compare_compiler --selftest" python3 scripts/compare_compiler.py --selftes
 # gave the script a path that is not a directory, so it skipped -- and a skip is
 # a green step, which is how a gate ends up comparing nothing.
 step "compare_compiler"    python3 scripts/compare_compiler.py \
-  "${BESTOWEN_CORPUS:-}" "${BESTOWEN_EBIN:-}"
+  "$BESTOWEN_CORPUS" "$BESTOWEN_EBIN"
 
 # Per-root diagnostics with the file count beside every number, for the same
 # reason `compare_compiler` is here rather than in CI: a root the walk skipped
 # comes back as a clean zero, and a row of zeros needs its denominator.
 step "zero_findings"       python3 scripts/zero_findings.py \
-  "${BESTOWEN_CORPUS:-/nonexistent}"
+  "$BESTOWEN_CORPUS"
 
 # Goto-definition, verified against the source text at the position the engine
 # returns: a definition must really declare the name that was asked about.
 step "verify_definition"   python3 scripts/verify_definition.py \
-  "${BESTOWEN_CORPUS:-}" "${BESTOWEN_SITES:-/nonexistent}"
+  "$BESTOWEN_CORPUS" "$BESTOWEN_SITES"
 
 echo
 if [ "$fail" -ne 0 ]; then
