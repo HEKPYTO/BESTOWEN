@@ -671,8 +671,26 @@ pub fn call_sites(
         .filter(|t| !t.kind().is_trivia())
         .collect();
 
+    // A type reference in a spec is not a call. `@spec open_v2(V2.t(),
+    // String.t())` names two modules and no function, and the flat scan read
+    // each as a bare call -- so the index held callers that do not exist and
+    // `references` would report a spec mention as a use of the function. 362 of
+    // the 11,136 call sites on this corpus sat inside an attribute, nearly all
+    // of them spec types. Collected up front from each attribute's descendants,
+    // which is the same set without walking every token's ancestors.
+    let in_attribute: std::collections::HashSet<u32> = tree
+        .descendants()
+        .filter(|n| n.kind() == SyntaxKind::Attribute)
+        .flat_map(|n| n.descendants_with_tokens())
+        .filter_map(|c| c.into_token())
+        .map(|t| u32::from(t.text_range().start()))
+        .collect();
+
     for (i, token) in tokens.iter().enumerate() {
         if token.kind() != SyntaxKind::Identifier || name.is_some_and(|want| token.text() != want) {
+            continue;
+        }
+        if in_attribute.contains(&u32::from(token.text_range().start())) {
             continue;
         }
         // A definition is not a reference to itself.
@@ -2275,6 +2293,28 @@ mod tests {
             call_sites(&tree_of(with_call), Some("go"), None).len(),
             1,
             "a real call is still found"
+        );
+    }
+
+    /// A type reference in a spec is not a call to the type's function.
+    ///
+    /// `@spec open_v2(V2.t(), String.t())` names two modules and no function.
+    /// The flat scan read each as a bare call, so the index held callers that do
+    /// not exist and `references` would report a spec mention as a use of
+    /// whatever the name resolves to. 362 of 11,136 call sites on the corpus sat
+    /// inside an attribute.
+    #[test]
+    fn a_type_in_an_attribute_is_not_a_call_site() {
+        let src = "defmodule A do\n  @spec open_v2(V2.t(), String.t()) :: {:ok, term} | {:error, term}\n  def open_v2(a, b), do: :ok\nend\n";
+        assert!(
+            call_sites(&tree_of(src), Some("t"), None).is_empty(),
+            "a spec type is not a call"
+        );
+        let with_call = "defmodule A do\n  @spec f(t) :: :ok\n  def f(x), do: helper(x)\n  def helper(x), do: x\nend\n";
+        assert_eq!(
+            call_sites(&tree_of(with_call), Some("helper"), None).len(),
+            1,
+            "a real call beside a spec is still found"
         );
     }
 

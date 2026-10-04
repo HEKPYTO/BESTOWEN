@@ -59,6 +59,26 @@ def qualified_sites(root: pathlib.Path, limit: int):
     return found
 
 
+def macro_modules(root: pathlib.Path, defined):
+    """Modules whose bodies are `use <Macro>` -- where functions get injected.
+
+    `use Ecto.Repo` gives a module `get/2`, `insert!/2` and `transaction/1`
+    that appear in no file, so a call into one cannot resolve without macro
+    expansion. Detected by the `use` in the module's own body, which is what
+    distinguishes an injected function from one that was deleted.
+    """
+    out = set()
+    for m in sorted(root.rglob("*.ex")):
+        try:
+            text = m.read_text(errors="replace")
+        except OSError:
+            continue
+        hit = re.search(r"defmodule\s+([A-Z][\w.]*)[^\n]*\n(.*?)\nend", text, re.S)
+        if hit and re.search(r"^\s*use\s+[A-Z]", hit.group(2), re.M):
+            out.add(hit.group(1))
+    return out & defined
+
+
 def main() -> int:
     if len(sys.argv) < 2:
         print(__doc__, file=sys.stderr)
@@ -133,7 +153,45 @@ def main() -> int:
     time.sleep(0.3)
     proc.kill()
 
+    # The split, which is the part that finds defects. A flat "no answer" bucket
+    # cannot tell a call into stdlib from a call into a module sitting right
+    # there in the corpus, and the second is the grouped-alias class -- the one
+    # the bare sweep's equivalent split exposed all three of its defects with.
+    defined = set()
+    idx = subprocess.run([CLI, "index", str(root), "--json"],
+                         capture_output=True, text=True).stdout
+    for m in json.loads(idx).get("table", []):
+        if isinstance(m, dict) and m.get("name"):
+            defined.add(m["name"])
+
+    aliases: dict[pathlib.Path, dict[str, str]] = {}
+
+    def alias_map(path):
+        """`alias X.Y, as: Z` and `alias X.{A, B}` -> {short: full}."""
+        if path in aliases:
+            return aliases[path]
+        out = {}
+        try:
+            text = path.read_text(errors="replace")
+        except OSError:
+            text = ""
+        for m in re.finditer(r"^\s*alias\s+([\w.]+)\s*(?:,\s*as:\s*(\w+))?", text, re.M):
+            full, short = m.group(1), m.group(2)
+            out[short or full.rsplit(".", 1)[-1]] = full
+        for m in re.finditer(r"^\s*alias\s+([\w.]+)\.\{([^}]*)\}", text, re.M):
+            base, group = m.group(1), m.group(2)
+            for part in group.split(","):
+                name = part.strip()
+                if name:
+                    out[name] = f"{base}.{name}"
+        aliases[path] = out
+        return out
+
     resolved = unresolved = wrong = unanswered = 0
+    here = 0
+    absent = 0
+    injected_here = 0
+    here_names = {}
     for n, (path, i, _c, name, qualifier) in enumerate(wanted):
         if 100 + n not in replies:
             unanswered += 1
@@ -141,6 +199,41 @@ def main() -> int:
         result = (replies.get(100 + n) or {}).get("result")
         if not result:
             unresolved += 1
+            amap = alias_map(path)
+            # Strictly the alias table, never a short-name match. `Application`
+            # written bare in a file that does not alias it means *Elixir's*
+            # Application, not the workspace's `Example.Application`, and
+            # matching on the last segment called `Application.get_env` a false
+            # negative. A short name with no alias is stdlib; a name written out
+            # in full stands for itself.
+            target = amap.get(qualifier)
+            if target is not None:
+                is_here = target in defined
+            elif "." in qualifier:
+                # Written out in full, so it stands for itself -- and `target` has
+                # to be set here too, or the injection check below reads whatever
+                # the alias branch happened to leave behind.
+                target = qualifier
+                is_here = qualifier in defined
+            else:
+                is_here = False
+            if is_here:
+                # The module is here but the function is not written down.
+                # `defmodule Controller.Repo do use Ecto.Repo end` gains `get`,
+                # `insert!` and `transaction` from the macro; Phoenix's
+                # `Endpoint.config_change` arrives the same way. Those need macro
+                # expansion, which this project deliberately does not do, so
+                # reporting them as defects would file the same known gap over
+                # and over. A module that says `use` is where they come from.
+                injected = target in macro_modules(root, defined)
+                if injected:
+                    injected_here += 1
+                    continue
+                here += 1
+                here_names.setdefault(f"{qualifier}.{name}", []).append(
+                    f"{_rel(path, root)}:{i+1}")
+            else:
+                absent += 1
             continue
         where = result.get("uri") or result.get("targetUri") or ""
         line = (result.get("range") or {}).get("start", {}).get("line")
@@ -163,12 +256,18 @@ def main() -> int:
     pct = 100.0 * resolved / len(wanted) if wanted else 0.0
     print(f"  resolved to a definition of that name: {resolved} ({pct:.1f}%)")
     print(f"  answered with the wrong definition: {wrong}")
-    print(f"  no answer: {unresolved}")
+    print(f"  no answer: {unresolved}  -- qualifier not a module this corpus "
+          f"defines (stdlib, mostly): {absent}; qualifier IS defined here and "
+          f"the function is macro-injected, needing expansion: "
+          f"{injected_here}; qualifier defined here and still unresolved: "
+          f"{here}")
+    for k, where in sorted(here_names.items())[:10]:
+        print(f"      CANDIDATE FALSE NEGATIVE {k} at {', '.join(where[:3])}")
     if unanswered:
         print(f"  no reply before the deadline, excluded: {unanswered}")
     print("  The returned definition's *module* is not checked; "
           "`compare_compiler` owns that, against Elixir's own compiler.")
-    return 1 if (wrong or unanswered) else 0
+    return 1 if (wrong or unanswered or here) else 0
 
 
 def _rel(path, root):
