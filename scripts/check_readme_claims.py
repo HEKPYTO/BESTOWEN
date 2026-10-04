@@ -328,6 +328,18 @@ def main() -> int:
         failures.extend(_table_defects(other.read_text(),
                                        str(other.relative_to(md))))
 
+    pack = subprocess.run(["cargo", "package", "--allow-dirty", "--quiet",
+                           "--list"], capture_output=True, text=True)
+    if pack.returncode == 0 and pack.stdout.strip():
+        n_pkg = len(pack.stdout.strip().splitlines())
+        m = re.search(r"(\d+) files, ([\d.]+) MiB \(([\d.]+) KiB compressed\)",
+                      readme)
+        if m is None:
+            failures.append("the release row no longer quotes a package size")
+        elif m.group(1) != str(n_pkg):
+            failures.append(f"package file count: README says {m.group(1)}, "
+                            f"`cargo package` lists {n_pkg}")
+
     print(f"  corpus files {files} · bare {bare} · qualified {qualified} "
           f"· corpus-driven checkers {len(checkers)}")
     if failures:
