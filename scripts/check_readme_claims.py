@@ -18,12 +18,10 @@ It checks *counts the engine derives*, not timings and not historical figures.
 A row marked as taken on a corpus that no longer exists is deliberately left
 alone: restating it would be the error, not the fix.
 
-One population is deliberately not covered. The `documentSymbol` row quotes the
-owner's `<example_project>` umbrella alone (120 files) while the figures above are summed
-over the seven roots, and those are different walks -- the umbrella contains
-`apps/engine` among other things. Checking both would mean giving this script a
-second, differently-shaped input, which is more machinery than one number earns;
-that row is reproducible with `verify_document_symbol.py <umbrella>` and says so.
+A second population is passed explicitly rather than derived. The owner's
+`<example_project>` umbrella holds 120 files while `<example_project>/apps/engine` inside it holds
+117, and four rows quote the umbrella; summing the seven projects cannot recover
+it, so it arrives as a second argument.
 
 Exits non-zero when the README and the engine disagree, or when no corpus is
 given -- an empty check is not a pass.
@@ -70,6 +68,11 @@ def main() -> int:
         print("check_readme_claims needs a corpus root; an empty check is not "
               "a pass", file=sys.stderr)
         return 2
+    # The owner's umbrella is a separate population: `<example_project>` holds 120 files
+    # while `<example_project>/apps/engine` inside it holds 117, and four rows quote the
+    # umbrella. Deriving it from the roots above is not possible -- they sum the
+    # seven projects, not the umbrella -- so it is passed explicitly.
+    umbrella = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else None
     roots = [pathlib.Path(r) for r in sys.argv[1].split(":") if r]
     roots = [r for r in roots if r.is_dir()]
     if not roots:
@@ -124,6 +127,11 @@ def main() -> int:
     claim("parse-error row file count", files,
           r"\*\*0 of ([\d,]+) \(0\.00%\)\*\*")
     claim("bare call sites", bare, r"of ([\d,]+) bare call sites")
+    if umbrella is not None and umbrella.is_dir():
+        out = subprocess.run([CLI, "index", str(umbrella), "--json"],
+                             capture_output=True, text=True).stdout
+        claim("<example_project> umbrella", json.loads(out)["files"],
+              r"([\d,]+) files, 71-89 ms")
     claim("bare share", f"{100.0 * bare / (bare + qualified):.0f}",
           r"\| Bare calls, (\d+)% of all call sites \|")
     if len(checkers) != len(CHECKERS):
