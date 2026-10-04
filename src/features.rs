@@ -1133,6 +1133,13 @@ pub fn semantic_fingerprint(indexes: &[crate::semantics::ModuleIndex]) -> u64 {
         for directive in &index.directives {
             std::mem::discriminant(&directive.kind).hash(&mut hasher);
             directive.target.hash(&mut hasher);
+            // The options carry `only:` and `as:`, which change what the
+            // directive *means*: `only: [x]` and `only: [x, y]` declare the same
+            // module and the same target and report different files. Without
+            // this the promise on this function -- two edits with the same
+            // fingerprint cannot change each other's findings -- did not hold, and
+            // the fast path went stale on exactly the edits it exists to catch.
+            directive.options.hash(&mut hasher);
         }
     }
     hasher.finish()
@@ -1992,6 +1999,48 @@ mod tests {
     /// nothing else would report. So it is tested in both directions: a body
     /// edit must not move it, and anything that changes what the workspace
     /// defines must.
+    /// A directive's options change what it *means*, so the fingerprint has to
+    /// see them.
+    ///
+    /// The docstring on `semantic_fingerprint` promises that two edits with the
+    /// same fingerprint "cannot change each other's findings". `import Foo.Bar,
+    /// only: [x]` and `only: [x, y]` name the same module, the same kind and the
+    /// same target, and they import different things -- so with the options left
+    /// out of the hash the fast path went stale on exactly the edits it exists to
+    /// catch, keeping findings for a name the edit had just excluded.
+    #[test]
+    fn a_directive_option_change_moves_the_fingerprint() {
+        let at = |src: &str| {
+            let tree = parse_str(src).syntax;
+            semantic_fingerprint(&[crate::semantics::module_index(&tree, src)])
+        };
+
+        let only_x = "defmodule A do\n  import Foo.Bar, only: [x]\n  def f, do: :ok\nend\n";
+        let only_xy = "defmodule A do\n  import Foo.Bar, only: [x, y]\n  def f, do: :ok\nend\n";
+        assert_ne!(
+            at(only_x),
+            at(only_xy),
+            "`only: [x]` and `only: [x, y]` import different names"
+        );
+
+        let no_only = "defmodule A do\n  import Foo.Bar\n  def f, do: :ok\nend\n";
+        assert_ne!(
+            at(no_only),
+            at(only_x),
+            "a bare import and a restricted one differ"
+        );
+
+        // Same shape on the alias side: the short name is in the options, not the
+        // target, so an `as:` rename left the fingerprint still.
+        let alias_x = "defmodule A do\n  alias Foo.Bar, as: X\n  def f, do: :ok\nend\n";
+        let alias_y = "defmodule A do\n  alias Foo.Bar, as: Y\n  def f, do: :ok\nend\n";
+        assert_ne!(
+            at(alias_x),
+            at(alias_y),
+            "an alias rename changes what the short name resolves to"
+        );
+    }
+
     #[test]
     fn the_fingerprint_moves_only_when_the_workspace_moves() {
         let base = "defmodule A do\n  def f(x), do: x\n  def g(x), do: x\nend\n";
