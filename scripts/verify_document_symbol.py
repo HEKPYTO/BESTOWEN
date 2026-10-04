@@ -106,7 +106,10 @@ def main() -> int:
         print(__doc__, file=sys.stderr)
         return 2
     root = pathlib.Path(sys.argv[1])
-    if not root.is_dir():
+    # `Path("")` is `Path(".")`, whose `is_dir()` is True, so the guard below
+    # never fired for an unset BESTOWEN_CORPUS: the step walked the repository
+    # root and then crashed on `as_uri()` for a relative path.
+    if not sys.argv[1].strip() or not root.is_dir():
         print("no corpus given; skipping the documentSymbol check")
         return 0
 
