@@ -134,44 +134,10 @@ def main() -> int:
     if not given:
         print("no corpus given; skipping the documentSymbol check")
         return 0
-    root = pathlib.Path(given[0]).resolve()
-    if not root.is_dir():
-        print(f"{root} is not a directory; skipping the documentSymbol check")
-        return 0
-
-    # One root per run, and the count is printed rather than implied. Scanning
-    # only the first root and printing "files: 120" with no hint that the rest
-    # were skipped is the same green-over-a-wrong-population shape this script
-    # exists to end.
-    #
-    # The server indexes from `rootUri` and does not walk outside it, so asking
-    # one server about three roots produced 45 failures out of 176 -- all of them
-    # files under the second and third roots, which it never answered.
-    #
-    # Confirmed by construction rather than inferred: the same three roots
-    # copied under one parent directory, so a single `rootUri` covers all of
-    # them, report 0 disagreements over the same files. Every root also passes
-    # alone.
-    #
-    # An earlier note here claimed the cause was *not* established, on the
-    # grounds that one multi-root run printed `no symbols returned: 0`. That
-    # inference was wrong: `empty` counts an absent reply and an empty tree,
-    # and the 45 surface as wrong symbols or as no reply depending on run
-    # ordering. Both mean the same thing -- the server does not serve them.
-    # `zero_findings.py` covers every root for diagnostics meanwhile.
-    #
-    # Closing this properly means one server per root, and two things are easy
-    # to get wrong in a way nothing catches, because CI only ever runs the
-    # single-root shape:
-    #
-    # * `proc.kill()` must stay inside the per-root body. Leaving it outside
-    #   leaks one server per root -- the same leftover `bestowen --stdio`
-    #   processes that polluted the load measurements earlier in this session.
-    # * the `no Elixir sources` branch above must *skip* that root rather than
-    #   return, or one empty root aborts the whole sweep.
-    #
-    # The body is ~90 lines that would all move; treat the multi-root result as
-    # unverified until both shapes have actually been run.
+    roots = [r for r in (pathlib.Path(x).resolve() for x in given) if r.is_dir()]
+    if len(roots) != len(given):
+        print(f"skipping {len(given) - len(roots)} root(s) that are not directories",
+              file=sys.stderr)
 
     # The same exclusions the engine's own walk applies, because a checker that
     # disagrees with the engine about the population reports modules as missing
@@ -179,18 +145,51 @@ def main() -> int:
     # indexes 120, and blamed it for three.
     SKIP = {".git", "deps", "_build", "node_modules", ".elixir_ls", ".muse"}
 
-    def skipped(path: pathlib.Path) -> bool:
+    def skipped(path: pathlib.Path, base: pathlib.Path) -> bool:
+        # `base` is a parameter rather than a closure over the loop variable: a
+        # NameError here would only fire in the multi-root configuration, which
+        # is the one CI does not run.
         return any(part in SKIP or part.endswith("worktrees")
-                   for part in path.relative_to(root).parts[:-1])
+                   for part in path.relative_to(base).parts[:-1])
 
-    files = sorted(
-        p for p in list(root.rglob("*.ex")) + list(root.rglob("*.exs"))
-        if not skipped(p)
-    )
-    if not files:
-        print(f"no Elixir sources under {root}", file=sys.stderr)
+    total = dict(files=0, checked=0, empty=0, wrong=0, skipped=0)
+    for base in roots:
+        files = sorted(
+            p for p in list(base.rglob("*.ex")) + list(base.rglob("*.exs"))
+            if not skipped(p, base)
+        )
+        if not files:
+            # One empty root must not abort the sweep.
+            total["skipped"] += 1
+            continue
+        checked, empty, wrong = check_root(base, files)
+        total["files"] += len(files)
+        total["checked"] += checked
+        total["empty"] += empty
+        total["wrong"] += wrong
+
+    print(f"roots: {len(roots)}   files: {total['files']}   "
+          f"with declarations: {total['checked']}   "
+          f"no symbols returned: {total['empty']}   "
+          f"disagreeing with the source: {total['wrong']}"
+          + (f"   roots with no sources: {total['skipped']}" if total["skipped"] else ""))
+    if not total["checked"]:
+        print("no file with declarations was checked", file=sys.stderr)
         return 2
+    if total["empty"]:
+        print(f"{total['empty']} file(s) returned nothing; the server answers every "
+              "file it is given", file=sys.stderr)
+        return 1
+    return 1 if total["wrong"] else 0
 
+def check_root(base: pathlib.Path, files: list[pathlib.Path]):
+    """(checked, empty, wrong) for one root, on its own server.
+
+    One server per root: the server indexes from its `rootUri` and does not
+    walk outside it, so asking one server about several roots reports every
+    file under the second and third as missing. `proc.kill()` is in here on
+    purpose -- hoisting it out leaks one server per root.
+    """
     proc = subprocess.Popen(
         [BIN, "--stdio"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -230,7 +229,7 @@ def main() -> int:
 
     threading.Thread(target=reader, daemon=True).start()
     send({"jsonrpc": "2.0", "id": 1, "method": "initialize",
-          "params": {"rootUri": root.as_uri(), "capabilities": {}}})
+          "params": {"rootUri": base.as_uri(), "capabilities": {}}})
     send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
 
     asked = []
@@ -286,17 +285,7 @@ def main() -> int:
                   f"modules {sorted(missing_modules)[:3]}, "
                   f"functions {sorted(missing_functions)[:3]}")
 
-    print(f"root 1 of {len(given)} ({root.name})   files: {len(files)}   "
-          f"with declarations: {checked}   "
-          f"no symbols returned: {empty}   disagreeing with the source: {wrong}")
-    if not checked:
-        print("no file with declarations was checked", file=sys.stderr)
-        return 2
-    if empty:
-        print(f"{empty} file(s) returned nothing; the server answers every file it "
-              "is given", file=sys.stderr)
-        return 1
-    return 1 if wrong else 0
+    return checked, empty, wrong
 
 
 if __name__ == "__main__":
