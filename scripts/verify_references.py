@@ -215,6 +215,7 @@ def main() -> int:
         return cache[rel]
 
     probes = unprobed = bad = skipped = 0
+    verified = unreadable = 0
     for probe in sites["probes"]:
         at = f"{probe['file']}:{probe['line']}:{probe['char']}"
         done = subprocess.run(
@@ -250,9 +251,23 @@ def main() -> int:
             if got is not None and got != want:
                 bad += 1
                 print(f"  arity {got} != {want}: {hit['file']}:{hit['line']}:{hit['char']}  {text.strip()[:60]}")
+            elif got is None:
+                # Neither justified nor refuted: the arity could not be read back
+                # out of the source. Counting it as verified would inflate the
+                # figure the README quotes, and counting it as a failure would
+                # report a defect that may not be there.
+                unreadable += 1
+            else:
+                verified += 1
+    # The verified count is here because the README publishes a total and nothing
+    # else emitted one: `recall_check` reports what is in the source, this
+    # reports what the engine justified, and the row quoting both figures could
+    # not be reproduced by any single command until this printed.
     print(
         f"probes checked: {probes}   unresolved: {unprobed}   "
-        f"no target: {skipped}   unjustified positions: {bad}"
+        f"no target: {skipped}   unjustified positions: {bad}   "
+        f"references verified: {verified}"
+        + (f"   arity unreadable: {unreadable}" if unreadable else "")
     )
     if probes == 0:
         # A run that checked nothing must not read as a pass. `corpus.rs` was

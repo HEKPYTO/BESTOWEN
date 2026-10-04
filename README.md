@@ -94,8 +94,15 @@ code; it is read from an absolute path and never committed.
 | Reference precision and recall | on the owner's `<example_project>`: **17 probes, 0 unjustified positions**, and **40 qualified references found in source, 0 missed**. On the fixture, `ecto` and `phoenix`: 39 probes, 34 targets, 162 references, 0 missed, 0 extra | `scripts/verify_references.py` and `scripts/recall_check.py`, which read the source as text and never consult the engine's own index. **Regenerated**, because the list is picked from call sites that resolve and an earlier one was produced under an engine that could not resolve a grouped alias. Dropping the probe picker's shared-name exclusion -- written for `expert`, which is gone -- took it from 12 probes and 16 references to 17 and 40; ambiguity is now reported rather than dropped. That is only safe because every checker now compares the **module** as well as the name and arity: a probe asking `Example.call/2` that resolved to `Other.call/2` lands on a file that genuinely defines `call/2` and would otherwise pass. `recall_check` matches `Module.fun(` in the source; `verify_hover` reads the module off the card's signature; `verify_definition` gates on the module **enclosing the returned line**, not merely the file that contains it -- one file can declare several, and `mapper_test.exs` catching `MapperTestOther.dual_stub/3` against an answer inside `MapperTest` is the case a file-level check would pass. Proven twice: six probe modules rewritten to `Wrong.Nested.*`, and a same-file one: `codec.ex` declares both `Codec` and the nested `Codec.Packet`, so asking for `Codec.Packet.decode/1` while the answer lands inside `Codec` is caught. Proven discriminating by mutation: a fixture declaring `First.Mod` and `Second.Mod` in one file, both with `shared/1`, probed for `First.Mod.shared/1` while the answer lands in `Second.Mod`. The enclosing gate exits 1 naming the scope; mutating it back to a file-level check exits 0 and misses it. Neither corpus control discriminated -- `codec.ex` writes the nested module unqualified, so a text match cannot see it either. **Still a smoke test, not the 95% bar**, and the width is the corpus, not the
 request: `<example_project>` has 35 qualified call sites resolving to 15 distinct targets,
 and asking the picker for 30, 60 or 200 returns the same 17. Run across every
-project on this machine the total is **18 probes and 44 verified references** --
-`<example_project>` (17/40) and `example` (1/4). The other five projects have no qualified
+project on this machine the total is **18 probes against 44 qualified references
+found in source** -- `<example_project>` (17/40) and `example` (1/4) -- and `recall_check`
+reports **0 not reported**, so every one of the 44 is returned. Those come from
+two different scripts and are not the same quantity: `recall_check` counts what
+the *source* holds for the probed target, which is the recall half, while
+`verify_references` counts every position the engine *returned* and checks each
+against the source, which is the precision half. Over the same 18 probes that is
+**219 positions**, all justified. Naming them matters -- "44 verified references"
+alone reads as either. The other five projects have no qualified
 call site at all, and `recall_check` answers "found nothing to check; that is not
 a pass" rather than claiming a clean sweep on an empty set. Widening this needs a
 corpus with more qualified calls, not a larger `--probes`. The bar over bare calls needs `expert` |
