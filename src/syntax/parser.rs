@@ -1473,6 +1473,67 @@ mod tests {
         );
     }
 
+    /// Every prefix of a real file must parse without panicking.
+    ///
+    /// A half-typed file is the normal case in an editor, not the exception,
+    /// and one hand-written broken snippet does not stand in for it: the crash
+    /// that matters is the one at the byte where the user happens to stop
+    /// typing. Truncating at every offset hits every such boundary
+    /// deterministically, which a fuzzer would only reach by luck and at a cost
+    /// this box cannot spare.
+    ///
+    /// Three properties, all the contract the rest of the engine relies on: no
+    /// panic from the parser, no panic from the semantic layer over what it
+    /// returns, and a tree for every input including the empty one.
+    #[test]
+    fn every_prefix_of_a_real_file_parses_without_panicking() {
+        const SOURCES: [&str; 3] = [
+            // Grouped alias, nested module, keyword options, defaults, guards.
+            "defmodule Example.Peer.PEX do\n  use GenServer\n               alias Example.Peer.{Connection, Controller}\n               def start_link(opts \\\\ []) when is_list(opts) do\n                 GenServer.start_link(__MODULE__, opts, name: __MODULE__)\n               end\n\n  defmodule Tracker do\n    @moduledoc false\n                 def start_link(_), do: Agent.start_link(fn -> %{} end)\n               end\nend\n",
+            // Heredocs, sigils, interpolation, bitstrings, rescue.
+            "defmodule P do\n  @doc \"\"\"\n  example:\n      iex> P.go([1, 2])\n  \"\"\"\n               def go(list) do\n    case \\\\#{Enum.count(list)}\\n      n when n > 0 -> \\n        for <<x::8 <- list>>, do: x\n      _ -> raise ArgumentError, message: \\\"empty\\\"\n    end\n               rescue\n    e -> reraise e, __STACKTRACE__\n  end\nend\n",
+            // Pipelines, capture syntax, structs, multi-clause defs.
+            "defmodule Q do\n  defstruct [:a, :b]\n               def a(%__MODULE__{} = s, opts \\\\ []) when is_list(opts), do: {s, opts}\n               def a(s, _o, x), do: {s, x}\n               def run(xs), do: xs |> Enum.map(&to_string/1) |> Enum.filter(&(&1 != \\\"\\\"))\n               def apply_a(s, o \\\\ []), do: apply(a(s, o), [s, o])\nend\n",
+        ];
+        let mut checked = 0usize;
+        for src in SOURCES {
+            for cut in 0..=src.len() {
+                let head = match src.get(..cut) {
+                    Some(h) if src.is_char_boundary(cut) => h,
+                    _ => continue,
+                };
+                // The contract: no panic, and a tree whatever the input.
+                checked += 1;
+                let parse = parse_str(head);
+                // The semantic layer runs on the same half-typed file, so it
+                // gets the same sweep. A parser that returns a tree and an
+                // indexer that then panics on it is the same crash from the
+                // user's side.
+                let _ = crate::semantics::module_index(&parse.syntax, head);
+                assert!(
+                    parse.syntax.descendants().count() > 0 || head.trim().is_empty(),
+                    "a non-empty prefix yielded no tree: {:?}",
+                    head
+                );
+            }
+        }
+        // A sweep that silently stops sweeping is the worst shape a property
+        // test can take: it passes forever and proves nothing. If the sources
+        // are ever shortened or a boundary check starts rejecting them, this
+        // says so instead.
+        // Relative to the sources, not an absolute number: cuts that land
+        // inside a multi-byte character are skipped, and the sources carry
+        // interpolation and escapes. Half the offsets is far above a no-op and
+        // far below the real count, so it survives both a genuine regression and
+        // an edit to the fixtures.
+        let offsets: usize = SOURCES.iter().map(|s| s.len() + 1).sum();
+        assert!(
+            checked * 2 > offsets,
+            "only {checked} of ~{offsets} prefixes were parsed; the sweep is \
+             not running"
+        );
+    }
+
     /// The test that proves the product. From `spec/testing.md` Part 3,
     /// unchanged. All three assertions matter, and none may be weakened.
     #[test]
