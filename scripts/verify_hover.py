@@ -113,7 +113,24 @@ def server(root: pathlib.Path, sites: dict):
     return [replies.get(i) for i in asked]
 
 
+def require_binary(path: str) -> bool:
+    """Whether `path` exists; say so plainly when it does not.
+
+    A checker that dies with `FileNotFoundError` on a missing binary reads as a
+    crash, and a checker that *silently* skips reads as a pass. Neither says
+    what it covered. `scripts/ci.sh` builds both binaries before any checker
+    runs, so reaching this branch means something upstream is broken.
+    """
+    if pathlib.Path(path).exists():
+        return True
+    print(f"{path} is missing; run `cargo build --release` first",
+          file=sys.stderr)
+    return False
+
+
 def main() -> int:
+    if not require_binary(BIN):
+        return 2
     if len(sys.argv) != 3:
         print(__doc__, file=sys.stderr)
         return 2

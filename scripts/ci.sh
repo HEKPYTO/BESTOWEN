@@ -48,7 +48,11 @@ step "toolchain"           rustup show active-toolchain
 step "format"              cargo fmt --all -- --check
 step "clippy"              cargo clippy --all-targets --locked -- -D warnings
 step "test"                cargo test --locked
-step "build (for the checkers)" cargo build --release --bin bestowen-cli
+# Both binaries, deliberately. Four of the checkers drive the *server* over
+# stdio and would otherwise rely on `cargo test` having built it as a side
+# effect -- and a checker that skips when its binary is missing would then be a
+# green step comparing nothing.
+step "build (for the checkers)" cargo build --release --bin bestowen-cli --bin bestowen
 step "recall_check --selftest"   python3 scripts/recall_check.py --selftest
 step "verify_references --selftest" python3 scripts/verify_references.py --selftest
 step "unclosed_brackets"   python3 scripts/unclosed_brackets.py

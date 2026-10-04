@@ -43,7 +43,24 @@ def measure(root: str) -> tuple[int, int]:
     return counts["index"], counts["check"]
 
 
+def require_binary(path: str) -> bool:
+    """Whether `path` exists; say so plainly when it does not.
+
+    A checker that dies with `FileNotFoundError` on a missing binary reads as a
+    crash, and a checker that *silently* skips reads as a pass. Neither says
+    what it covered. `scripts/ci.sh` builds both binaries before any checker
+    runs, so reaching this branch means something upstream is broken.
+    """
+    if pathlib.Path(path).exists():
+        return True
+    print(f"{path} is missing; run `cargo build --release` first",
+          file=sys.stderr)
+    return False
+
+
 def main() -> int:
+    if not require_binary("target/release/bestowen-cli"):
+        return 2
     # Split on `:` here rather than relying on the shell to word-split, so this
     # takes the same single argument `BESTOWEN_CORPUS` is passed to every other
     # corpus-aware step. It is also the documented shape of that variable.

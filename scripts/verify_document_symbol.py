@@ -101,7 +101,24 @@ def flatten(symbols, depth: int = 0):
         yield from flatten(s.get("children"), depth + 1)
 
 
+def require_binary(path: str) -> bool:
+    """Whether `path` exists; say so plainly when it does not.
+
+    A checker that dies with `FileNotFoundError` on a missing binary reads as a
+    crash, and a checker that *silently* skips reads as a pass. Neither says
+    what it covered. `scripts/ci.sh` builds both binaries before any checker
+    runs, so reaching this branch means something upstream is broken.
+    """
+    if pathlib.Path(path).exists():
+        return True
+    print(f"{path} is missing; run `cargo build --release` first",
+          file=sys.stderr)
+    return False
+
+
 def main() -> int:
+    if not require_binary(BIN):
+        return 2
     if len(sys.argv) != 2:
         print(__doc__, file=sys.stderr)
         return 2
@@ -142,6 +159,19 @@ def main() -> int:
     # and the 45 surface as wrong symbols or as no reply depending on run
     # ordering. Both mean the same thing -- the server does not serve them.
     # `zero_findings.py` covers every root for diagnostics meanwhile.
+    #
+    # Closing this properly means one server per root, and two things are easy
+    # to get wrong in a way nothing catches, because CI only ever runs the
+    # single-root shape:
+    #
+    # * `proc.kill()` must stay inside the per-root body. Leaving it outside
+    #   leaks one server per root -- the same leftover `bestowen --stdio`
+    #   processes that polluted the load measurements earlier in this session.
+    # * the `no Elixir sources` branch above must *skip* that root rather than
+    #   return, or one empty root aborts the whole sweep.
+    #
+    # The body is ~90 lines that would all move; treat the multi-root result as
+    # unverified until both shapes have actually been run.
 
     # The same exclusions the engine's own walk applies, because a checker that
     # disagrees with the engine about the population reports modules as missing
