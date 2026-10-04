@@ -53,7 +53,6 @@ def _rel(root, path):
 
 BIN = "target/release/bestowen"
 CLI = "target/release/bestowen-cli"
-QUALIFIED = [0]
 SKIP = {".git", "deps", "_build", "node_modules", ".elixir_ls", ".muse"}
 
 def sites(root: pathlib.Path, limit: int):
@@ -69,31 +68,33 @@ def sites(root: pathlib.Path, limit: int):
     listing = subprocess.run([CLI, "sites", str(root)],
                              capture_output=True, text=True)
     found = []
+    qualified = 0
     for row in listing.stdout.splitlines():
         parts = row.split("\t")
         if len(parts) != 3:
             continue
         rel, position, called = parts
-        # The qualifier precedes the name in the output, so a dotted name is a
-        # qualified call and is not this checker's population. Deciding whether a
-        # `Mod.fun` answer landed in the right module needs the caller's alias
-        # table -- `alias X.Y, as: Z` and `alias A.{B, C}` both rename the module,
-        # and a nested `defmodule` changes which module a line belongs to -- and
-        # reimplementing any of that in a checker is how two copies of one rule
-        # drift apart. `compare_compiler` settles it against Elixir's own
-        # compiler, which is the authority.
         name, _, arity = called.rpartition("/")
-        # Counted here rather than in a separate scan, so the bare and qualified
-        # figures come from one pass over one listing. Measuring them apart is how
-        # the two denominators drifted apart in the first place.
+        # A dotted name is a qualified call. It is counted here, in the same pass
+        # that builds the population, so the bare and qualified figures come from
+        # one listing and cannot drift apart -- measuring them separately is how
+        # two denominators ended up disagreeing.
+        #
+        # It is then excluded from the checks below, and only from the *module*
+        # claim: deciding whether a `Mod.fun` answer landed in the right module
+        # needs the caller's alias table, and `alias X.Y, as: Z`, grouped
+        # `alias A.B.{C, D}` and a nested `defmodule` each rename what a name
+        # means. Reimplementing that in a checker is how two copies of one rule
+        # drift apart. `compare_compiler` settles module attribution against
+        # Elixir's own compiler, which is the authority.
         if "." in name:
-            QUALIFIED[0] += 1
+            qualified += 1
             continue
         line, col = position.split(":")
         found.append((root / rel, int(line), int(col), name, int(arity)))
         if limit and len(found) >= limit:
-            return found
-    return found
+            break
+    return found, qualified
 
 
 def main() -> int:
@@ -106,14 +107,14 @@ def main() -> int:
         print(f"{root} is not a directory", file=sys.stderr)
         return 2
 
-    wanted = sites(root, limit)
+    wanted, n_qualified = sites(root, limit)
     if not wanted:
         print("no bare call sites found; nothing to probe", file=sys.stderr)
         return 2
     span = "every site in the tree" if not limit else f"capped at {limit}"
-    total = len(wanted) + QUALIFIED[0]
+    total = len(wanted) + n_qualified
     print(f"  call sites: {total} in this tree ({len(wanted)} bare, "
-          f"{QUALIFIED[0]} qualified) -- {span}, from the engine's own "
+          f"{n_qualified} qualified) -- {span}, from the engine's own "
           f"call-site scan")
     print(f"  bare calls are {100.0 * len(wanted) / total:.1f}% of them")
 
@@ -328,9 +329,19 @@ def main() -> int:
               "params": {"textDocument": {"uri": path.as_uri()},
                          "position": {"line": i, "character": col},
                          "context": {"includeDeclaration": False}}})
+    # The wait reports itself. A loaded host used to produce a red step whose
+    # only symptom was a missing reply counted as a miss, which reads as a
+    # recall failure and is not one -- so a timeout is stated as a timeout, with
+    # the deadline and the shortfall, and never folded into the miss count.
+    expected = len(probe_n) + len(wanted) + 1
     deadline2 = time.time() + 180
-    while len(replies) < len(probe_n) + len(wanted) + 1 and time.time() < deadline2:
+    while len(replies) < expected and time.time() < deadline2:
         time.sleep(0.01)
+    waited = 180 - max(0.0, deadline2 - time.time())
+    short = expected - len(replies)
+    if short > 0:
+        print(f"  TIMED OUT after {waited:.0f}s of a 180s deadline: "
+              f"{len(replies)} of {expected} replies arrived, {short} missing")
     time.sleep(0.3)
     proc.kill()
 
@@ -412,7 +423,7 @@ def main() -> int:
           f"of their {members_total} sibling sites, `references` returned "
           f"{cross} ({pct3:.1f}%), missed {singles}")
     if unanswered:
-        print(f"  {unanswered} probe(s) got no reply before the deadline and are "
+        print(f"  {unanswered} of {len(probe_n)} probes never answered and are "
               f"excluded from the figure above, not counted as misses")
     print("  Not a parity figure: without `expert` there is nothing to compare "
           "against.")
