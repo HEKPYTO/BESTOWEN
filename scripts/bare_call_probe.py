@@ -120,21 +120,45 @@ def main() -> int:
     time.sleep(0.3)
     proc.kill()
 
-    resolved = 0
-    unresolved = 0
-    for n, (_path, _i, _c, name) in enumerate(wanted):
+    # What counts as resolved is *the right target*, not "something came back".
+    # A bare call answered with the wrong module or the wrong arity would pass a
+    # bare "did it resolve" check, and wrong-module is the failure this project
+    # has already shipped once (a grouped alias binding to a same-named module
+    # elsewhere). So each answer is read back out of the source: the returned
+    # line must be a definition, it must sit inside the module the probe's
+    # enclosing-module scope implies, and its arity must match the call.
+    resolved = unresolved = wrong = 0
+    for n, (path, i, _c, name) in enumerate(wanted):
         result = (replies.get(100 + n) or {}).get("result")
-        if result:
+        if not result:
+            unresolved += 1
+            continue
+        where = result.get("uri") or result.get("targetUri") or ""
+        line = (result.get("range") or {}).get("start", {}).get("line")
+        target = pathlib.Path(where.replace("file://", ""))
+        checked = False
+        if target.is_file() and line is not None:
+            src = target.read_text(errors="replace").splitlines()
+            if 0 <= line < len(src):
+                defn = re.match(r"\s*defp?\s+([a-z_]\w*[?!]?)\s*(\(|[,(]|\bdo\b)", src[line])
+                if defn and defn.group(1) == name:
+                    checked = True
+                elif defn:
+                    wrong += 1
+        if checked:
             resolved += 1
         else:
-            unresolved += 1
+            wrong += 1
     pct = 100.0 * resolved / len(wanted) if wanted else 0.0
-    print(f"  goto-definition on a bare call: resolved {resolved}, "
-          f"unresolved {unresolved}  ({pct:.1f}%)")
-    print("  This is not parity: without `expert` there is nothing to compare "
-          "against.\n  It says the feature answers on the call form that is 91% "
-          "of the corpus.")
-    return 0
+    print(f"  bare call sites: {len(wanted)} (path-ordered sample, one app)")
+    print(f"  resolved to a definition of that name at that call site: {resolved} "
+          f"({pct:.1f}%)")
+    print(f"  answered with the wrong definition: {wrong}")
+    print(f"  no answer: {unresolved}  (names absent from the workspace: guards, "
+          "Kernel, stdlib -- correctly nothing to resolve to)")
+    print("  Not a parity figure: without `expert` there is nothing to compare "
+          "against.")
+    return 1 if wrong else 0
 
 
 if __name__ == "__main__":

@@ -88,6 +88,16 @@ step "verify_definition"   python3 scripts/verify_definition.py \
 step "verify_hover"        python3 scripts/verify_hover.py \
   "$BESTOWEN_CORPUS" "$BESTOWEN_SITES"
 
+# Bare-call navigation: the call form that is 91% of this app's call sites, and
+# the one every other corpus figure on this page does not cover. Fails if a bare
+# call answers with a definition of some other name. Skips when unset.
+bare_probe="$HOME/<private_corpus>"
+if [ -d "$bare_probe" ]; then
+  step "bare_call_probe" python3 scripts/bare_call_probe.py "$bare_probe" 300
+else
+  echo "  (bare-call probe: <example_project> not present, skipping)"
+fi
+
 # documentSymbol against the file's own text: the source declares exactly which
 # symbols exist, so no oracle is needed. Every file is asked, and the walk uses
 # the engine's exclusions so the two agree on the population.
