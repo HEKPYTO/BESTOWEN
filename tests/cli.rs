@@ -31,9 +31,19 @@ defmodule Caller do
 end
 ";
 
-/// Write the fixture to a temp directory and hand back the file and the root.
+/// Write the fixture to a temp directory of its own, and hand back the file
+/// and the root.
+///
+/// One directory per call. A shared fixed path made this race: `cargo test`
+/// runs the two tests in parallel, and one test's `remove_dir_all` landed
+/// between the other's `create_dir_all` and `write`, so the suite failed
+/// intermittently with "create the fixture root: No such file or directory".
 fn fixture() -> (std::path::PathBuf, std::path::PathBuf) {
-    let root = std::env::temp_dir().join("bestowen-cli-position-test");
+    let root = std::env::temp_dir().join(format!(
+        "bestowen-cli-position-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("lib")).expect("create the fixture root");
     let file = root.join("lib/x.ex");

@@ -105,13 +105,36 @@ def main() -> int:
     if len(sys.argv) != 2:
         print(__doc__, file=sys.stderr)
         return 2
-    root = pathlib.Path(sys.argv[1])
-    # `Path("")` is `Path(".")`, whose `is_dir()` is True, so the guard below
-    # never fired for an unset BESTOWEN_CORPUS: the step walked the repository
-    # root and then crashed on `as_uri()` for a relative path.
-    if not sys.argv[1].strip() or not root.is_dir():
+    # Split on `:` like every other corpus-aware step. `BESTOWEN_CORPUS` is a
+    # list, and taking it whole made a multi-root run fail `is_dir()`, print
+    # "skipping" and exit 0 -- a green step over nothing, the trap
+    # `compare_compiler` was in.
+    #
+    # The empty case is checked before resolving, because `Path("")` is
+    # `Path(".")` and `is_dir()` on that is True: an unset corpus once walked
+    # the repository root and then crashed on `as_uri()` for a relative path.
+    given = [part for part in sys.argv[1].split(":") if part.strip()]
+    if not given:
         print("no corpus given; skipping the documentSymbol check")
         return 0
+    root = pathlib.Path(given[0]).resolve()
+    if not root.is_dir():
+        print(f"{root} is not a directory; skipping the documentSymbol check")
+        return 0
+
+    # One root per run, and the count is printed rather than implied. Scanning
+    # only the first root and printing "files: 120" with no hint that the rest
+    # were skipped is the same green-over-a-wrong-population shape this script
+    # exists to end.
+    #
+    # What is NOT known: a three-root run reported 45 disagreements out of 176
+    # while every root alone reports 0. The obvious reading -- that the server
+    # indexes from `rootUri` and the other roots' files were simply absent --
+    # is **not supported**, because that run reported `no symbols returned: 0`,
+    # and every file answered. Either this checker mis-handles a walk spanning
+    # roots or there is a real cross-root symbol bug. Both fit the evidence, so
+    # this prints its coverage rather than asserting a cause, and
+    # `zero_findings.py` covers every root for diagnostics meanwhile.
 
     # The same exclusions the engine's own walk applies, because a checker that
     # disagrees with the engine about the population reports modules as missing
@@ -226,7 +249,8 @@ def main() -> int:
                   f"modules {sorted(missing_modules)[:3]}, "
                   f"functions {sorted(missing_functions)[:3]}")
 
-    print(f"files: {len(files)}   with declarations: {checked}   "
+    print(f"root 1 of {len(given)} ({root.name})   files: {len(files)}   "
+          f"with declarations: {checked}   "
           f"no symbols returned: {empty}   disagreeing with the source: {wrong}")
     if not checked:
         print("no file with declarations was checked", file=sys.stderr)
