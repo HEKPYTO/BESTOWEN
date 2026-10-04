@@ -244,17 +244,36 @@ impl ReferenceIndex {
             rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
         )],
     ) -> Self {
+        Self::build_with(files, &FileIndexes::build(files))
+    }
+
+    /// As `build`, reusing a `FileIndexes` the caller already has.
+    ///
+    /// `module_index` is the expensive per-file pass, and this ran it **four
+    /// times per file** on a cold build: once for the caller's `FileIndexes`,
+    /// once more for the local one, and once in each of the two passes below.
+    /// The trees are immutable, so those are the same value computed four
+    /// times, and building the view is the one number a user waits on.
+    ///
+    /// `pre` must be built from the same `files`, in the same order.
+    pub fn build_with(
+        files: &[(
+            String,
+            String,
+            rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+        )],
+        pre: &FileIndexes,
+    ) -> Self {
         // Pass one: what exists, and where.
         // One structure for both passes, so the reference index and the
         // resolver cannot disagree about what the workspace defines.
-        let pre = FileIndexes::build(files);
         let mut locals: std::collections::HashMap<String, Vec<String>> =
             std::collections::HashMap::new();
         let mut imports: std::collections::HashMap<String, Vec<String>> =
             std::collections::HashMap::new();
         let mut sources = std::collections::HashMap::new();
-        for (path, src, tree) in files {
-            let index = crate::semantics::module_index(tree, src);
+        for (i, (path, src, _tree)) in files.iter().enumerate() {
+            let index = &pre.indexes[i];
             sources.insert(path.clone(), src.clone());
             let here = locals.entry(path.clone()).or_default();
             for module in &index.modules {
@@ -273,15 +292,14 @@ impl ReferenceIndex {
         // Pass two: bind each call site to the definition it names.
         let mut by_target: std::collections::HashMap<(String, String, u32), Vec<Indexed>> =
             std::collections::HashMap::new();
-        for (path, _src, tree) in files {
-            let index = crate::semantics::module_index(tree, _src);
-            let aliases = AliasTable::from_index(&index);
+        for (i, (path, _src, tree)) in files.iter().enumerate() {
+            let aliases = AliasTable::from_index(&pre.indexes[i]);
             let here = locals.get(path).cloned().unwrap_or_default();
             let into = imports.get(path).cloned().unwrap_or_default();
             for call in call_sites(tree, None, None) {
                 let target = match call.qualifier.as_deref() {
                     Some(q) => Some(aliases.resolve_qualified(q)),
-                    None => bare_owner(&here, &into, &pre, &call.name, call.arity),
+                    None => bare_owner(&here, &into, pre, &call.name, call.arity),
                 };
                 let Some(target) = target else { continue };
                 by_target
@@ -1609,12 +1627,11 @@ mod tests {
                 .collect();
             let facts = WorkspaceFacts::of(&indexes);
             let fingerprint = semantic_fingerprint(&indexes);
-            let ws = crate::semantics::Workspace::from_files(
-                files
-                    .iter()
-                    .map(|(p, src, t)| (p.clone(), crate::semantics::file_facts(t, src)))
-                    .collect(),
-            );
+            let per_file: Vec<_> = files
+                .iter()
+                .map(|(p, src, t)| (p.clone(), crate::semantics::file_facts(t, src)))
+                .collect();
+            let ws = crate::semantics::Workspace::from_files(&per_file);
             (files, indexes, facts, fingerprint, ws)
         };
 
@@ -1778,12 +1795,11 @@ mod tests {
             .map(|(_, src, tree)| crate::semantics::module_index(tree, src))
             .collect();
         let facts = WorkspaceFacts::of(&indexes);
-        let ws = crate::semantics::Workspace::from_files(
-            files
-                .iter()
-                .map(|(p, s, t)| (p.clone(), crate::semantics::file_facts(t, s)))
-                .collect(),
-        );
+        let per_file: Vec<_> = files
+            .iter()
+            .map(|(p, s, t)| (p.clone(), crate::semantics::file_facts(t, s)))
+            .collect();
+        let ws = crate::semantics::Workspace::from_files(&per_file);
 
         let whole = semantic_diagnostics_for(&ws, &files, &indexes, &facts, None);
         for (path, _, _) in &files {
@@ -1997,17 +2013,16 @@ mod tests {
             ("lib.ex".to_string(), lib.to_string(), tree_of(lib)),
             ("caller.ex".to_string(), caller.to_string(), tree_of(caller)),
         ];
-        let workspace = Workspace::from_files(
-            files
-                .iter()
-                .map(|(p, s, _)| {
-                    (
-                        p.clone(),
-                        crate::semantics::file_facts(&crate::syntax::parse_str(s).syntax, s),
-                    )
-                })
-                .collect(),
-        );
+        let per_file: Vec<_> = files
+            .iter()
+            .map(|(p, s, _)| {
+                (
+                    p.clone(),
+                    crate::semantics::file_facts(&crate::syntax::parse_str(s).syntax, s),
+                )
+            })
+            .collect();
+        let workspace = Workspace::from_files(&per_file);
         assert!(workspace.declares("MyApp.Worker"));
 
         let found = references(&files, "MyApp.Worker", "run", 1);
@@ -2277,12 +2292,11 @@ mod tests {
             .iter()
             .map(|(p, src)| (p.to_string(), src.to_string(), tree_of(src)))
             .collect();
-        let workspace = Workspace::from_files(
-            files
-                .iter()
-                .map(|(p, s, _)| (p.clone(), crate::semantics::file_facts(&tree_of(s), s)))
-                .collect(),
-        );
+        let per_file: Vec<_> = files
+            .iter()
+            .map(|(p, s, _)| (p.clone(), crate::semantics::file_facts(&tree_of(s), s)))
+            .collect();
+        let workspace = Workspace::from_files(&per_file);
         (workspace, files)
     }
 

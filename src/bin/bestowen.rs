@@ -170,12 +170,11 @@ impl Server {
 
     #[allow(dead_code)]
     fn workspace(&self, files: &[(String, String, rowan::SyntaxNode<Bestowen>)]) -> Workspace {
-        Workspace::from_files(
-            files
-                .iter()
-                .map(|(path, src, tree)| (path.clone(), file_facts(tree, src)))
-                .collect(),
-        )
+        let facts: Vec<_> = files
+            .iter()
+            .map(|(path, src, tree)| (path.clone(), file_facts(tree, src)))
+            .collect();
+        Workspace::from_files(&facts)
     }
 
     /// Diagnostics for one file, given an already-built workspace view.
@@ -191,17 +190,6 @@ impl Server {
         let parsed = parse(&self.db, *input);
         features::diagnostics(&source, &parsed.diagnostics)
     }
-    fn view(
-        &self,
-    ) -> (
-        Vec<(String, String, rowan::SyntaxNode<Bestowen>)>,
-        Workspace,
-    ) {
-        let files = self.snapshot();
-        let workspace = self.workspace(&files);
-        (files, workspace)
-    }
-
     /// Send one file's diagnostics to the editor.
     fn send(&self, conn: &Connection, path: &str, items: &[LocatedDiagnostic]) {
         let Some(source) = self.source_of(path) else {
@@ -258,11 +246,21 @@ impl Server {
 
     /// Republish every file from one workspace view.
     ///
-    /// Diagnostics are workspace-wide rather than per file: a rename or an
-    /// alias change in one file can change what another file resolves to.
-    fn publish_all(&self, conn: &Connection) {
-        let (files, workspace) = self.view();
-        let all = self.all_semantic(&files, &workspace);
+    /// Diagnostics are workspace-wide rather than per file, so one pass covers
+    /// every path rather than a walk per file.
+    /// Takes the view rather than calling `view()` itself. `view()` rebuilds
+    /// from scratch, so the old shape built the entire derived view a *second*
+    /// time on the first request -- another parse, another `file_facts`, another
+    /// index and reference pass over every file, all of it thrown away the
+    /// moment the caller dropped it. The caller already holds the view; this
+    /// uses it.
+    fn publish_all(
+        &self,
+        conn: &Connection,
+        files: &[(String, String, rowan::SyntaxNode<Bestowen>)],
+        workspace: &Workspace,
+    ) {
+        let all = self.all_semantic(files, workspace);
         for path in self.files.keys() {
             let mut item = self.base_diagnostics(path);
             item.extend(all.get(path).into_iter().flatten().cloned());
@@ -270,37 +268,61 @@ impl Server {
         }
     }
 
-    /// Workspace semantic diagnostics, computed at most once per edit.
-    /// The derived workspace, built at most once per open or edit.
     fn view_of<'a>(&'a self) -> std::cell::Ref<'a, View> {
         if self.view.borrow().is_none() {
-            let files = self.snapshot();
-            let facts = self.facts_of(&files);
-            let built = View {
-                workspace: Workspace::from_files(facts.clone()),
-                indexes: features::FileIndexes::build(&files),
-                references: features::ReferenceIndex::build(&files),
-                files,
-                facts,
-            };
-            *self.view.borrow_mut() = Some(built);
+            *self.view.borrow_mut() = Some(self.build_view());
         } else if let Some(path) = self.pending_edit.borrow_mut().take() {
             if !self.fold_edit(&path) {
-                let files = self.snapshot();
-                let facts = self.facts_of(&files);
-                let built = View {
-                    workspace: Workspace::from_files(facts.clone()),
-                    indexes: features::FileIndexes::build(&files),
-                    references: features::ReferenceIndex::build(&files),
-                    files,
-                    facts,
-                };
-                *self.view.borrow_mut() = Some(built);
+                *self.view.borrow_mut() = Some(self.build_view());
             }
         }
         std::cell::Ref::map(self.view.borrow(), |slot| {
             slot.as_ref().expect("just built")
         })
+    }
+
+    /// Build the whole derived view, timing each phase.
+    ///
+    /// `BESTOWEN_TIMING=1` prints where the time went. The first answer on a
+    /// 120-file project is the one number a user waits on, and it measured
+    /// 100-290 ms against a 50 ms bar while `bestowen-cli index` did the same
+    /// file work in 30 -- so the phases are named rather than the total guessed
+    /// at.
+    fn build_view(&self) -> View {
+        let timing = std::env::var_os("BESTOWEN_TIMING").is_some();
+        let mut last = std::time::Instant::now();
+        let mut mark = |what: &str| {
+            if timing {
+                let took = last.elapsed();
+                eprintln!("bestowen: {what} {:.1} ms", took.as_secs_f64() * 1000.0);
+            }
+            last = std::time::Instant::now();
+        };
+        let whole = std::time::Instant::now();
+
+        let files = self.snapshot();
+        mark("parse");
+        let facts = self.facts_of(&files);
+        mark("facts");
+        let workspace = Workspace::from_files(&facts);
+        mark("workspace");
+        let indexes = features::FileIndexes::build(&files);
+        mark("indexes");
+        let references = features::ReferenceIndex::build_with(&files, &indexes);
+        mark("references");
+        if timing {
+            eprintln!(
+                "bestowen: view total {:.1} ms",
+                whole.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        View {
+            workspace,
+            indexes,
+            references,
+            files,
+            facts,
+        }
     }
 
     /// Re-derive one edited file in place.
@@ -345,12 +367,13 @@ impl Server {
         // copying them all on each keystroke cost more than the workspace
         // assembly it feeds.
         let facts = std::mem::take(&mut slot.facts);
-        slot.workspace = Workspace::from_files(facts.clone());
+        slot.workspace = Workspace::from_files(&facts);
         slot.facts = facts;
         *self.view.borrow_mut() = Some(slot);
         true
     }
 
+    /// Workspace semantic diagnostics, computed at most once per edit.
     fn all_semantic(
         &self,
         files: &[(String, String, rowan::SyntaxNode<Bestowen>)],
@@ -607,9 +630,7 @@ fn handle_request(conn: &Connection, server: &Server, request: Request) {
     let view = server.view_of();
     let files = &view.files;
     let workspace = &view.workspace;
-    if server.unpublished.replace(false) {
-        server.publish_all(conn);
-    }
+    let should_publish = server.unpublished.replace(false);
     let (path, line, column) = request_position(&params);
 
     let result: Result<Value, String> = match request.method.as_str() {
@@ -647,6 +668,14 @@ fn handle_request(conn: &Connection, server: &Server, request: Request) {
                 .sender
                 .send(Response::new_err(id, -32601, message).into());
         }
+    }
+
+    // Published *after* the reply, not before. Publishing walks the whole
+    // workspace and takes longer than answering the request does, so doing it
+    // first charged every navigation its latency to a diagnostics pass it did
+    // not ask for. The diagnostics still arrive, one message later.
+    if should_publish {
+        server.publish_all(conn, files, workspace);
     }
 }
 

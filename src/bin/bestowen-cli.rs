@@ -513,7 +513,7 @@ fn check_command(args: &[String]) -> Result<ExitCode, std::string::String> {
         ));
         trees.push((path.display().to_string(), source, parse.syntax));
     }
-    let workspace = Workspace::from_files(facts);
+    let workspace = Workspace::from_files(&facts);
     let found = semantic_diagnostics(&workspace, &trees);
 
     let level = |s: Severity| match s {

@@ -1045,21 +1045,31 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    pub fn from_files(files: Vec<(String, FileFacts)>) -> Self {
+    /// Build the workspace view from per-file facts.
+    ///
+    /// Takes a slice, not a `Vec`, because it only reads: every entry holds a
+    /// `ModuleIndex`, and callers that still needed their facts afterwards
+    /// were cloning the whole set on every build -- the same cost `fold_edit`
+    /// had already documented and avoided with `std::mem::take`.
+    pub fn from_files(files: &[(String, FileFacts)]) -> Self {
         let mut modules = Vec::new();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut structs = Vec::new();
         let mut edges = Vec::new();
         let mut def_counts = 0usize;
 
         for (path, facts) in files {
             for module in facts.index.iter().flat_map(|i| i.modules.iter()) {
-                if !modules.iter().any(|(name, _)| name == &module.name) {
+                // A set rather than a scan: the scan made this quadratic in the
+                // number of modules, which is the count that grows with the
+                // project.
+                if seen.insert(module.name.clone()) {
                     modules.push((module.name.clone(), path.clone()));
                 }
                 def_counts += module.defs.len();
             }
-            structs.extend(facts.structs.structs);
-            edges.extend(facts.imports.edges);
+            structs.extend(facts.structs.structs.iter().cloned());
+            edges.extend(facts.imports.edges.iter().cloned());
         }
 
         Workspace {
@@ -1639,11 +1649,11 @@ mod tests {
     }
 
     fn workspace_of(sources: &[(&str, &str)]) -> Workspace {
-        let files = sources
+        let files: Vec<_> = sources
             .iter()
             .map(|(path, src)| (path.to_string(), facts_for(src)))
             .collect();
-        Workspace::from_files(files)
+        Workspace::from_files(&files)
     }
 
     #[test]

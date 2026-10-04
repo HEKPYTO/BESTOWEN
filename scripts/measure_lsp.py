@@ -57,10 +57,25 @@ class Server:
             [binary, "--stdio"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
         )
         self.replies: dict[int, dict] = {}
+        self.notes: list[str] = []
         threading.Thread(target=self._read, daemon=True).start()
+        threading.Thread(target=self._read_notes, daemon=True).start()
+
+    def _read_notes(self) -> None:
+        """Collect the server's own timing lines.
+
+        `BESTOWEN_TIMING=1` makes it print where the load went, phase by phase.
+        The one number this script reports -- "first answer in N ms" -- was
+        100-290 ms against a 30 ms floor from the same binary doing the same
+        file work, and that gap had to be attributable before it could be closed.
+        """
+        for raw in self.proc.stderr:
+            line = raw.decode(errors="replace").strip()
+            if line:
+                self.notes.append(line)
 
     def _read(self) -> None:
         stream = self.proc.stdout
@@ -152,6 +167,11 @@ def main() -> int:
     parser.add_argument("--edits", type=int, default=15,
                         help="one-character edits to time after the warm queries")
     parser.add_argument("--binary", default="target/release/bestowen")
+    parser.add_argument(
+        "--phases",
+        action="store_true",
+        help="print the server's per-phase timings; needs BESTOWEN_TIMING=1 in the env",
+    )
     args = parser.parse_args()
 
     root = pathlib.Path(args.corpus)
@@ -173,6 +193,9 @@ def main() -> int:
     server.await_reply(2)
     load_ms = (time.time() - started) * 1000
     print(f"{root.name}: {len(files)} files opened, first answer in {load_ms:.0f} ms")
+    if args.phases:
+        for note in server.notes:
+            print(f"  {note}")
 
     if not args.sites:
         print("no --sites given; load only")

@@ -703,7 +703,7 @@ fn reports_the_cold_workspace_index() {
             file_facts(&parse_str(&source).syntax, &source),
         ));
     }
-    let workspace = Workspace::from_files(facts);
+    let workspace = Workspace::from_files(&facts);
     let elapsed = started.elapsed();
 
     // `module_count` is lower than the `Module` node count printed by the
@@ -767,7 +767,7 @@ fn reports_semantic_diagnostics() {
         facts.push((path.display().to_string(), file_facts(&tree, &source)));
         trees.push((path.display().to_string(), source, tree));
     }
-    let workspace = Workspace::from_files(facts);
+    let workspace = Workspace::from_files(&facts);
     // The path is kept, not discarded: a finding that names the right function
     // on the wrong line is still wrong, and that is exactly what shipped once.
     // `check --format sarif` is the consumer of this pairing.
