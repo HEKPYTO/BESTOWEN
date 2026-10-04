@@ -23,7 +23,80 @@ import threading
 import time
 
 
+def _selftest() -> int:
+    """Prove this checker can still fail.
+
+    A checker that cannot fail is worse than none: it prints a row of numbers
+    and the gate goes green whatever the engine does. Each case here drives the
+    real script end to end over a corpus built for it and asserts the exit code.
+
+    **What it does not cover**, stated so no one reads more into it than is
+    there: the two guards that make the run a verdict -- "every file still
+    answered" and "the broken file produced something". Both need a corpus that
+    actually trips them, and disabling either leaves this selftest green. What
+    is proved is that the script refuses a corpus it cannot test and passes one
+    it can.
+
+    An earlier draft also asserted "the other files still get their findings",
+    on a synthetic corpus whose second file called something undefined. That
+    premise does not hold -- the engine reports no finding for it -- so the case
+    was removed rather than tuned. The property is exercised over a real corpus
+    by `scripts/ci.sh`; what is proved here is that the checker can fail.
+    """
+    import subprocess as sp
+    import tempfile
+
+    failures = []
+    with tempfile.TemporaryDirectory() as tmp:
+        base = pathlib.Path(tmp)
+
+        one = base / "one"
+        (one / "lib").mkdir(parents=True)
+        (one / "lib" / "a.ex").write_text("defmodule A do\n  def go, do: :ok\nend\n")
+        # One file cannot demonstrate anything about the *others*, so the script
+        # refuses it rather than reporting a clean run.
+        out = sp.run([sys.executable, str(pathlib.Path(__file__)), str(one)],
+                     capture_output=True, text=True)
+        if out.returncode != 2:
+            failures.append(f"a single-file corpus exited {out.returncode}, "
+                            f"expected 2")
+
+        ok = base / "ok"
+        (ok / "lib").mkdir(parents=True)
+        (ok / "lib" / "a.ex").write_text("defmodule A do\n  def go, do: :ok\nend\n")
+        (ok / "lib" / "b.ex").write_text("defmodule B do\n  def go, do: :ok\nend\n")
+        out = sp.run([sys.executable, str(pathlib.Path(__file__)), str(ok)],
+                     capture_output=True, text=True)
+        if out.returncode != 0:
+            failures.append(f"a well-formed two-file corpus exited "
+                            f"{out.returncode}: {out.stderr.strip()[:80]}")
+        if "of 2" not in out.stdout or "answered after the break" not in out.stdout:
+            failures.append("a well-formed run did not report every file "
+                            "answering after the break")
+
+        nomod = base / "nomod"
+        (nomod / "lib").mkdir(parents=True)
+        # Neither file declares a module, so there is nothing to break and the
+        # script must refuse rather than report a clean run over a corpus it
+        # never actually damaged.
+        (nomod / "lib" / "a.ex").write_text("# no module here\n")
+        (nomod / "lib" / "b.ex").write_text("# nor here\n")
+        out = sp.run([sys.executable, str(pathlib.Path(__file__)), str(nomod)],
+                     capture_output=True, text=True)
+        if out.returncode != 2:
+            failures.append(f"a corpus with nothing to break exited "
+                            f"{out.returncode}, expected 2")
+
+    for f in failures:
+        print(f"selftest: {f}", file=sys.stderr)
+    print(f"selftest: refuses what it cannot test, passes what it can, "
+          f"{len(failures)} failed")
+    return 1 if failures else 0
+
+
 def main() -> int:
+    if sys.argv[1:2] == ["--selftest"]:
+        return _selftest()
     if len(sys.argv) != 2:
         print(__doc__, file=sys.stderr)
         return 2

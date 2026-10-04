@@ -27,20 +27,25 @@ shipped in the crate.
 
 ## Known gap: scripts with no `--selftest`
 
-Six carry a `--selftest` that runs in CI, because their logic can be exercised
-without a corpus: `recall_check`, `verify_references`, `verify_definition`,
-`compare_compiler`, `check_readme_claims` and `zero_findings`. Nine do not:
+Seven carry a `--selftest` that runs in CI, because their logic can be
+exercised without a real corpus: `recall_check`, `verify_references`,
+`verify_definition`, `compare_compiler`, `check_readme_claims`,
+`zero_findings` and `broken_project_check`. Eight do not:
 
-`bare_call_probe`, `benchmark_lsp`, `broken_project_check`, `edit_profile`,
-`measure_lsp`, `refresh_oracle_answers`, `unclosed_brackets`,
-`verify_document_symbol` and `verify_hover`.
+`bare_call_probe`, `benchmark_lsp`, `edit_profile`, `measure_lsp`,
+`qualified_call_probe`, `refresh_oracle_answers`, `unclosed_brackets`,
+`verify_document_symbol` and `verify_hover`. `qualified_call_probe` is the
+newest of these and the least covered: it does refuse an empty population
+rather than reporting a clean sweep over nothing, but nothing proves it can
+still fail.
 
 Most need a corpus to test against, which is why they are listed rather than
-fixed. `broken_project_check` and `verify_document_symbol` take a plain
-directory and could each carry one. `zero_findings` was done first because it
-guards the largest published claim, and a checker that cannot fail is worse than
-no checker: it prints a real file count beside a row of zeros and the gate goes
-green.
+fixed. `broken_project_check`'s own docstring records what its selftest does
+*not* cover: the two guards that make a run a verdict need a corpus that trips
+them, and disabling either leaves the selftest green. `zero_findings` was done
+first because it guards the largest published claim, and a checker that cannot
+fail is worse than no checker: it prints a real file count beside a row of zeros
+and the gate goes green.
 
 
 `hooks/` is not on `PATH` and git does not read it until you point it there,

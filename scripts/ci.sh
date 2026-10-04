@@ -140,6 +140,8 @@ fi
 # not missing diagnostics -- and it sat ungated while the README called the claim
 # "verified end to end".
 if [ -d "$PROJ/<example_project>" ]; then
+  step "broken_project_check --selftest" \
+    python3 scripts/broken_project_check.py --selftest
   step "broken_project_check" python3 scripts/broken_project_check.py \
     "$PROJ/<example_project>"
 else
