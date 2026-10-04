@@ -66,6 +66,35 @@ def _same(quoted, value) -> bool:
     return quoted.strip().replace(",", "").strip() == str(value)
 
 
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+def _index_defects(readme: str, root_dir=ROOT):
+    """Every path the documentation index lists has to exist.
+
+    An index naming a file nobody can open is worse than no index. Two ways it
+    can check nothing while reporting success are both failures here: no table
+    at all, and a table whose entries are not in backticks so nothing extracts.
+    """
+    out = []
+    if "| Document | Contents |" not in readme:
+        return ["the documentation index table is missing, so the claim it "
+                "makes cannot be checked"]
+    idx = readme[readme.index("| Document | Contents |"):]
+    if "\n\n" in idx:
+        idx = idx[:idx.index("\n\n")]
+    indexed = re.findall(r"`([\w./-]+\.(?:md|toml|lock))`", idx)
+    if not indexed:
+        return ["the documentation index yielded no paths, so it was not "
+                "checked; an index whose entries are not in backticks reads as "
+                "a clean pass"]
+    for target in indexed:
+        if not (root_dir / target).exists():
+            out.append(f"documentation index names {target}, which does not "
+                       f"exist")
+    return out
+
+
 def _table_defects(readme: str, where: str = "README.md"):
     """Every table row must carry the same number of cells as its header.
 
@@ -144,6 +173,32 @@ def _selftest() -> int:
                   f"{'a defect' if want_defect else 'no defect'}, got "
                   f"{'one' if got else 'none'}", file=sys.stderr)
 
+    # The documentation index must fail three ways, including the two that check
+    # nothing while looking fine.
+    import tempfile as _tf
+    with _tf.TemporaryDirectory() as tmp:
+        good = pathlib.Path(tmp) / "README.md"
+        good.write_text("x")
+        cases_index = [
+            ("an index naming a file that is gone",
+             "| Document | Contents |\n|---|---|\n| `nope.md` | a |\n",
+             True),
+            ("an index whose entries lost their backticks",
+             "| Document | Contents |\n|---|---|\n| nope.md | a |\n",
+             True),
+            ("no index table at all", "no table here\n", True),
+            ("an index naming a file that exists",
+             f"| Document | Contents |\n|---|---|\n| `{good.name}` | a |\n",
+             False),
+        ]
+        for what, text, want_defect in cases_index:
+            got = bool(_index_defects(text, pathlib.Path(tmp)))
+            if got != want_defect:
+                failed += 1
+                print(f"selftest: {what}: expected "
+                      f"{'a defect' if want_defect else 'no defect'}, got "
+                      f"{'one' if got else 'none'}", file=sys.stderr)
+
     # The claim comparison must reject a wrong figure and accept a right one,
     # with the thousands separator stripped.
     if _same("4,829", 4829) is not True:
@@ -154,8 +209,8 @@ def _selftest() -> int:
         failed += 1
         print("selftest: a wrong figure was accepted", file=sys.stderr)
 
-    print(f"selftest: {len(cases)} table shapes and 2 comparisons, "
-          f"{failed} failed")
+    print(f"selftest: {len(cases)} table shapes, 4 index cases and 2 "
+          f"comparisons, {failed} failed")
     return 1 if failed else 0
 
 
@@ -257,22 +312,9 @@ def main() -> int:
     # An index that names a file nobody can open is worse than no index, and
     # nothing else would notice -- git does not track the empty directory a
     # moved file leaves behind.
-    if "| Document | Contents |" not in readme:
-        failures.append("the documentation index table is missing, so the "
-                        "claim it makes cannot be checked")
-    idx = ""
-    if "| Document | Contents |" in readme:
-        idx = readme[readme.index("| Document | Contents |"):]
-        if "\n\n" in idx:
-            idx = idx[:idx.index("\n\n")]
-    root_dir = pathlib.Path(__file__).resolve().parent.parent
-    for m in re.finditer(r"`([\w./-]+\.(?:md|toml|lock))`", idx):
-        target = m.group(1)
-        if not (root_dir / target).exists():
-            failures.append(f"documentation index names {target}, which does "
-                            f"not exist")
+    failures.extend(_index_defects(readme, ROOT))
 
-    md = pathlib.Path(__file__).resolve().parent.parent
+    md = ROOT
     failures.extend(_table_defects(readme, "README.md"))
     for other in sorted(md.rglob("*.md")):
         if ".git" in other.parts or "target" in other.parts or "notes" in other.parts:
