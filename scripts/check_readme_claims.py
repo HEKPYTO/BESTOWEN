@@ -43,10 +43,18 @@ CHECKERS = {
     "compare_compiler", "zero_findings", "verify_definition", "verify_hover",
     "verify_document_symbol", "recall_check", "verify_references",
     "unclosed_brackets", "bare_call_probe", "check_readme_claims",
+    "broken_project_check",
 }
 
 
-WORDS = {"ten": 10,"nine": 9, "eight": 8, "ten": 10, "five": 5, "seven": 7, "four": 4}
+# Timing instruments, not gates. Both need a sites file and a quiet host, and
+# both produce a median rather than a verdict, so neither belongs in a gate that
+# must be reproducible on a loaded machine. Their README rows say so. Naming
+# them here rather than weakening the check is the point: an exemption with a
+# reason is reviewable, a missing step is invisible.
+NOT_STEPS = {"edit_profile", "measure_lsp"}
+
+WORDS = {"eleven": 11, "ten": 10,"nine": 9, "eight": 8, "ten": 10, "five": 5, "seven": 7, "four": 4}
 
 
 def _same(quoted, value) -> bool:
@@ -137,6 +145,21 @@ def main() -> int:
     if len(checkers) != len(CHECKERS):
         missing = sorted(CHECKERS - steps)
         failures.append(f"checker list: ci.sh no longer runs {missing}")
+    # The reverse, and the one that catches a script nobody wired in: any script
+    # whose docstring says it takes a corpus root has to appear as a step. Without
+    # this, a check can sit in scripts/ doing nothing while a README row calls it
+    # verified -- which is how `broken_project_check.py` went ungated.
+    scripts = pathlib.Path(__file__).resolve().parent
+    for cand in sorted(scripts.glob("*.py")):
+        if cand.name == pathlib.Path(__file__).name:
+            continue
+        if "corpus-root" not in cand.read_text():
+            continue
+        if cand.stem in NOT_STEPS:
+            continue
+        if cand.stem not in steps:
+            failures.append(f"{cand.stem}.py takes a corpus but ci.sh never runs "
+                            f"it, so nothing checks what it checks")
     claim("checker count", len(checkers),
           r"The (nine|\w+) corpus-driven checkers")
 

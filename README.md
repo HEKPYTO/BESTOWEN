@@ -157,11 +157,12 @@ with a throwaway script, and each became unreproducible when this box cleared
 
 **What runs where, because it changes what a green result means.** The
 pull-request gate is toolchain, format, clippy, `cargo test --locked` and the
-`--selftest` forms of the checkers. The ten corpus-driven checkers --
+`--selftest` forms of the checkers. The eleven corpus-driven checkers --
 `compare_compiler`, `zero_findings`, `verify_definition`, `verify_hover`,
 `verify_document_symbol`, `recall_check`, `verify_references`, `unclosed_brackets`,
-`bare_call_probe` and `check_readme_claims` -- are **not** in `.github/workflows/ci.yml` and do not
-run on a push: the runner has no `BESTOWEN_CORPUS`, so each would skip, and a
+`bare_call_probe`, `check_readme_claims` and `broken_project_check` -- are **not**
+in `.github/workflows/ci.yml` and do not run on a push: the runner has no
+`BESTOWEN_CORPUS`, so each would skip, and a
 skip is a green step that compared nothing. They run through `scripts/ci.sh`,
 which is the wider local gate and the only place the corpus figures come from.
 Every figure in the table above was produced by that script or by a committed

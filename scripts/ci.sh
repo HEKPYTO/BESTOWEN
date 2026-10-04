@@ -12,10 +12,10 @@
 # boundaries deliberately do not match: the workflow bundles the three checker
 # scripts under one named step, and this splits them so a failure names itself.
 #
-# Ten checkers are NOT mirrored there: compare_compiler, zero_findings,
+# Eleven checkers are NOT mirrored there: compare_compiler, zero_findings,
 # verify_definition, verify_hover, verify_document_symbol, recall_check,
-# verify_references, unclosed_brackets, bare_call_probe and check_readme_claims.
-# All ten need a
+# verify_references, unclosed_brackets, bare_call_probe, check_readme_claims and
+# broken_project_check. All eleven need a
 # corpus, and the runner has none -- they would skip, and a skip is a green step
 # that compared nothing. They run here and print a notice when BESTOWEN_CORPUS is
 # unset, so they are checkable before pushing rather than only after.
@@ -130,6 +130,17 @@ fi
 # documentSymbol against the file's own text: the source declares exactly which
 # symbols exist, so no oracle is needed. Every file is asked, and the walk uses
 # the engine's exclusions so the two agree on the population.
+# The product promise: one broken file must not blank out the rest of the
+# project. Nothing else covers this -- the corpus sweep counts parse failures,
+# not missing diagnostics -- and it sat ungated while the README called the claim
+# "verified end to end".
+if [ -d "$PROJ/<example_project>" ]; then
+  step "broken_project_check" python3 scripts/broken_project_check.py \
+    "$PROJ/<example_project>"
+else
+  echo "  (broken-project check: <example_project> not present, skipping)"
+fi
+
 step "verify_document_symbol" python3 scripts/verify_document_symbol.py \
   "$BESTOWEN_CORPUS"
 
