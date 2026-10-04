@@ -61,6 +61,7 @@ step "test"                cargo test --locked
 # green step comparing nothing.
 step "build (for the checkers)" cargo build --release --bin bestowen-cli --bin bestowen
 step "recall_check --selftest"   python3 scripts/recall_check.py --selftest
+step "zero_findings --selftest" python3 scripts/zero_findings.py --selftest
 # The other half of references: how many real calls did it *miss*. Both scripts
 # take ONE root -- the paths in the sites file are relative to the umbrella, so
 # handing them the colon-separated multi-root list resolves nothing and they

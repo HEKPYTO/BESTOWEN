@@ -58,7 +58,53 @@ def require_binary(path: str) -> bool:
     return False
 
 
+def _selftest() -> int:
+    """Prove this checker can still report a finding.
+
+    A checker that has lost the ability to fail is worse than no checker: it
+    prints a row of zeros next to a real file count and the gate goes green. So
+    `measure` is asked for a root that is genuinely dirty and has to find
+    something -- without that, "0 findings across 296 files" would be
+    unfalsifiable.
+    """
+    import tempfile
+
+    failures = []
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp) / "corpus"
+        (root / "lib").mkdir(parents=True)
+        (root / "lib" / "a.ex").write_text(
+            "defmodule A do\n  def go, do: :ok\nend\n")
+        files, found = measure(str(root))
+        if (files, found) != (1, 0):
+            failures.append(f"a clean root read {files} files and {found} "
+                            f"findings, expected (1, 0)")
+
+        (root / "lib" / "b.ex").write_text(
+            "defmodule B do\n  def go, do: A.absent_function(1)\nend\n")
+        files, found = measure(str(root))
+        if found != 1:
+            failures.append(f"a root with an unresolved call reported {found} "
+                            f"findings, expected 1 -- this checker can no "
+                            f"longer fail")
+
+        # -1 is the sentinel `main` turns into exit 2; a clean (0, 0) would be
+        # indistinguishable from a root the walk simply skipped.
+        files, found = measure(str(pathlib.Path(tmp) / "does-not-exist"))
+        if (files, found) != (-1, -1):
+            failures.append(f"a missing root read ({files}, {found}), "
+                            f"expected the (-1, -1) unreadable sentinel")
+
+    for f in failures:
+        print(f"selftest: {f}", file=sys.stderr)
+    print(f"selftest: clean root, a root with a real finding, a missing root, "
+          f"{len(failures)} failed")
+    return 1 if failures else 0
+
+
 def main() -> int:
+    if sys.argv[1:2] == ["--selftest"]:
+        return _selftest()
     if not require_binary("target/release/bestowen-cli"):
         return 2
     # Split on `:` here rather than relying on the shell to word-split, so this
