@@ -33,15 +33,13 @@ def _selftest() -> int:
     **What it does not cover**, stated so no one reads more into it than is
     there: the two guards that make the run a verdict -- "every file still
     answered" and "the broken file produced something". Both need a corpus that
-    actually trips them, and disabling either leaves this selftest green. What
-    is proved is that the script refuses a corpus it cannot test and passes one
-    it can.
+    trips them, and disabling either leaves this selftest green.
 
-    An earlier draft also asserted "the other files still get their findings",
-    on a synthetic corpus whose second file called something undefined. That
-    premise does not hold -- the engine reports no finding for it -- so the case
-    was removed rather than tuned. The property is exercised over a real corpus
-    by `scripts/ci.sh`; what is proved here is that the checker can fail.
+    The shape matters: the engine reports an undefined function only when the
+    module called on is one this corpus indexes. `B.missing(1)` reports;
+    a bare `missing(1)` does not, and neither does a call to a module that is
+    not here at all. A first draft used the bare form, produced no finding, and
+    looked like the script was broken.
     """
     import subprocess as sp
     import tempfile
@@ -64,7 +62,12 @@ def _selftest() -> int:
         ok = base / "ok"
         (ok / "lib").mkdir(parents=True)
         (ok / "lib" / "a.ex").write_text("defmodule A do\n  def go, do: :ok\nend\n")
-        (ok / "lib" / "b.ex").write_text("defmodule B do\n  def go, do: :ok\nend\n")
+        # `B.missing` rather than a bare `missing(1)`: the engine reports an
+        # undefined function only when the module it is called on is one this
+        # corpus indexes, so a bare call produces nothing to lose. Getting this
+        # wrong is what made the first draft of this selftest fail.
+        (ok / "lib" / "b.ex").write_text(
+            "defmodule B do\n  def go, do: B.missing(1)\nend\n")
         out = sp.run([sys.executable, str(pathlib.Path(__file__)), str(ok)],
                      capture_output=True, text=True)
         if out.returncode != 0:
@@ -73,6 +76,14 @@ def _selftest() -> int:
         if "of 2" not in out.stdout or "answered after the break" not in out.stdout:
             failures.append("a well-formed run did not report every file "
                             "answering after the break")
+        # The property the script exists for, on a corpus that can actually lose
+        # it. `B.missing/1` is a real finding before the break; if it survives the
+        # break of `a.ex`, the other files kept their findings.
+        if "other files with diagnostics: 1" not in out.stdout:
+            failures.append("the other file did not keep its finding through "
+                            "the break, or the property never ran: "
+                            + next((l.strip() for l in out.stdout.splitlines()
+                                    if "other files" in l), "<no line>"))
 
         nomod = base / "nomod"
         (nomod / "lib").mkdir(parents=True)
