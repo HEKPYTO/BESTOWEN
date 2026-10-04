@@ -184,9 +184,9 @@ file, not the two operations timed above.
 Verified locally, without publishing anything:
 
 - `cargo package` builds and **compiles the packaged tarball standalone**:
-  67 files, 689 KiB (205 KiB compressed). A crate that cannot build from its
+  83 files, 1.0 MiB (307 KiB compressed). A crate that cannot build from its
   own tarball is the commonest release failure, and it does not happen here.
-- The package carries no owner corpus. 75 tracked files, no path outside this
+- The package carries no owner corpus. 92 tracked files, no path outside this
   repository. The 9 fixture files in it are the committed 7-module differential
   fixture, which is meant to ship.
 - `Cargo.toml` declares name, version, description and `Apache-2.0`.
