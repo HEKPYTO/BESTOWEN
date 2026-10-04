@@ -91,9 +91,12 @@ def sites(root: pathlib.Path, limit: int):
             qualified += 1
             continue
         line, col = position.split(":")
-        found.append((root / rel, int(line), int(col), name, int(arity)))
+        # The cap bounds the population, not the scan: the qualified total has to
+        # come from the whole listing, or a capped run prints a share taken from
+        # a partial one -- the sample-reported-as-population trap.
         if limit and len(found) >= limit:
-            break
+            continue
+        found.append((root / rel, int(line), int(col), name, int(arity)))
     return found, qualified
 
 
@@ -113,10 +116,15 @@ def main() -> int:
         return 2
     span = "every site in the tree" if not limit else f"capped at {limit}"
     total = len(wanted) + n_qualified
-    print(f"  call sites: {total} in this tree ({len(wanted)} bare, "
-          f"{n_qualified} qualified) -- {span}, from the engine's own "
-          f"call-site scan")
-    print(f"  bare calls are {100.0 * len(wanted) / total:.1f}% of them")
+    print(f"  call sites: {n_qualified + len(wanted)} in this listing "
+          f"({len(wanted)} bare probed, {n_qualified} qualified) -- {span}, "
+          f"from the engine's own call-site scan")
+    if limit:
+        print(f"  the split is PARTIAL: {len(wanted)} bare sites were probed out "
+              f"of a listing holding {n_qualified} qualified ones, so no share is "
+              f"reported -- a cap describes the files it reached, not the tree")
+    else:
+        print(f"  bare calls are {100.0 * len(wanted) / total:.1f}% of them")
 
     proc = subprocess.Popen([BIN, "--stdio"], stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
