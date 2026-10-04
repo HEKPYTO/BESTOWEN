@@ -132,9 +132,13 @@ def main() -> int:
     args = ap.parse_args()
     if args.selftest:
         return selftest()
-    if not args.corpus or not args.ebin:
+    # `BESTOWEN_CORPUS` is a colon-separated list; only the first root has a
+    # compiled `_build` to compare against. Taking the whole string gave a path
+    # that is not a directory, and the run skipped -- which is a green step.
+    corpus = (args.corpus or "").split(":")[0] if args.corpus else ""
+    if not corpus or not args.ebin:
         ap.error("corpus and ebin are required unless --selftest is given")
-    return main_with([args.corpus, args.ebin])
+    return main_with([corpus, args.ebin])
 
 
 def main_with(argv: list[str]) -> int:

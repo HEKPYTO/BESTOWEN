@@ -48,8 +48,18 @@ step "unclosed_brackets"   python3 scripts/unclosed_brackets.py
 # must resolve to a path that is not a directory: `Path("")` is the current
 # one, which would quietly compare the index against this repository.
 step "compare_compiler --selftest" python3 scripts/compare_compiler.py --selftest
+# Only the first root is compared against a compiler: `BESTOWEN_CORPUS` is a
+# colon-separated list and `${VAR%%:*}` takes one. Passing the whole string
+# gave the script a path that is not a directory, so it skipped -- and a skip is
+# a green step, which is how a gate ends up comparing nothing.
 step "compare_compiler"    python3 scripts/compare_compiler.py \
-  "${BESTOWEN_CORPUS:-/nonexistent}" "${BESTOWEN_EBIN:-/nonexistent}"
+  "${BESTOWEN_CORPUS%%:*}" "${BESTOWEN_EBIN:-}"
+
+# Per-root diagnostics with the file count beside every number, for the same
+# reason `compare_compiler` is here rather than in CI: a root the walk skipped
+# comes back as a clean zero, and a row of zeros needs its denominator.
+step "zero_findings"       python3 scripts/zero_findings.py \
+  "${BESTOWEN_CORPUS:-/nonexistent}"
 
 echo
 if [ "$fail" -ne 0 ]; then
