@@ -53,6 +53,7 @@ def _rel(root, path):
 
 BIN = "target/release/bestowen"
 CLI = "target/release/bestowen-cli"
+QUALIFIED = [0]
 SKIP = {".git", "deps", "_build", "node_modules", ".elixir_ls", ".muse"}
 
 def sites(root: pathlib.Path, limit: int):
@@ -82,7 +83,11 @@ def sites(root: pathlib.Path, limit: int):
         # drift apart. `compare_compiler` settles it against Elixir's own
         # compiler, which is the authority.
         name, _, arity = called.rpartition("/")
+        # Counted here rather than in a separate scan, so the bare and qualified
+        # figures come from one pass over one listing. Measuring them apart is how
+        # the two denominators drifted apart in the first place.
         if "." in name:
+            QUALIFIED[0] += 1
             continue
         line, col = position.split(":")
         found.append((root / rel, int(line), int(col), name, int(arity)))
@@ -106,8 +111,11 @@ def main() -> int:
         print("no bare call sites found; nothing to probe", file=sys.stderr)
         return 2
     span = "every site in the tree" if not limit else f"capped at {limit}"
-    print(f"  bare call sites found: {len(wanted)} ({span}, from the engine's "
-          f"own call-site scan)")
+    total = len(wanted) + QUALIFIED[0]
+    print(f"  call sites: {total} in this tree ({len(wanted)} bare, "
+          f"{QUALIFIED[0]} qualified) -- {span}, from the engine's own "
+          f"call-site scan")
+    print(f"  bare calls are {100.0 * len(wanted) / total:.1f}% of them")
 
     proc = subprocess.Popen([BIN, "--stdio"], stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -245,7 +253,6 @@ def main() -> int:
             print(f"      WRONG {name!r} called at {_rel(root, path)}:{i+1} -> "
                   f"{_rel(root, target)}:{line+1} declares {got!r}")
     pct = 100.0 * resolved / len(wanted) if wanted else 0.0
-    print(f"  bare call sites: {len(wanted)} ({'all' if not limit else str(limit) + ' sampled'} in this tree)")
     print(f"  resolved to a definition of that name at that call site: {resolved} "
           f"({pct:.1f}%)")
     print(f"  answered with the wrong definition: {wrong}")
