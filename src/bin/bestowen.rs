@@ -162,10 +162,11 @@ impl Server {
         &self,
         files: &[(String, String, rowan::SyntaxNode<Bestowen>)],
     ) -> Vec<(String, bestowen::semantics::FileFacts)> {
-        files
-            .iter()
-            .map(|(path, src, tree)| (path.clone(), file_facts(tree, src)))
-            .collect()
+        // Per file and independent, so it goes across the cores. This was 14-29
+        // ms of the cold view on one core, against a `parse` phase of 0.2 ms.
+        features::per_file(files, |_, path, src, tree| {
+            (path.to_string(), file_facts(tree, src))
+        })
     }
 
     #[allow(dead_code)]

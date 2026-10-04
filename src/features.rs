@@ -44,16 +44,21 @@ pub fn per_file<R, F>(
 ) -> Vec<R>
 where
     R: Send,
-    F: Fn(&str, &str, &rowan::SyntaxNode<crate::syntax::kind::Bestowen>) -> R + Sync,
+    F: Fn(usize, &str, &str, &rowan::SyntaxNode<crate::syntax::kind::Bestowen>) -> R + Sync,
 {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     if files.len() < 2 || cores < 2 {
-        return files.iter().map(|(p, s, t)| f(p, s, t)).collect();
+        return files
+            .iter()
+            .enumerate()
+            .map(|(i, (p, s, t))| f(i, p, s, t))
+            .collect();
     }
 
-    let greens: Vec<(&str, &str, rowan::GreenNode)> = files
+    let greens: Vec<(usize, &str, &str, rowan::GreenNode)> = files
         .iter()
-        .map(|(p, s, t)| (p.as_str(), s.as_str(), t.green().to_owned()))
+        .enumerate()
+        .map(|(i, (p, s, t))| (i, p.as_str(), s.as_str(), t.green().to_owned()))
         .collect();
     let chunk = greens.len().div_ceil(cores).max(1);
 
@@ -64,10 +69,10 @@ where
                 let f = &f;
                 scope.spawn(move || {
                     part.iter()
-                        .map(|(path, src, green)| {
+                        .map(|(i, path, src, green)| {
                             let tree: rowan::SyntaxNode<crate::syntax::kind::Bestowen> =
                                 rowan::api::SyntaxNode::new_root(green.clone());
-                            f(path, src, &tree)
+                            f(*i, path, src, &tree)
                         })
                         .collect::<Vec<R>>()
                 })
@@ -354,26 +359,45 @@ impl ReferenceIndex {
         }
 
         // Pass two: bind each call site to the definition it names.
+        //
+        // Per file and independent once pass one has finished: a worker reads
+        // `pre`, `locals` and `imports` and writes only its own list, so the
+        // lists are merged here rather than under a lock. This was the last
+        // serial pass over the whole corpus on the cold path.
+        let hits: Vec<Vec<(String, String, u32, Indexed)>> =
+            per_file(files, |i, path, _src, tree| {
+                let aliases = AliasTable::from_index(&pre.indexes[i]);
+                let here = locals.get(path).cloned().unwrap_or_default();
+                let into = imports.get(path).cloned().unwrap_or_default();
+                let mut out = Vec::new();
+                for call in call_sites(tree, None, None) {
+                    let target = match call.qualifier.as_deref() {
+                        Some(q) => Some(aliases.resolve_qualified(q)),
+                        None => bare_owner(&here, &into, pre, &call.name, call.arity),
+                    };
+                    let Some(target) = target else { continue };
+                    out.push((
+                        target,
+                        call.name.clone(),
+                        call.arity,
+                        Indexed {
+                            file: path.to_string(),
+                            start: u32::from(call.range.start()),
+                            written: call.name.clone(),
+                        },
+                    ));
+                }
+                out
+            });
+
         let mut by_target: std::collections::HashMap<(String, String, u32), Vec<Indexed>> =
             std::collections::HashMap::new();
-        for (i, (path, _src, tree)) in files.iter().enumerate() {
-            let aliases = AliasTable::from_index(&pre.indexes[i]);
-            let here = locals.get(path).cloned().unwrap_or_default();
-            let into = imports.get(path).cloned().unwrap_or_default();
-            for call in call_sites(tree, None, None) {
-                let target = match call.qualifier.as_deref() {
-                    Some(q) => Some(aliases.resolve_qualified(q)),
-                    None => bare_owner(&here, &into, pre, &call.name, call.arity),
-                };
-                let Some(target) = target else { continue };
+        for file_hits in hits {
+            for (target, name, arity, hit) in file_hits {
                 by_target
-                    .entry((target, call.name.clone(), call.arity))
+                    .entry((target, name, arity))
                     .or_default()
-                    .push(Indexed {
-                        file: path.clone(),
-                        start: u32::from(call.range.start()),
-                        written: call.name.clone(),
-                    });
+                    .push(hit);
             }
         }
 
@@ -1406,7 +1430,7 @@ impl FileIndexes {
         // `module_index` is per-file and independent, so it goes across the
         // cores. `by_tree` is still filled serially: it is keyed by node
         // address, which needs the tree this function is holding.
-        let indexes = per_file(files, |_, src, tree| module_index(tree, src));
+        let indexes = per_file(files, |_, _, src, tree| module_index(tree, src));
         let mut by_tree = std::collections::HashMap::with_capacity(files.len());
         for (i, (_, _, tree)) in files.iter().enumerate() {
             by_tree.insert(tree_key(tree), i);
@@ -1657,8 +1681,9 @@ mod tests {
             })
             .collect();
 
-        let parallel: Vec<_> =
-            per_file(&files, |_, src, tree| module_index(tree, src).modules.len());
+        let parallel: Vec<_> = per_file(&files, |_, _, src, tree| {
+            module_index(tree, src).modules.len()
+        });
         let serial: Vec<_> = files
             .iter()
             .map(|(_, src, tree)| module_index(tree, src).modules.len())
