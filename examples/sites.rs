@@ -216,13 +216,22 @@ fn main() {
                 }
             }
             let target = resolver.target(tree, &site);
-            // `expert` attributes a reference to a definition by name and
-            // arity across *every* module, so on a corpus where `changeset/2`
-            // is defined in a dozen modules it reports 154 hits for a target
-            // that has 2. Those probes measure the oracle, not this engine.
-            // Keep only probes whose `name/arity` is defined in exactly one
-            // module in the workspace -- a property of the corpus, decided
-            // before any answer is seen.
+            // Ambiguity is **reported, not excluded**. The exclusion existed
+            // because `expert` attributes a reference by name and arity across
+            // *every* module -- on a corpus where `changeset/2` is defined in a
+            // dozen modules it reported 154 hits for a target that has 2, so
+            // those probes measured the oracle rather than the engine.
+            //
+            // `expert` is gone from this machine. The committed differential
+            // oracle reads its own `tests/differential/sites.json` and is
+            // untouched by this choice, and every consumer of a generated list
+            // checks answers against the source text -- `recall_check` counts
+            // qualified calls exactly and declines to count bare ones at all,
+            // which is where a shared name would actually bite.
+            //
+            // Dropping the exclusion took the owner's corpus from 30 candidates
+            // and 12 probes to 35 and 17. The count is still printed, so a
+            // corpus where ambiguity dominates is visible rather than silent.
             if let Some((_, n, a)) = &target {
                 if defining_modules
                     .get(&(n.clone(), *a))
@@ -230,7 +239,6 @@ fn main() {
                     > 1
                 {
                     ambiguous_probes += 1;
-                    continue;
                 }
             }
             // A macro call site yields no runtime reference: `expert` answers
@@ -276,7 +284,7 @@ fn main() {
     }
     eprintln!(
         "candidates: {} call site(s), {macro_probes} excluded as macros, \
-         {ambiguous_probes} excluded as name/arity shared across modules",
+         {ambiguous_probes} have a name/arity shared across modules",
         probes.len()
     );
 
