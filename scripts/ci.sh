@@ -12,9 +12,10 @@
 # boundaries deliberately do not match: the workflow bundles the three checker
 # scripts under one named step, and this splits them so a failure names itself.
 #
-# Nine checkers are NOT mirrored there: compare_compiler, zero_findings,
+# Ten checkers are NOT mirrored there: compare_compiler, zero_findings,
 # verify_definition, verify_hover, verify_document_symbol, recall_check,
-# verify_references, unclosed_brackets and bare_call_probe. All nine need a
+# verify_references, unclosed_brackets, bare_call_probe and check_readme_claims.
+# All ten need a
 # corpus, and the runner has none -- they would skip, and a skip is a green step
 # that compared nothing. They run here and print a notice when BESTOWEN_CORPUS is
 # unset, so they are checkable before pushing rather than only after.
@@ -103,18 +104,27 @@ step "verify_definition"   python3 scripts/verify_definition.py \
 step "verify_hover"        python3 scripts/verify_hover.py \
   "$BESTOWEN_CORPUS" "$BESTOWEN_SITES"
 
-# Bare-call navigation: the call form that is 91% of this app's call sites, and
-# the one every other corpus figure on this page does not cover. Fails if a bare
-# call answers with a definition of some other name. Skips when unset.
+# Bare-call navigation over every root, and then the README's own figures checked
+# against the engine. Fails if a bare call answers with a definition of some other
+# name, and fails if a figure the README quotes no longer matches what the engine
+# reports. Skips when unset.
 PROJ="${HOME}/<projects>"
+ROOTS=()
 for bare_probe in "$PROJ/<example_project>/apps/engine" "$PROJ/example" \
                   "$PROJ/example_optimized_backup" "$PROJ/EXAMPLE_SOLVER" \
                   "$PROJ/example_server_ping" "$PROJ/EXAMPLE_CLOUDS/controller" \
                   "$PROJ/example/pheonix"; do
   [ -d "$bare_probe" ] || continue
+  ROOTS+=("$bare_probe")
   step "bare_call_probe ${bare_probe##*/}" \
     python3 scripts/bare_call_probe.py "$bare_probe"
 done
+if [ "${#ROOTS[@]}" -gt 0 ]; then
+  step "check_readme_claims" \
+    python3 scripts/check_readme_claims.py "$(IFS=:; echo "${ROOTS[*]}")"
+else
+  echo "  (README claims: no corpus roots on this machine, skipping)"
+fi
 
 # documentSymbol against the file's own text: the source declares exactly which
 # symbols exist, so no oracle is needed. Every file is asked, and the walk uses
