@@ -18,6 +18,13 @@ It checks *counts the engine derives*, not timings and not historical figures.
 A row marked as taken on a corpus that no longer exists is deliberately left
 alone: restating it would be the error, not the fix.
 
+One population is deliberately not covered. The `documentSymbol` row quotes the
+owner's `<example_project>` umbrella alone (120 files) while the figures above are summed
+over the seven roots, and those are different walks -- the umbrella contains
+`apps/engine` among other things. Checking both would mean giving this script a
+second, differently-shaped input, which is more machinery than one number earns;
+that row is reproducible with `verify_document_symbol.py <umbrella>` and says so.
+
 Exits non-zero when the README and the engine disagree, or when no corpus is
 given -- an empty check is not a pass.
 """
