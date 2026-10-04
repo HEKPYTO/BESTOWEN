@@ -155,50 +155,130 @@ def main() -> int:
     print(f"  answered with the wrong definition: {wrong}")
     print(f"  no answer: {unresolved}  (names absent from the workspace: guards, "
           "Kernel, stdlib -- correctly nothing to resolve to)")
-    # Closed loop. `definition` and `references` answer different questions, so
-    # a site resolving does not by itself prove the site is findable: `references`
+    # Closed loop. `definition` and `references` answer different questions, so a
+    # site resolving does not by itself prove the site is findable: `references`
     # asks "does this bare call mean module M", `definition` asks "what is this
-    # bare call". Their bare rules are separate code paths, and a site can resolve
-    # and still be missing from the reference list. So take every site that
-    # resolved, ask `references` on the position it resolved to, and require the
-    # site itself to come back.
-    targets = {}
+    # bare call", and their bare rules are separate code paths.
+    #
+    # Checking that `references` returns the site it was asked about proves
+    # nothing -- it echoes the cursor's own call. The test that has power asks at
+    # one site of a function and requires a *different* site of the same function
+    # to come back. That is the recall direction, and it is the only way to tell a
+    # real index from one that simply agrees with the position it was handed.
+    # Grouped by name *and arity*, because that is what `references` matches on.
+    # Keying on the definition alone put `defp f(a, b \\ 1)` -- which defines
+    # `f/1` and `f/2` -- in one bucket, so asking at an `f/1` site could never
+    # return its `f/2` siblings and every defaulted function read as a miss.
+    def arity_at(path: pathlib.Path, line: int, col: int, name: str):
+        text = path.read_text(errors="replace").splitlines()
+        if not (0 <= line < len(text)):
+            return 0
+        rest = text[line][col:]
+        open_i = rest.find("(")
+        if open_i < 0:
+            return 0
+        depth = 0
+        commas = 0
+        seen = False
+        for ch in rest[open_i:]:
+            if ch in "([{<":
+                depth += 1
+                if depth == 1 and ch == "(":
+                    continue
+                seen = True
+            elif ch in ")]}>":
+                depth -= 1
+                if depth == 0:
+                    break
+            elif ch == "," and depth == 1:
+                commas += 1
+            elif depth >= 1:
+                seen = True
+        return commas + 1 if seen else 0
+
+    groups = {}
     for n, (path, i, col, name) in enumerate(wanted):
         result = (replies.get(100 + n) or {}).get("result")
-        if result:
-            targets[n] = result
-    returned = {}
-    for n, result in targets.items():
-        path, i, col, _name = wanted[n]
-        # Asked at the *call site*, which is where an editor sends it and what
-        # `site_under` accepts. Asking at the definition returns nothing today --
-        # a documented support gap, not a regression, and measuring it here
-        # would only report a known limitation as a fresh defect.
-        send({"jsonrpc": "2.0", "id": 5000 + n, "method": "textDocument/references",
+        if not result:
+            continue
+        key = (result.get("uri") or result.get("targetUri") or "",
+               (result.get("range") or {}).get("start", {}).get("line"),
+               name, arity_at(path, i, col, name))
+        groups.setdefault(key, []).append((n, path, i, col))
+
+    # `references` decides `local_module || imported` against the workspace, so a
+    # site in a file that was never opened cannot be attributed and comes back
+    # missing. Opening only the sampled files made this look like a recall gap
+    # when it was a harness. Open everything first, then ask.
+    opened = set()
+    for path in sorted(root.rglob("*.ex")):
+        if any(pp in SKIP or pp.endswith("worktrees") for pp in path.parts):
+            continue
+        opened.add(path)
+        send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
+            "textDocument": {"uri": path.as_uri(), "languageId": "elixir",
+                             "version": 1,
+                             "text": path.read_text(errors="replace")}}})
+    deadline_open = time.time() + 120
+    while time.time() < deadline_open:
+        time.sleep(0.2)
+        if len(replies) >= len(wanted) + 1:
+            break
+    print(f"  workspace opened for the references phase: {len(opened)} files")
+
+    multi = {k: v for k, v in groups.items() if len(v) > 1}
+    if not multi:
+        print("  closed loop: no function has two bare call sites in the sample, "
+              "so it has no power to fail -- skipped")
+        print("  Not a parity figure: without `expert` there is nothing to compare "
+              "against.")
+        return 1 if wrong else 0
+
+    probe_n = {}
+    for key, members in multi.items():
+        first = members[0]
+        probe_n[first[0]] = key
+        path, i, col = first[1], first[2], first[3]
+        send({"jsonrpc": "2.0", "id": 5000 + first[0], "method": "textDocument/references",
               "params": {"textDocument": {"uri": path.as_uri()},
                          "position": {"line": i, "character": col},
                          "context": {"includeDeclaration": False}}})
-    proc2_deadline = time.time() + 180
-    while len(replies) < len(targets) + len(wanted) + 1 and time.time() < proc2_deadline:
+    deadline2 = time.time() + 180
+    while len(replies) < len(probe_n) + len(wanted) + 1 and time.time() < deadline2:
         time.sleep(0.01)
     time.sleep(0.3)
     proc.kill()
-    for n in targets:
-        path, i, col, _name = wanted[n]
+
+    cross = 0
+    singles = 0
+    for n, key in probe_n.items():
         result = (replies.get(5000 + n) or {}).get("result") or []
+        # Tracked to the column, not the line: `wait_of(gv), wait_of(tv)` is two
+        # sites on one line, and keying on the line made the probe site and its
+        # sibling indistinguishable -- subtracting the probe emptied the set and
+        # every such function read as a miss.
+        here = (wanted[n][0].as_posix(), wanted[n][1], wanted[n][3])
+        others = {(q.as_posix(), i, c) for _n2, q, i, c in multi[key]} - {here}
+        seen = set()
         for r in result:
-            loc = r.get("range") or r
             uri = r.get("uri") or r.get("targetUri") or ""
-            if uri.rstrip("/") == path.as_uri().rstrip("/") and loc.get("start", {}).get("line") == i:
-                returned[n] = True
-                break
-    missed = len(targets) - len(returned)
-    pct2 = 100.0 * len(returned) / len(targets) if targets else 0.0
-    print(f"  of those, found again by `references` on its own target: "
-          f"{len(returned)} ({pct2:.1f}%), missed {missed}")
+            st = (r.get("range") or r).get("start", {})
+            seen.add((pathlib.Path(uri.replace("file://", "")).as_posix(),
+                      st.get("line"), st.get("character")))
+        if others & seen:
+            cross += 1
+        else:
+            singles += 1
+            print(f"      MISS {key[2]} @ {pathlib.Path(key[0]).name}:{key[1]+1} "
+                  f"-- {len(multi[key])} bare sites, none of the others returned")
+    pct3 = 100.0 * cross / len(probe_n) if probe_n else 0.0
+    print(f"  closed loop: functions with 2+ bare sites: {len(multi)}; "
+          f"`references` at one site also returned another site of the same "
+          f"function: {cross} ({pct3:.1f}%), returned only itself or nothing: "
+          f"{singles}")
     print("  Not a parity figure: without `expert` there is nothing to compare "
           "against.")
-    return 1 if (wrong or missed) else 0
+    return 1 if (wrong or singles) else 0
 
 
 if __name__ == "__main__":
