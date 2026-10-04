@@ -285,6 +285,10 @@ def main() -> int:
                              capture_output=True, text=True).stdout
         claim("<example_project> umbrella", json.loads(out)["files"],
               r"([\d,]+) files, 71-89 ms")
+    claim("qualified call sites", qualified,
+          r"of ([\d,]+) qualified call sites")
+    claim("qualified share", f"{100.0 * qualified / (bare + qualified):.0f}",
+          r"\| Qualified calls, (\d+)% of all call sites \|")
     claim("bare share", f"{100.0 * bare / (bare + qualified):.0f}",
           r"\| Bare calls, (\d+)% of all call sites \|")
     if len(checkers) != len(CHECKERS):
