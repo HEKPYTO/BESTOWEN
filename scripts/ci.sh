@@ -161,13 +161,19 @@ step "zero_findings"       python3 scripts/zero_findings.py \
 # Goto-definition, verified against the source text at the position the engine
 # returns: a definition must really declare the name that was asked about.
 step "verify_definition --selftest" python3 scripts/verify_definition.py --selftest
-step "verify_definition"   python3 scripts/verify_definition.py \
-  "$BESTOWEN_CORPUS" "$BESTOWEN_SITES"
-
-# Hover, checked the same way: the card must name the function and arity the
-# probe asked about. The fourth feature, and the last with no corpus-level check.
-step "verify_hover"        python3 scripts/verify_hover.py \
-  "$BESTOWEN_CORPUS" "$BESTOWEN_SITES"
+# Guarded here as well as inside the scripts. The scripts' own `is_file()` checks
+# make them skip cleanly, which is right when called directly but wrong here: the
+# gate would print "verify_definition   ok" for a run that checked nothing, which
+# is the vacuous-green hazard this script keeps warning about. A skip must read
+# as a skip in the gate's own output.
+if [ -n "${BESTOWEN_SITES:-}" ]; then
+  step "verify_definition"   python3 scripts/verify_definition.py \
+    "$BESTOWEN_CORPUS" "$BESTOWEN_SITES"
+  step "verify_hover"        python3 scripts/verify_hover.py \
+    "$BESTOWEN_CORPUS" "$BESTOWEN_SITES"
+else
+  echo "  (verify_definition, verify_hover: no sites file, skipped -- not checked)"
+fi
 
 # Bare-call navigation over every root, and then the README's own figures checked
 # against the engine. Fails if a bare call answers with a definition of some other
@@ -175,10 +181,8 @@ step "verify_hover"        python3 scripts/verify_hover.py \
 # reports. Skips when unset.
 PROJ="${HOME}/<projects>"
 ROOTS=()
-for bare_probe in "$PROJ/<example_project>/apps/engine" "$PROJ/example" \
-                  "$PROJ/example_optimized_backup" "$PROJ/EXAMPLE_SOLVER" \
-                  "$PROJ/example_server_ping" "$PROJ/EXAMPLE_CLOUDS/controller" \
-                  "$PROJ/example/pheonix"; do
+IFS=':' read -r -a _probe_roots <<< "$BESTOWEN_CORPUS"
+for bare_probe in "${_probe_roots[@]}"; do
   [ -d "$bare_probe" ] || continue
   ROOTS+=("$bare_probe")
   step "bare_call_probe ${bare_probe##*/}" \

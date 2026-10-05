@@ -271,8 +271,12 @@ def main() -> int:
             failures.append(f"{label}: README says {found.group(1)}, "
                             f"the engine reports {value}")
 
+    # "eight", not a wildcard: the root count is part of the claim. Left as
+    # `\w+` it would keep passing after the corpus changed and the prose did
+    # not, which is the rot this checker exists to catch. A root set that moves
+    # now breaks the check, on purpose.
     claim("corpus file count", files,
-          r"across ([\d,]+) files in seven projects")
+          r"across ([\d,]+) files in eight projects")
     # The parse-error row quotes the corpus size in its own words, on a different
     # row from the one above. Two rows holding the same figure is exactly how a
     # document ends up contradicting itself, and it costs nothing to check: the
