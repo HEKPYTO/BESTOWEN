@@ -1444,6 +1444,14 @@ pub struct FileIndexes {
         String,
         std::collections::HashMap<String, std::collections::HashSet<u32>>,
     >,
+    /// The same, restricted to definitions another module may call. `defines`
+    /// answers "does M define this", which is not the same question when the
+    /// caller sits outside M: `Helper.secret/1` is a `defp`, and calling it from
+    /// `Caller` does not compile.
+    exports: std::collections::HashMap<
+        String,
+        std::collections::HashMap<String, std::collections::HashSet<u32>>,
+    >,
     /// The modules each file declared, so a replace can drop the old ones.
     by_file: Vec<Vec<(String, String, u32)>>,
 }
@@ -1541,6 +1549,14 @@ impl FileIndexes {
             .is_some_and(|arities| arities.contains(&arity))
     }
 
+    /// Whether `module` defines `name/arity` *and* another module may call it.
+    pub fn exports(&self, module: &str, name: &str, arity: u32) -> bool {
+        self.exports
+            .get(module)
+            .and_then(|names| names.get(name))
+            .is_some_and(|arities| arities.contains(&arity))
+    }
+
     pub fn build(
         files: &[(
             String,
@@ -1560,6 +1576,7 @@ impl FileIndexes {
             indexes,
             by_tree,
             defines: std::collections::HashMap::new(),
+            exports: std::collections::HashMap::new(),
             by_file: Vec::new(),
         };
         file.rebuild_defines();
@@ -1568,13 +1585,18 @@ impl FileIndexes {
 
     fn rebuild_defines(&mut self) {
         self.defines.clear();
+        self.exports.clear();
         self.by_file.clear();
         for index in &self.indexes {
             let mut mine = Vec::new();
             for module in &index.modules {
                 let names = self.defines.entry(module.name.clone()).or_default();
+                let open = self.exports.entry(module.name.clone()).or_default();
                 for def in &module.defs {
                     names.entry(def.name.clone()).or_default().insert(def.arity);
+                    if def.kind.is_exported() {
+                        open.entry(def.name.clone()).or_default().insert(def.arity);
+                    }
                     mine.push((module.name.clone(), def.name.clone(), def.arity));
                 }
             }
@@ -1661,8 +1683,18 @@ impl<'a> Resolver<'a> {
         let &i = self.pre.by_tree.get(&tree_key(from))?;
         let path = &self.files[i].0;
         let caller = self.caller_index(path)?;
+        let enclosing = crate::semantics::nearest_module_of(site.range, caller);
         for module in candidate_modules(caller, site) {
-            if self.pre.defines(&module, &site.name, site.arity) {
+            // From inside the module, a `defp` is a fine answer. From outside it
+            // is not: `Helper.secret/1` called as `Helper.secret(1)` from
+            // `Caller` does not compile, so offering it is a definition the
+            // reader cannot use and the code they are looking at cannot express.
+            let reachable = if Some(&module) == enclosing.as_ref() {
+                self.pre.defines(&module, &site.name, site.arity)
+            } else {
+                self.pre.exports(&module, &site.name, site.arity)
+            };
+            if reachable {
                 return Some((module, site.name.clone(), site.arity));
             }
         }
@@ -2480,6 +2512,65 @@ mod tests {
     /// `M3.UtpSeed`'s **private** `accept_loop/2`, which Elixir does not allow.
     /// Narrowing only `references` made the two features disagree, so the rule has
     /// to land in both or neither.
+    /// A `defp` in another module is not a goto target.
+    ///
+    /// `defines` answers "does M define this", which is the wrong question when
+    /// the caller sits outside M: `Helper.secret/1` is private, so
+    /// `Helper.secret(1)` from `Caller` does not compile. Resolving it anyway
+    /// offers the reader a definition they cannot reach from the code they are
+    /// looking at. The same call *inside* Helper is a fine answer, and stays one.
+    #[test]
+    fn a_private_definition_in_another_module_is_not_a_target() {
+        let helper = "defmodule Helper do\n  defp secret(x), do: x\n  def open(x), do: x\nend\n";
+        let caller = "defmodule Caller do\n  alias Helper\n  def go, do: Helper.secret(1)\n  def two, do: Helper.open(1)\nend\n";
+        let files = vec![
+            (
+                "helper.ex".to_string(),
+                helper.to_string(),
+                parse_str(helper).syntax,
+            ),
+            (
+                "caller.ex".to_string(),
+                caller.to_string(),
+                parse_str(caller).syntax,
+            ),
+        ];
+        let pre = FileIndexes::build(&files);
+        let tree = &files[1].2;
+        let at = |needle: &str| {
+            let off = caller.find(needle).unwrap() as u32 + "Helper.".len() as u32;
+            site_under(tree, off).expect("a call site")
+        };
+
+        assert_eq!(
+            Resolver::with_indexes(&files, &pre).target(tree, &at("Helper.secret")),
+            None,
+            "a defp in another module is not reachable"
+        );
+        assert_eq!(
+            Resolver::with_indexes(&files, &pre).target(tree, &at("Helper.open")),
+            Some(("Helper".to_string(), "open".to_string(), 1)),
+            "a def in another module still resolves"
+        );
+
+        // From inside its own module the same private function is reachable, so
+        // this is a visibility gate and not a blanket "skip defp".
+        let inner = "defmodule Caller do\n  defp mine(x), do: x\n  def go(x), do: mine(x)\nend\n";
+        let own = vec![(
+            "caller.ex".to_string(),
+            inner.to_string(),
+            parse_str(inner).syntax,
+        )];
+        let pre = FileIndexes::build(&own);
+        let off = inner.rfind("mine(x)").unwrap() as u32;
+        assert_eq!(
+            Resolver::with_indexes(&own, &pre)
+                .target(&own[0].2, &site_under(&own[0].2, off).expect("a call site")),
+            Some(("Caller".to_string(), "mine".to_string(), 1)),
+            "a defp in the calling module is still the answer"
+        );
+    }
+
     #[test]
     fn a_bare_call_is_resolved_in_its_own_module_not_the_first_in_the_file() {
         let helper = "defmodule Helper do\n  def shared(x), do: x\nend\n";
