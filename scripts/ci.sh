@@ -33,7 +33,25 @@ cd "$(dirname "$0")/.." || exit 2
 # reference to an unset corpus variable aborts the whole gate, and that has now
 # happened on two different steps; a third would have been a red gate for
 # everyone running without a corpus. The scripts themselves skip with a notice.
-BESTOWEN_CORPUS="${BESTOWEN_CORPUS:-}"
+# The root set is committed here rather than left to whatever the caller typed
+# this session. It drifted: a gate sweeping 296 of the 357 files the inventory
+# of record lists produced output identical to one sweeping all of them, so a
+# missing root was invisible. Roots absent from disk are dropped with a message
+# instead of being passed as paths that do not exist -- `example_test` (30 files
+# in the inventory) is one of them here, and the gate says so rather than
+# letting the total silently stand in for 357.
+PROJ="${HOME}/<projects>"
+_roots=""
+for _r in <example_project>/apps/engine example example_optimized_backup EXAMPLE_SOLVER \
+          example_server_ping EXAMPLE_CLOUDS/controller example/pheonix EXAMPLE-ENGINE; do
+  if [ -d "$PROJ/$_r" ]; then
+    _roots="${_roots:+$_roots:}$PROJ/$_r"
+  else
+    echo "  (inventory root not on disk, not counted: $_r)"
+  fi
+done
+echo "  corpus roots: $(printf '%s' "$_roots" | tr ':' '\n' | grep -c .) of 9 in the inventory"
+BESTOWEN_CORPUS="${BESTOWEN_CORPUS:-$_roots}"
 BESTOWEN_EBIN="${BESTOWEN_EBIN:-}"
 BESTOWEN_SITES="${BESTOWEN_SITES:-}"
 
@@ -83,12 +101,17 @@ else
   echo "  (roadmap 0.9 injected-error test: no corpus set, skipping)"
 fi
 
+# A sites file generated against a different root makes every check that reads it
+# fail on a probe set the corpus does not contain -- FAILED lines that read like a
+# regression and are nothing of the kind. It has happened twice. The generator
+# records the corpus name, so the mismatch is checkable for free.
+#
+# This deliberately sits ABOVE every sites-reading step rather than inside the
+# block below. `verify_definition` and `verify_hover` also take the sites file,
+# and when this check lived inside that block they failed with no explanation --
+# two of the four steps the guard was written for went unchecked.
 if [ -n "${BESTOWEN_SITES:-}" ] && [ -n "${BESTOWEN_CORPUS:-}" ]; then
   refs_root="${BESTOWEN_CORPUS%%:*}"
-  # A sites file generated against a different root makes all four checks below
-  # fail on a probe set the corpus does not contain -- four FAILED lines that read
-  # like a regression and are nothing of the kind. It has happened twice. The
-  # generator records the corpus name, so the mismatch is checkable for free.
   sites_corpus=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("corpus",""))' \
     "$BESTOWEN_SITES")
   refs_name=$(basename "$refs_root")
@@ -99,6 +122,10 @@ if [ -n "${BESTOWEN_SITES:-}" ] && [ -n "${BESTOWEN_CORPUS:-}" ]; then
       "--probes 60 --out $BESTOWEN_SITES" >&2
     exit 1
   fi
+fi
+
+if [ -n "${BESTOWEN_SITES:-}" ] && [ -n "${BESTOWEN_CORPUS:-}" ]; then
+  refs_root="${BESTOWEN_CORPUS%%:*}"
   step "recall_check (corpus)"   python3 scripts/recall_check.py \
     "$refs_root" "$BESTOWEN_SITES"
   step "verify_references (corpus)" python3 scripts/verify_references.py \
