@@ -321,12 +321,6 @@ impl<'a> Parser<'a> {
             })
     }
 
-    /// True for `defmacro @expr` -- a definition named after a module
-    /// attribute, which is how `Kernel` declares `@`.
-    fn at_attribute_name(&self) -> bool {
-        self.at(At) && matches!(self.kind_at(1), Identifier | LCurly | LBracket)
-    }
-
     // ---- emission -----------------------------------------------------
 
     /// Write every not-yet-written token before the current one, so trivia is
