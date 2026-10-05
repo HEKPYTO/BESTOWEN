@@ -39,9 +39,23 @@ exercised without a real corpus: `recall_check`, `verify_references`,
 
 `elixir_parse_oracle` cannot run in CI: it needs `elixir` on `PATH`, and a step
 that compares nothing because a tool is missing is the failure it exists to
-catch. It is in `NOT_STEPS` for that reason. Run it yourself -- it is the only
-check that can say this parser and Elixir's agree, and its mutation test is
-recorded in `HANDOFF.md`. `qualified_call_probe` is the
+catch. It is in `NOT_STEPS` for that reason.
+
+**Prove it can still fail.** A check that has never failed is not evidence.
+Revert the parser to its pre-`defmodule` state and run it:
+
+```bash
+PRE=$(git log --format='%H^' --grep='defmodule takes an evaluated' | head -1)
+git checkout "$PRE" -- src/syntax/parser.rs
+python3 scripts/elixir_parse_oracle.py    # exits 1, names kernel_test.exs
+git checkout HEAD -- src/syntax/parser.rs && cargo build --release
+```
+
+**Resolve the commit by subject, never by count.** Two separate versions of
+this control restored the *fixed* parser and reported a pass, because
+`HEAD~1`, `HEAD~2` and `HEAD~3` were all docs or test commits sitting on top of
+the fix. A control that passes for the wrong reason is worse than no control: it
+looks like evidence. `qualified_call_probe` is the
 newest of these and the least covered: it does refuse an empty population
 rather than reporting a clean sweep over nothing, but nothing proves it can
 still fail.
