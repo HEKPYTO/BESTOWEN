@@ -550,11 +550,17 @@ impl<'a> Parser<'a> {
             // one, and the alias gate stays for them.
             let names_protocol_by_expression = p.text() == "defimpl";
             p.bump(); // defmodule / defprotocol / defimpl
-                      // The name must be an alias. `defmodule ((( A do` was accepted
-                      // silently -- `(((A))` is a well-formed parenthesised term, so the
-                      // expression rule swallowed a file that does not compile and
-                      // reported nothing for it. Elixir requires a module name here.
-            if !names_protocol_by_expression && !p.at(Alias) && !p.at(Do) && !p.at_eof() {
+                      // The name must be a module name, and an alias is the usual one. A
+                      // bare identifier is the other legal form: `defmodule name do` and
+                      // `defmodule config.test do` name the module from a runtime value,
+                      // and Livebook's own `runtime/evaluator/doctests.ex` writes both.
+                      // What stays rejected is an arbitrary expression -- `defmodule (((
+                      // A do` was accepted silently, because `(((A))` is a well-formed
+                      // parenthesised term, so the expression rule swallowed a file that
+                      // does not compile and reported nothing for it. A `(` is neither an
+                      // alias nor an identifier, so that guard still holds.
+            let names_module_by_value = names_protocol_by_expression || p.at(Identifier);
+            if !names_module_by_value && !p.at(Alias) && !p.at(Do) && !p.at_eof() {
                 p.recover("a module name");
             } else if !p.at(Do) && !p.at_eof() {
                 p.parse_expr(0);
