@@ -1325,7 +1325,23 @@ impl<'a> Parser<'a> {
             if self.at_kw_key() {
                 self.parse_kw_pair();
             } else {
+                let cp = self.builder.checkpoint();
+                let emitted = self.emitted;
                 self.parse_expr(0);
+                // `[%{}: 1]` -- a map literal used as a keyword key. Every other
+                // key form has a token that absorbs the colon, so nothing else
+                // reaches here; a map has no room for it and the colon arrives
+                // on its own. Elixir accepts this, so the pair is built here.
+                if self.at(Colon) {
+                    self.bump();
+                    if self.can_start_value() {
+                        self.parse_expr(0);
+                    }
+                    if self.emitted > emitted {
+                        self.builder.start_node_at(cp, RowKind(KeywordPair as u16));
+                        self.builder.finish_node();
+                    }
+                }
             }
             if self.at(Comma) {
                 self.bump();

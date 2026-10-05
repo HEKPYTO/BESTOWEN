@@ -572,8 +572,13 @@ impl<'a> Lexer<'a> {
                     .rev()
                     .find(|&n| classify_operator(&run[..n]).is_some());
                 let Some(mut width) = width else {
-                    self.error(start, "invalid atom literal");
-                    return Error;
+                    // The `:` is consumed and nothing that can start an atom
+                    // name follows, so it is not an atom. Normally the colon
+                    // would have ridden inside the token before it; a map
+                    // literal has no room for it, which is `[%{}: 1]`. Elixir
+                    // accepts that, and reporting "invalid atom literal" here
+                    // made the file unparseable.
+                    return Colon;
                 };
                 // `:<<>>` is one atom. No operator table has it -- the longest
                 // classifying prefix of `<<>>` is `<<>` -- so without this the

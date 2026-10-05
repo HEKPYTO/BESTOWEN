@@ -98,6 +98,12 @@ pub enum SyntaxKind {
     RBracket,
     LCurly,
     RCurly,
+    /// A `:` that is not an atom and not part of `::`. It survives only where
+    /// no token precedes it that could absorb it -- a keyword colon rides inside
+    /// the identifier or atom before it -- which is exactly `[%{}: 1]`, a map
+    /// literal used as a keyword key. Elixir accepts that; without this the
+    /// lexer read the `:` as an atom opener and reported "invalid atom literal".
+    Colon,
     LBitstring, // <<
     RBitstring, // >>
     Percent,    // %
@@ -224,6 +230,7 @@ pub const TOKENS: &[SyntaxKind] = &[
     RBracket,
     LCurly,
     RCurly,
+    Colon,
     LBitstring,
     RBitstring,
     Percent,
