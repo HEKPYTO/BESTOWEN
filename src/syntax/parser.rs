@@ -270,6 +270,12 @@ impl<'a> Parser<'a> {
             // that as a definition invented a `def` function the source never
             // declares.
             && self.kind_at(1) != InMatch
+            // `def = {:def, [], [...]}` binds a variable named `def`. The
+            // `<-` case above is the same mistake in a comprehension; `=` is
+            // the plain one, and `ex_unit/lib/ex_unit/case.ex` writes it while
+            // building the AST for a definition. Reading it as a declaration
+            // dropped the whole right-hand side and every `end` after it.
+            && self.kind_at(1) != Match
             // `defguard(args, expr, caller)` and `defdelegate(Kernel, :erlang)`
             // are *calls* to the macro, not declarations. A parenthesis does
             // not by itself decide it: `defmacro (..) do` declares
