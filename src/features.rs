@@ -358,47 +358,28 @@ impl ReferenceIndex {
         )],
         pre: &FileIndexes,
     ) -> Self {
-        // Pass one: what exists, and where.
-        // One structure for both passes, so the reference index and the
-        // resolver cannot disagree about what the workspace defines.
-        let mut locals: std::collections::HashMap<String, Vec<String>> =
-            std::collections::HashMap::new();
-        let mut imports: std::collections::HashMap<String, Vec<String>> =
-            std::collections::HashMap::new();
-        let mut sources = std::collections::HashMap::new();
-        for (i, (path, src, _tree)) in files.iter().enumerate() {
-            let index = &pre.indexes[i];
-            sources.insert(path.clone(), src.clone());
-            let here = locals.entry(path.clone()).or_default();
-            for module in &index.modules {
-                here.push(module.name.clone());
-            }
-            let into = imports.entry(path.clone()).or_default();
-            for directive in &index.directives {
-                if directive.kind == crate::semantics::DirectiveKind::Import
-                    && !directive.target.is_empty()
-                {
-                    into.push(directive.target.clone());
-                }
-            }
-        }
-
-        // Pass two: bind each call site to the definition it names.
-        //
-        // Per file and independent once pass one has finished: a worker reads
-        // `pre`, `locals` and `imports` and writes only its own list, so the
+        // Bind each call site to the definition it names, per file and in
+        // parallel: a worker reads `pre` and writes only its own list, so the
         // lists are merged here rather than under a lock. This was the last
         // serial pass over the whole corpus on the cold path.
+        //
+        // There is no first pass any more. It used to build, per file, the list
+        // of modules it declared and the list it imported, for `bare_owner` to
+        // search -- which is how a call in one module came to be answered from a
+        // private definition in another. Both lists are now derived per call from
+        // the module that encloses it, so nothing needs to be accumulated.
+        let mut sources = std::collections::HashMap::new();
+        for (path, src, _tree) in files.iter() {
+            sources.insert(path.clone(), src.clone());
+        }
         let hits: Vec<Vec<(String, String, u32, Indexed)>> =
             per_file(files, |i, path, _src, tree| {
                 let aliases = AliasTable::from_index(&pre.indexes[i]);
-                let here = locals.get(path).cloned().unwrap_or_default();
-                let into = imports.get(path).cloned().unwrap_or_default();
                 let mut out = Vec::new();
                 for call in call_sites(tree, None, None) {
                     let target = match call.qualifier.as_deref() {
                         Some(q) => Some(aliases.resolve_qualified(q)),
-                        None => bare_owner(&here, &into, pre, &call.name, call.arity),
+                        None => bare_owner(&pre.indexes[i], &call, pre),
                     };
                     let Some(target) = target else { continue };
                     out.push((
@@ -476,13 +457,7 @@ impl ReferenceIndex {
         for call in call_sites(tree, None, None) {
             let target = match call.qualifier.as_deref() {
                 Some(q) => Some(aliases.resolve_qualified(q)),
-                None => bare_owner(
-                    scope.here,
-                    scope.into,
-                    scope.defines,
-                    &call.name,
-                    call.arity,
-                ),
+                None => bare_owner(index, &call, scope.defines),
             };
             let Some(target) = target else { continue };
             mine.push((target.clone(), call.name.clone(), call.arity));
@@ -546,22 +521,29 @@ impl ReferenceIndex {
 /// ambiguous bare call -- no local definition and no import supplying it -- is
 /// left unbound rather than guessed at.
 fn bare_owner(
-    here: &[String],
-    into: &[String],
+    caller: &crate::semantics::ModuleIndex,
+    call: &CallSite,
     defines: &FileIndexes,
-    name: &str,
-    arity: u32,
 ) -> Option<String> {
-    if here.iter().any(|m| defines.defines(m, name, arity)) {
-        return here
-            .iter()
-            .find(|m| defines.defines(m, name, arity))
-            .cloned();
+    let (name, arity) = (call.name.as_str(), call.arity);
+    // Only the module the call was written in. This used to search every module
+    // the file declared, against every module it imported, which let a call in
+    // one module be answered from a *private* definition in another -- something
+    // Elixir does not allow. On the corpus `M3.TcpSeed` was resolving
+    // `M3.UtpSeed`'s `accept_loop/2` that way.
+    let here = crate::semantics::nearest_module_of(call.range, caller)?;
+    if defines.defines(&here, name, arity) {
+        return Some(here);
     }
-    into.iter()
+    crate::semantics::ImportGraph::from_index(caller)
+        .imports_of(&here)
+        .iter()
         .rev()
-        .find(|m| defines.defines(m, name, arity))
-        .cloned()
+        .find(|e| {
+            matches!(e.kind, crate::semantics::DirectiveKind::Import)
+                && defines.defines(&e.target, name, arity)
+        })
+        .map(|e| e.target.clone())
 }
 
 pub fn references(
@@ -1747,21 +1729,17 @@ pub fn candidate_modules(caller: &crate::semantics::ModuleIndex, call: &CallSite
     }
 
     let mut out: Vec<String> = Vec::new();
-    // The module the call was written in wins over anything it imported.
-    for module in &caller.modules {
-        if !out.contains(&module.name) {
-            out.push(module.name.clone());
-        }
-    }
-    for edge in crate::semantics::ImportGraph::from_index(caller).imports_of(
-        &caller
-            .modules
-            .first()
-            .map(|m| m.name.clone())
-            .unwrap_or_default(),
-    ) {
-        if edge.is_binding() && !out.contains(&edge.target) {
-            out.push(edge.target.clone());
+    // Only the module the call was *written in*, and only that module's imports.
+    // Every module the file declared used to be offered, and the import graph was
+    // read for `modules.first()`. In a file with several modules the first one's
+    // imports then answered a call in another -- on the corpus, `M3.TcpSeed`
+    // calling `M3.UtpSeed`'s private `accept_loop/2`, which Elixir forbids.
+    if let Some(here) = crate::semantics::nearest_module_of(call.range, caller) {
+        out.push(here.clone());
+        for edge in crate::semantics::ImportGraph::from_index(caller).imports_of(&here) {
+            if edge.is_binding() && !out.contains(&edge.target) {
+                out.push(edge.target.clone());
+            }
         }
     }
     out
@@ -2480,6 +2458,68 @@ mod tests {
     /// 46.2% (18 of 39) and `ecto/repo` stays at 71.4% (40 of 56). The
     /// divergence from `expert` is real and the behaviour stays, but it costs
     /// no parity this corpus can see.
+    /// A bare call is resolved in the module that encloses it, in both
+    /// `definition` and `references`.
+    ///
+    /// Both used to search every module the file declared, against every module
+    /// it imported, and `references` read the import graph for `modules.first()`.
+    /// A file with several modules therefore let one module's imports answer a
+    /// call written in another -- on the corpus `M3.TcpSeed` resolving
+    /// `M3.UtpSeed`'s **private** `accept_loop/2`, which Elixir does not allow.
+    /// Narrowing only `references` made the two features disagree, so the rule has
+    /// to land in both or neither.
+    #[test]
+    fn a_bare_call_is_resolved_in_its_own_module_not_the_first_in_the_file() {
+        let helper = "defmodule Helper do\n  def shared(x), do: x\nend\n";
+        let caller = "defmodule First do\n  import Helper\nend\n\ndefmodule Second do\n  def go(x), do: shared(x)\nend\n";
+        let files = vec![
+            (
+                "helper.ex".to_string(),
+                helper.to_string(),
+                parse_str(helper).syntax,
+            ),
+            (
+                "caller.ex".to_string(),
+                caller.to_string(),
+                parse_str(caller).syntax,
+            ),
+        ];
+        let tree = &files[1].2;
+        let offset = caller.rfind("shared").unwrap() as u32;
+        let site = site_under(tree, offset).expect("a call site");
+
+        // `First` imports Helper; `Second` does not, so the call has no target.
+        let pre = FileIndexes::build(&files);
+        assert_eq!(
+            Resolver::with_indexes(&files, &pre).target(tree, &site),
+            None,
+            "`Second` never imported Helper, so `shared/1` has no target"
+        );
+
+        let index = crate::semantics::module_index(tree, &files[1].1);
+        let candidates = candidate_modules(&index, &site);
+        assert_eq!(candidates.first().map(String::as_str), Some("Second"));
+        assert!(
+            !candidates.iter().any(|m| m == "Helper"),
+            "Second imports nothing, so Helper is not a candidate: {candidates:?}"
+        );
+
+        // The pre-computed index is the other path, through `bare_owner`, and it
+        // used the same file-wide search. Asserting only the resolver left that
+        // one untested: reverting it alone kept this test green.
+        let indexed = ReferenceIndex::build(&files);
+        let bound = indexed
+            .by_file
+            .get("caller.ex")
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            !bound.iter().any(|t| t.0 == "Helper"),
+            "the index bound the call to Helper.shared/1 through First's import: \
+             {bound:?}"
+        );
+    }
+
     #[test]
     fn a_bare_call_falls_through_to_an_imported_definition() {
         let helper = "defmodule Helper do\n  def shared(x), do: x\nend\n";

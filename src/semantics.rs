@@ -1089,7 +1089,7 @@ impl ImportGraph {
 }
 
 /// Which module in `index` a byte range falls inside.
-fn nearest_module_of(offset: rowan::TextRange, index: &ModuleIndex) -> Option<String> {
+pub(crate) fn nearest_module_of(offset: rowan::TextRange, index: &ModuleIndex) -> Option<String> {
     let mut best: Option<(&ModuleDef, u32)> = None;
     for module in &index.modules {
         if module.range.contains_range(offset) {
