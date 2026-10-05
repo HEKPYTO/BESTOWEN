@@ -610,7 +610,12 @@ impl<'a> Parser<'a> {
         // definition was dropped: the Elixir standard library's `Kernel`
         // declares nine this way -- `+`, `-`, `*`, `==`, `!` and their macro
         // forms -- and the corpus test named every one as "not in the index".
-        if self.at_attribute_name() {
+        // `@{` and `@[` are expressions, not attribute names. Bumping both
+        // tokens consumed the brace and left the tuple head unconsumed, so
+        // `defmacro @{:__aliases__, _meta, _args} do` lost its whole head.
+        // `Kernel` writes two of those. A plain `@name` keeps the two-bump
+        // path; these fall through to `parse_expr` below.
+        if self.at(At) && self.kind_at(1) == Identifier {
             self.bump();
             self.bump();
             return;
@@ -628,6 +633,13 @@ impl<'a> Parser<'a> {
         }
         if self.at_operator_name() {
             self.bump();
+            // `defmacro !{:!, _, [value]} do` -- the operand is a tuple literal,
+            // so after the operator the head is an expression, not a second bare
+            // token. `defmacro !value` takes the two-bump path below.
+            if self.at(LCurly) {
+                self.parse_expr(0);
+                return;
+            }
             if !self.at(Do) && !self.at(LParen) && !self.at_eof() {
                 self.bump();
             }
