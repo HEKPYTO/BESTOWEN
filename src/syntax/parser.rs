@@ -930,6 +930,25 @@ impl<'a> Parser<'a> {
                 self.parse_postfix_tail();
                 return;
             }
+            // `h(== / 2)` -- an operator used as a function reference, with no
+            // `&`. Elixir's own tokenizer reclassifies an operator followed by
+            // `/` as a `capture_op` precisely so the grammar can accept it where
+            // an expression starts (`capture_op_eol matched_expr` in
+            // `elixir_parser.yrl`); this is that rule. The trailing arity is
+            // what distinguishes it from the start of a division, which is why
+            // the `/` is required rather than assumed.
+            _ if self.kind_at(1) == Mult
+                && self.kind_at(2) == Int
+                && (self.at_operator_name() || self.kind().as_infix_class().is_some()) =>
+            {
+                self.wrap(Call, |p| {
+                    p.bump();
+                    p.bump();
+                    p.bump();
+                });
+                self.parse_postfix_tail();
+                return;
+            }
             // `Dual` covers a leading `-` and `+`. `-1` is a negation, and
             // without this arm every negative literal and every `do: -1`
             // was a syntax error.
