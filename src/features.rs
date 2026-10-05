@@ -1092,6 +1092,18 @@ impl WorkspaceFacts {
 /// Two edits with the same fingerprint cannot change each other's findings, so
 /// the editor can revalidate one file instead of the project. It walks the
 /// indexes, which are already built, and parses nothing.
+///
+/// ## What may not change
+///
+/// `DefaultHasher` is unspecified **across processes**, and that is fine here
+/// only because this value is never persisted: it is computed and compared
+/// inside one server process (`db.rs` does not store it), where the hasher is
+/// deterministic for a fixed input. Persisting it -- a cache file, a
+/// cross-process handshake -- would make it meaningless.
+///
+/// Every container walked below is a `Vec` or a slice, so traversal order is
+/// fixed by insertion order and cannot vary the way a `HashMap` walk would. A
+/// map in this function would break the comparison silently.
 pub fn semantic_fingerprint(indexes: &[crate::semantics::ModuleIndex]) -> u64 {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
