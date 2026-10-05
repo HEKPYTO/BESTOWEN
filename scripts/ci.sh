@@ -70,6 +70,19 @@ step "zero_findings --selftest" python3 scripts/zero_findings.py --selftest
 # take ONE root -- the paths in the sites file are relative to the umbrella, so
 # handing them the colon-separated multi-root list resolves nothing and they
 # return 2 on a vacuous run. That is why the probes name `apps/engine/...`.
+# Roadmap task 0.9: inject a syntax error into real corpus files and re-parse.
+# The test is `#[ignore]`d because the checked-in fixture is too small to
+# exercise error recovery, so it only means anything against a real corpus --
+# which means it never ran in the gate, and roadmap 0.9 was never evidenced by
+# anything but a hand invocation. With a corpus set it takes under a second.
+if [ -n "${BESTOWEN_CORPUS:-}" ] && [ -n "${BESTOWEN_EBIN:-}" ]; then
+  step "corpus --ignored (roadmap 0.9)" \
+    env BESTOWEN_CORPUS="$BESTOWEN_CORPUS" BESTOWEN_EBIN="$BESTOWEN_EBIN" \
+    cargo test --release --test corpus -- --ignored
+else
+  echo "  (roadmap 0.9 injected-error test: no corpus set, skipping)"
+fi
+
 if [ -n "${BESTOWEN_SITES:-}" ] && [ -n "${BESTOWEN_CORPUS:-}" ]; then
   refs_root="${BESTOWEN_CORPUS%%:*}"
   step "recall_check (corpus)"   python3 scripts/recall_check.py \
