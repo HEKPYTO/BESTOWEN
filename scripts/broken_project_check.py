@@ -108,7 +108,21 @@ def _selftest() -> int:
 def main() -> int:
     if sys.argv[1:2] == ["--selftest"]:
         return _selftest()
-    if len(sys.argv) != 2:
+    # An optional second argument names the file to break, and `--leaf` picks the
+    # smallest module instead. The first file alphabetically is often an app's
+    # central module -- on `elixir-ls` it is `application.ex` -- and breaking one
+    # strands everything that references it, so the count of other files gaining
+    # diagnostics is a property of *which* file was broken, not of the engine.
+    # Both are worth measuring and they are not the same claim.
+    args = sys.argv[1:]
+    explicit = None
+    leaf = False
+    for a in args[1:]:
+        if a == "--leaf":
+            leaf = True
+        else:
+            explicit = pathlib.Path(a)
+    if len(args) not in (1, 2) or (explicit and len(args) > 2):
         print(__doc__, file=sys.stderr)
         return 2
     root = pathlib.Path(sys.argv[1])
@@ -129,9 +143,19 @@ def main() -> int:
 
     # The first file in sorted order may be `.formatter.exs`, which declares
     # nothing; breaking it would prove nothing.
-    victim = next(
-        (p for p in files if "defmodule " in p.read_text(errors="replace")), None
-    )
+    declaring = [p for p in files if "defmodule " in p.read_text(errors="replace")]
+    if explicit is not None:
+        victim = explicit if explicit in declaring else None
+        if victim is None:
+            print(f"{explicit} does not declare a module to break", file=sys.stderr)
+            return 2
+    elif leaf and declaring:
+        # The *smallest* module: nothing much can reference it, so the count of
+        # other files that gain a diagnostic is about the engine rather than
+        # about what the broken module was wired to.
+        victim = min(declaring, key=lambda p: len(p.read_text(errors="replace")))
+    else:
+        victim = declaring[0] if declaring else None
     if victim is None:
         print("no file declares a module to break", file=sys.stderr)
         return 2
