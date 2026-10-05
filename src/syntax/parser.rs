@@ -924,7 +924,9 @@ impl<'a> Parser<'a> {
             // a complete operand here -- there is nothing to its left -- so it
             // is taken directly rather than parsed as an infix expression,
             // which would demand one.
-            if p.kind().is_token() && p.kind().as_infix_class().is_some() {
+            if p.kind().is_token()
+                && (p.kind().as_infix_class().is_some() || matches!(p.kind(), Not | Unary))
+            {
                 p.bump();
             } else {
                 p.parse_expr(PREFIX_BP);
