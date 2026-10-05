@@ -1273,6 +1273,21 @@ fn nearest_module(index: &ModuleIndex, offset: TextRange) -> Option<String> {
 
 /// Whether any indexed file declares `module`'s `name/arity`.
 /// Every call site in a file, whatever the name.
+/// Call sites for **diagnostics**, which is a narrower question than
+/// `call_sites` answers for navigation.
+///
+/// It is a second scan rather than a flag on the first, and the two must not be
+/// merged by someone assuming they are the same. This one reaches only
+/// *qualified* calls: a bare call to a function nothing declares may be an
+/// import, a macro-generated definition, or `Kernel`, and reporting it would
+/// manufacture exactly the false positives the diagnostics gate exists to keep
+/// at zero. It also requires parentheses, so a parenless `x |> f` is invisible
+/// here by design. `call_sites` follows none of those rules, because navigation
+/// *should* answer for a bare call -- its job is to get the reader to the
+/// definition.
+///
+/// Changing one and not the other is how the CLI and the server came to answer
+/// differently; keep the rules here stated rather than inferred.
 fn all_call_sites(tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>) -> Vec<CallSite> {
     let mut out = Vec::new();
     let tokens: Vec<_> = tree
