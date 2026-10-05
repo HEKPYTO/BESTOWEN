@@ -473,15 +473,6 @@ fn survives_injected_syntax_errors_in_real_files() {
         elixir_files(root, &mut files);
     }
     files.sort();
-    // The step in `ci.sh` runs this test alone, so without a line of its own its
-    // log is identical whether it walked 324 corpus files or the nine-file
-    // checked-in fixture. A passing step whose size is invisible evidences
-    // nothing about how much was checked.
-    eprintln!(
-        "roadmap 0.9: {} corpus file(s) across {} root(s); mutating 5",
-        files.len(),
-        roots.len()
-    );
 
     // Pick files with enough substance that deleting a token bites, and that
     // actually contain every token the five mutations need.
@@ -576,6 +567,17 @@ fn survives_injected_syntax_errors_in_real_files() {
         }
         survived += 1;
     }
+    // The gate runs this test alone, so without a line of its own its log reads
+    // the same whether it walked 324 corpus files or the nine-file fixture.
+    // Reported here rather than at collection time because `survived` and
+    // `broke` are the numbers roadmap 0.9 is about: five real files broken, and
+    // how many produced the ErrorNode the engine has to recover from.
+    eprintln!(
+        "roadmap 0.9: walked {files} corpus file(s) across {roots} root(s); \
+         injected into {survived}; {broke} produced an ErrorNode",
+        files = files.len(),
+        roots = roots.len(),
+    );
     assert_eq!(survived, 5, "not every injected-error case ran");
     assert!(
         broke >= 3,
