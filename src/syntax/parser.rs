@@ -742,6 +742,14 @@ impl<'a> Parser<'a> {
             // a formatted `mix.exs`. Leaving it behind makes the next
             // statement start on `,`, which nothing can parse.
             self.eat_trailing_comma();
+            // A statement separator, which is legal anywhere `,` is. It matters
+            // here for `try do ...; rescue`: the `;` sits between the last
+            // expression and the clause keyword, and left alone the loop came
+            // back round and parsed it as an expression. `ecto_sql`'s
+            // `integration_test/pg/transaction_test.exs` is written that way.
+            if self.at(Semicolon) {
+                self.bump();
+            }
         }
     }
 

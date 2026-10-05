@@ -38,6 +38,17 @@ REPOS=(
   # 1007 files / 120k lines: the roadmap 4.3 scale bar, and a deployed
   # language server rather than a web app.
   "elixir-lsp/elixir-ls"
+  # Added after the first sweep: every defect so far came from public code, and
+  # GenDAP was only reachable through elixir-ls' vendored copy rather than as a
+  # project in its own right.
+  "hexpm/hex"
+  "elixir-ecto/ecto_sql"
+  "sneako/finch"
+  "wojianda/req"
+  "nccgroup/sobelow"
+  "open-telemetry/opentelemetry-elixir"
+  "elixir-lang/gen_stage"
+  "dashbitco/nimble_options"
 )
 
 list() { printf '%s\n' "${REPOS[@]}"; }
