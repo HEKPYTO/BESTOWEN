@@ -16,7 +16,7 @@
 # regression announces itself before the release.
 #
 # The 28 are real deployed code, not fixtures. See
-# `docs/research/evidence/public-corpus-baseline.md` for the breakdown.
+# `docs/research/evidence/corpus-inventory.md (second tier: public production Elixir)` for the breakdown.
 
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
@@ -63,6 +63,9 @@ if [ -z "$got" ]; then
 fi
 
 if [ "$got" -gt "$BASELINE" ]; then
+  # Library source and test fixtures are not the same defect. A navigation tool
+  # is defeated by the former; the latter is a scoping question. Reported apart
+  # so a regression in either is attributable.
   echo "  FAIL $got files with errors, baseline $BASELINE. Which repo:" >&2
   for r in "${roots[@]}"; do
     n=$(BESTOWEN_CORPUS="$r" cargo test --release --test corpus -- --nocapture 2>&1 \
