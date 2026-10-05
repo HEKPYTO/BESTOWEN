@@ -31,18 +31,30 @@ MIN_POPULATION = 500
 
 ELIXIR_WALKER = r"""
 root = System.argv() |> hd() |> Path.expand()
-skip = ["/_build/", "/deps/", "/.git/"]
+# The skip list mirrors tests/corpus.rs exactly. Matching semantics, not just
+# this corpus's layout, is what keeps the two halves on one universe.
+skip = ~w(.git deps _build node_modules .elixir_ls)
 
-# `Path.wildcard` returns nil, not [], when a brace pattern matches nothing --
-# and `Enum.each(nil, ...)` raises, which is how the first version of this
-# compared nothing and reported success. Two explicit patterns, each defaulted.
+# Two traps here, both of which made this script compare nothing and report
+# success while doing it:
+#
+#   * `Path.wildcard/2` returns nil, not [], on a brace pattern that matches
+#     nothing -- and `Enum.each(nil, ...)` raises. Two patterns, each defaulted.
+#   * `Path.wildcard/2` defaults to `match_dot: false`, so it silently dropped
+#     every file under a dot-directory: 41 of them, mostly `.formatter.exs`,
+#     plus all of `.github/single-file-samples/`. That is why this walker saw
+#     4,064 while the Rust sweep saw 4,106.
 files =
   Enum.concat([
-    Path.wildcard(Path.join(root, "**/*.ex")) || [],
-    Path.wildcard(Path.join(root, "**/*.exs")) || []
+    Path.wildcard(Path.join(root, "**/*.ex"), match_dot: true) || [],
+    Path.wildcard(Path.join(root, "**/*.exs"), match_dot: true) || []
   ])
-  |> Enum.reject(&(Enum.any?(skip, fn d -> String.contains?(&1, d) end)))
   |> Enum.uniq()
+  |> Enum.reject(fn path ->
+    path
+    |> Path.split()
+    |> Enum.any?(&(&1 in skip))
+  end)
   |> Enum.sort()
 
 # The population is printed so the caller can refuse a comparison that saw
@@ -165,15 +177,14 @@ def main() -> int:
 
     only_mine = sorted(mine - theirs)
     only_theirs = sorted(theirs - mine)
-    # The two halves must be looking at the same corpus. The sweep counts build
-    # and vendored files that the oracle walk skips, so the counts are not
-    # expected to match exactly -- but a wide gap means the comparison is over
+    # Both sides skip the same five directories and the oracle walks dotfiles,
+    # so the counts must be **equal**. When they are not, the comparison is over
     # two different populations and agrees with itself for the wrong reason.
     print(f"  corpus: sweep walked {total}, oracle walked {oracle_seen}; "
           f"elixir rejects {len(theirs)}, this parser rejects {len(mine)}")
-    if oracle_seen and oracle_seen < total * 0.5:
-        print(f"  FAIL the oracle saw {oracle_seen} of {total} file(s); the two "
-              f"halves are not looking at the same corpus", file=sys.stderr)
+    if oracle_seen != total:
+        print(f"  FAIL the two walks cover different file sets ({oracle_seen} vs "
+              f"{total})", file=sys.stderr)
         return 2
     for f in only_theirs:
         print(f"    elixir rejects, this parser accepts: {f}")

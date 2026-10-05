@@ -53,7 +53,7 @@ CHECKERS = {
 # must be reproducible on a loaded machine. Their README rows say so. Naming
 # them here rather than weakening the check is the point: an exemption with a
 # reason is reviewable, a missing step is invisible.
-NOT_STEPS = {"edit_profile", "measure_lsp"}
+NOT_STEPS = {"edit_profile", "measure_lsp", "elixir_parse_oracle"}
 
 def _same(quoted, value) -> bool:
     """Compare a README figure with an engine figure.
