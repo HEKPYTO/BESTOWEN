@@ -316,6 +316,12 @@ impl SyntaxKind {
                 // `&:queue.in/2` is a capture of a remote function. The
                 // colon opens an atom, it does not end a key.
                 | Capture
+                // `<<:rand.uniform(n)>>` opens a bitstring whose first segment
+                // is an atom. Left key-able, the `<<` swallowed the `:` and the
+                // whole pair came out as one `<<:` identifier. A delimiter is
+                // structural and never names a key.
+                | LBitstring
+                | RBitstring
         )
     }
 }
