@@ -35,6 +35,9 @@ REPOS=(
   "nerves-project/nerves"
   "swoosh/swoosh"
   "elixir-lang/elixir"
+  # 1007 files / 120k lines: the roadmap 4.3 scale bar, and a deployed
+  # language server rather than a web app.
+  "elixir-lsp/elixir-ls"
 )
 
 list() { printf '%s\n' "${REPOS[@]}"; }

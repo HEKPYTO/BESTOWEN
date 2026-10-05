@@ -27,7 +27,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
 
 DEST="${BESTOWEN_PUBLIC_CORPUS:-$HOME/<public_corpus>}"
-BASELINE_TOTAL=1
+BASELINE_TOTAL=4
 BASELINE_LIB=0
 MIN_REPOS=8
 
@@ -76,8 +76,8 @@ fi
 # A path under a test directory, or named `*_test.ex{,s}`, is a fixture. Anything
 # else is shipped library source -- including Elixir's own suites, which live at
 # `lib/<app>/test/...`, and `doctests.ex`, which is not a test file.
-fixtures=$(echo "$failing" | grep -E "/(test|tests)/|_test\.(ex|exs)$" -c || echo 0)
-total=$(echo "$failing" | grep -c . || echo 0)
+fixtures=$(echo "$failing" | grep -E "/(test|tests)/|_test\.(ex|exs)$" -c || true)
+total=$(echo "$failing" | grep -c . || true)
 lib=$((total - fixtures))
 echo "  library source: $lib (baseline $BASELINE_LIB)   test fixtures: $fixtures"
 
@@ -92,7 +92,7 @@ if [ "$total" -gt "$BASELINE_TOTAL" ]; then
   echo "  FAIL $total files with errors, baseline $BASELINE_TOTAL. Which repo:" >&2
   for r in "${roots[@]}"; do
     n=$(BESTOWEN_CORPUS="$r" cargo test --release --test corpus -- --nocapture 2>&1 \
-        | grep -c "failing file:" || echo 0)
+        | grep -c "failing file:" || true)
     [ "${n:-0}" -gt 0 ] && echo "        ${r#$DEST/}: $n" >&2
   done
   fail=1

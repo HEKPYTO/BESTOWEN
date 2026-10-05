@@ -49,7 +49,6 @@ __pycache__/
 # only cover `tests/differential/sites-owner.json`. A probe file carries corpus
 # paths and module names, so an unignored default output is a leak waiting for
 # the first person who follows the documented command verbatim.
-sites.json
 /sites.json
 
 # Owner-corpus probe positions. The corpus is private and never committed
