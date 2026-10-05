@@ -144,6 +144,18 @@ else
   echo "  (references corpus recall: no sites file, skipping)"
 fi
 step "verify_references --selftest" python3 scripts/verify_references.py --selftest
+step "verify_references_lsp --selftest" python3 scripts/verify_references_lsp.py --selftest
+# `references` over the wire, not over the CLI. An editor speaks LSP to
+# `bestowen --stdio`; the checker above asks `bestowen-cli references`. Those are
+# two code paths, and the gate was exercising the one a user never invokes. This
+# is the same correctness rule -- imported from that checker, not restated --
+# applied to what the protocol actually returns.
+if [ -n "${BESTOWEN_SITES:-}" ] && [ -n "${BESTOWEN_CORPUS:-}" ]; then
+  step "verify_references_lsp (corpus)" python3 scripts/verify_references_lsp.py \
+    "${BESTOWEN_CORPUS%%:*}" "$BESTOWEN_SITES"
+else
+  echo "  (references over LSP: no sites file, skipping -- not checked)"
+fi
 step "unclosed_brackets"   python3 scripts/unclosed_brackets.py
 # Needs a compiled corpus, so it self-skips when one is not pointed at. Unset
 # must resolve to a path that is not a directory: `Path("")` is the current
