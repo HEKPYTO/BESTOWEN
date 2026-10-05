@@ -268,13 +268,22 @@ fn references_command(args: &[String]) -> Result<ExitCode, std::string::String> 
         return Err(format!("no call site at {file}:{line}:{char}"));
     };
     let name = site.name.clone();
-    let Some((module, name, arity)) = bestowen::features::definition_target(&trees, tree, &site)
+    // The same path the server takes: indexes built once, then looked up. The
+    // free `definition_target` and `references` rebuilt the module index, the
+    // alias table and the import graph for every file on every call, which
+    // measured at roughly 285 microseconds per file -- about 34 ms on a
+    // 120-file project against the server's 0.81-1.85 ms, and growing with the
+    // project while the indexed path does not.
+    let pre = bestowen::features::FileIndexes::build(&trees);
+    let Some((module, name, arity)) =
+        bestowen::features::definition_target_in(&trees, &pre, tree, &site)
     else {
         return Err(format!(
             "{name} does not resolve to a definition in this corpus"
         ));
     };
-    let found = bestowen::features::references(&trees, &module, &name, arity);
+    let index = bestowen::features::ReferenceIndex::build_with(&trees, &pre);
+    let found = index.references(&module, &name, arity);
 
     if json_out {
         let items: Vec<serde_json::Value> = found
