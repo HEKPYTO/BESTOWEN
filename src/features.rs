@@ -1661,6 +1661,19 @@ impl<'a> Resolver<'a> {
         let &i = self.pre.by_tree.get(&tree_key(from))?;
         let path = &self.files[i].0;
         let caller = self.caller_index(path)?;
+        // **Open question, deliberately not decided here.** A qualified call from
+        // outside the module is resolved even when the target is a `defp`, so
+        // `Helper.secret(1)` written from `Caller` -- which does not compile --
+        // navigates to `Helper.secret/1`. That source is invalid precisely
+        // because the function is private, so landing on it is the answer a
+        // reader debugging it wants, and most language servers do the same.
+        //
+        // A visibility gate was tried and reverted: it made that call return no
+        // target at all, on a judgement call with no oracle behind it. `expert`
+        // is the tool this project is measured against and it is not on this
+        // machine, so there is nothing here to settle it against. It needs the
+        // oracle, or a decision from the owner -- not a guess made while fixing
+        // something else.
         for module in candidate_modules(caller, site) {
             if self.pre.defines(&module, &site.name, site.arity) {
                 return Some((module, site.name.clone(), site.arity));
