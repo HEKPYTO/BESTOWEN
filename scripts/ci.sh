@@ -14,7 +14,8 @@
 #
 # Thirteen checkers are NOT mirrored there: compare_compiler, zero_findings,
 # verify_definition, verify_hover, verify_document_symbol, recall_check,
-# verify_references, unclosed_brackets, bare_call_probe, qualified_call_probe,
+# verify_references, unclosed_brackets, bare_call_probe,
+  # qualified_call_probe,
 # protocol_robustness, check_readme_claims and broken_project_check. All thirteen
 # need a
 # corpus, and the runner has none -- they would skip, and a skip is a green step
@@ -144,15 +145,16 @@ else
   echo "  (references corpus recall: no sites file, skipping)"
 fi
 step "verify_references --selftest" python3 scripts/verify_references.py --selftest
-step "verify_references_lsp --selftest" python3 scripts/verify_references_lsp.py --selftest
 # `references` over the wire, not over the CLI. An editor speaks LSP to
-# `bestowen --stdio`; the checker above asks `bestowen-cli references`. Those are
-# two code paths, and the gate was exercising the one a user never invokes. This
-# is the same correctness rule -- imported from that checker, not restated --
-# applied to what the protocol actually returns.
+# `bestowen --stdio`; the step above asks `bestowen-cli references`. Both run the
+# one correctness rule in `verify_references.py` over their own transport, so
+# they cannot drift into disagreeing about what "correct" means. This is the only
+# check of the *precision* property over LSP -- `bare_call_probe` and
+# `qualified_call_probe` ask `references` over stdio but require every sibling
+# back, which a wrong extra entry would not fail.
 if [ -n "${BESTOWEN_SITES:-}" ] && [ -n "${BESTOWEN_CORPUS:-}" ]; then
-  step "verify_references_lsp (corpus)" python3 scripts/verify_references_lsp.py \
-    "${BESTOWEN_CORPUS%%:*}" "$BESTOWEN_SITES"
+  step "verify_references (corpus, over LSP)" python3 scripts/verify_references.py \
+    "${BESTOWEN_CORPUS%%:*}" "$BESTOWEN_SITES" --lsp
 else
   echo "  (references over LSP: no sites file, skipping -- not checked)"
 fi

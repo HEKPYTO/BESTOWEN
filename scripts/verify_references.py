@@ -21,6 +21,8 @@ import pathlib
 import re
 import subprocess
 import sys
+import threading
+import time
 
 BIN = "target/release/bestowen-cli"
 
@@ -198,14 +200,122 @@ def selftest() -> int:
     return 1 if failed else 0
 
 
+SERVER = "target/release/bestowen"
+
+
+def cli_transport(root: pathlib.Path):
+    """`bestowen-cli references` -- one process per probe."""
+    def fetch(probe):
+        at = f"{probe['file']}:{probe['line']}:{probe['char']}"
+        done = subprocess.run(
+            [BIN, "references", str(root), at, "--json"],
+            capture_output=True, text=True,
+        )
+        if done.returncode != 0:
+            return None
+        return json.loads(done.stdout or "[]")
+    return fetch
+
+
+def lsp_transport(root: pathlib.Path, sites: dict):
+    """`textDocument/references` over `bestowen --stdio` -- one server, as an
+    editor drives it.
+
+    The CLI and the protocol are two code paths, and only the first was checked
+    for the precision property: `bare_call_probe` and `qualified_call_probe` ask
+    `references` over stdio but require every *sibling* back, so a wrong extra
+    entry -- a hit that resolves to some other name or arity -- was invisible.
+    This transport normalises LSP locations to the same `{file,line,char}` shape
+    the CLI emits, so the single loop below judges both the same way.
+    """
+    proc = subprocess.Popen(
+        [SERVER, "--stdio"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    )
+
+    def frame(obj):
+        body = json.dumps(obj).encode()
+        return b"Content-Length: %d\r\n\r\n" % len(body) + body
+
+    def send(obj):
+        proc.stdin.write(frame(obj))
+        proc.stdin.flush()
+
+    def read_one():
+        headers = {}
+        while True:
+            line = proc.stdout.readline()
+            if line in (b"\r\n", b"\n", b""):
+                break
+            k, _, v = line.decode().partition(":")
+            headers[k.strip().lower()] = v.strip()
+        n = int(headers.get("content-length", 0))
+        return json.loads(proc.stdout.read(n)) if n else {}
+
+    replies: dict[int, dict] = {}
+
+    def reader():
+        while True:
+            try:
+                msg = read_one()
+            except Exception:
+                return
+            if msg and "id" in msg:
+                replies[msg["id"]] = msg
+
+    threading.Thread(target=reader, daemon=True).start()
+    send({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+          "params": {"rootUri": root.as_uri(), "capabilities": {}}})
+    send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
+
+    prefix = len(root.as_uri()) + 1
+    for i, probe in enumerate(sites["probes"]):
+        target = root / probe["file"]
+        if not target.is_file():
+            continue
+        send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
+            "textDocument": {"uri": target.as_uri(), "languageId": "elixir",
+                             "version": 1,
+                             "text": target.read_text(errors="replace")}}})
+        send({"jsonrpc": "2.0", "id": 100 + i, "method": "textDocument/references",
+              "params": {"textDocument": {"uri": target.as_uri()},
+                         "position": {"line": probe["line"],
+                                      "character": probe["char"]},
+                         "context": {"includeDeclaration": True}}})
+
+    deadline = time.time() + 120
+    asked = [100 + i for i, probe in enumerate(sites["probes"])
+             if (root / probe["file"]).is_file()]
+    while len([k for k in replies if k != 1]) < len(asked) and time.time() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.3)
+    proc.kill()
+
+    def fetch(probe):
+        i = sites["probes"].index(probe)
+        reply = replies.get(100 + i)
+        if reply is None:
+            return None
+        out = []
+        for loc in (reply.get("result") or []):
+            uri = loc["uri"]
+            start = loc["range"]["start"]
+            out.append({"file": uri[prefix:] if uri.startswith(root.as_uri()) else uri,
+                        "line": start["line"], "char": start["character"]})
+        return out
+    return fetch
+
+
 def main() -> int:
-    if sys.argv[1:2] == ["--selftest"]:
+    argv = [a for a in sys.argv[1:] if a != "--lsp"]
+    use_lsp = "--lsp" in sys.argv[1:]
+    if argv[:1] == ["--selftest"]:
         return selftest()
-    if len(sys.argv) != 3:
+    if len(argv) != 2:
         print(__doc__, file=sys.stderr)
         return 2
-    root = pathlib.Path(sys.argv[1]).resolve()
-    sites = json.loads(pathlib.Path(sys.argv[2]).read_text())
+    root = pathlib.Path(argv[0]).resolve()
+    sites = json.loads(pathlib.Path(argv[1]).read_text())
     cache: dict[str, list[str]] = {}
 
     def lines(rel: str) -> list[str]:
@@ -214,15 +324,12 @@ def main() -> int:
             cache[rel] = p.read_text(errors="replace").split("\n") if p.is_file() else []
         return cache[rel]
 
+    fetch = lsp_transport(root, sites) if use_lsp else cli_transport(root)
     probes = unprobed = bad = skipped = 0
     verified = unreadable = 0
     for probe in sites["probes"]:
-        at = f"{probe['file']}:{probe['line']}:{probe['char']}"
-        done = subprocess.run(
-            [BIN, "references", str(root), at, "--json"],
-            capture_output=True, text=True,
-        )
-        if done.returncode != 0:
+        hits = fetch(probe)
+        if hits is None:
             unprobed += 1
             continue
         if "target" not in probe:
@@ -234,7 +341,7 @@ def main() -> int:
         probes += 1
         name = probe["target"].split(".")[-1].split("/")[0].rstrip("?")
         want = int(probe["target"].split("/")[1])
-        for hit in json.loads(done.stdout or "[]"):
+        for hit in hits:
             source = lines(hit["file"])
             text = source[hit["line"]] if hit["line"] < len(source) else ""
             # A qualifier is allowed and expected: `Limits.set(1, 2)` is a
