@@ -1059,6 +1059,17 @@ fn in_a_typespec(
 pub struct WorkspaceFacts {
     pub defines: std::collections::HashSet<(String, String, u32)>,
     pub macro_derived: std::collections::HashSet<String>,
+    /// `(module, name)` for every `@type`, `@typep` and `@opaque` declared
+    /// anywhere in the workspace.
+    ///
+    /// A type is referenced by calling it: `Areas.t()`. That is a zero-arity
+    /// call with no `def` behind it, and whether it is a type or a genuine
+    /// mistake depends on what the module *declares*, not on where the call
+    /// sits lexically. GenDAP builds its event types with a `field/2` macro and
+    /// writes type references as arguments to it, so there is no `@spec` or
+    /// `@type` ancestor above them for `in_a_typespec` to find -- 186 files on
+    /// `elixir-ls` before this.
+    pub types: std::collections::HashSet<(String, String)>,
 }
 
 /// What the editor revalidates after an edit, and what it had to recompute.
@@ -1118,6 +1129,7 @@ impl WorkspaceFacts {
     pub fn of(indexes: &[crate::semantics::ModuleIndex]) -> Self {
         let mut defines = std::collections::HashSet::new();
         let mut macro_derived = std::collections::HashSet::new();
+        let mut types = std::collections::HashSet::new();
         for index in indexes {
             for module in &index.modules {
                 for def in &module.defs {
@@ -1131,10 +1143,26 @@ impl WorkspaceFacts {
                     macro_derived.insert(module.name.clone());
                 }
             }
+            // `@type t :: ...` -- the declared name is what precedes the `::`.
+            // Attributes hang off the index rather than off a module, so each is
+            // attributed with the same `nearest_module` the `use` check uses.
+            for attr in &index.attributes {
+                if !matches!(attr.name.as_str(), "type" | "typep" | "opaque") {
+                    continue;
+                }
+                let head = attr.value.split("::").next().unwrap_or("").trim();
+                if head.is_empty() || head.contains([' ', '(', '{', '[']) {
+                    continue;
+                }
+                if let Some(module) = nearest_module(index, attr.range) {
+                    types.insert((module, head.to_string()));
+                }
+            }
         }
         WorkspaceFacts {
             defines,
             macro_derived,
+            types,
         }
     }
 }
@@ -1176,6 +1204,16 @@ pub fn semantic_fingerprint(indexes: &[crate::semantics::ModuleIndex]) -> u64 {
                 def.arity.hash(&mut hasher);
                 std::mem::discriminant(&def.kind).hash(&mut hasher);
             }
+        }
+        // `@type t :: ...` declares a name that findings now depend on: a
+        // zero-arity call `M.t()` is silent when `M` declares `t` and reports
+        // when it does not. Adding or renaming a type therefore changes another
+        // file's findings, and without this the fast path keeps the stale answer
+        // -- the same failure the `only:`/`as:` comment below describes.
+        index.attributes.len().hash(&mut hasher);
+        for attr in &index.attributes {
+            attr.name.hash(&mut hasher);
+            attr.value.hash(&mut hasher);
         }
         index.directives.len().hash(&mut hasher);
         for directive in &index.directives {
@@ -1273,6 +1311,14 @@ pub fn semantic_diagnostics_for(
                 continue;
             }
             let target = aliases.resolve_qualified(qualifier);
+            // A type is referenced by calling it: `Areas.t()`. Deciding by
+            // declaration rather than by lexical context is what makes this
+            // work -- `in_a_typespec` can only see a call that sits under a
+            // `@spec` or `@type`, and GenDAP writes type references as arguments
+            // to a `field/2` macro, where there is no such ancestor.
+            if call.arity == 0 && facts.types.contains(&(target.clone(), call.name.clone())) {
+                continue;
+            }
             // "Does this workspace define X?" has no meaning when X is part of
             // the language. It acquires one only when a test fixture declares a
             // module with a stdlib name -- `defmodule String do end` is how a
