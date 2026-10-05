@@ -85,6 +85,20 @@ fi
 
 if [ -n "${BESTOWEN_SITES:-}" ] && [ -n "${BESTOWEN_CORPUS:-}" ]; then
   refs_root="${BESTOWEN_CORPUS%%:*}"
+  # A sites file generated against a different root makes all four checks below
+  # fail on a probe set the corpus does not contain -- four FAILED lines that read
+  # like a regression and are nothing of the kind. It has happened twice. The
+  # generator records the corpus name, so the mismatch is checkable for free.
+  sites_corpus=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("corpus",""))' \
+    "$BESTOWEN_SITES")
+  refs_name=$(basename "$refs_root")
+  if [ -n "$sites_corpus" ] && [ "$sites_corpus" != "$refs_name" ]; then
+    echo "  FAIL sites file was generated for corpus '$sites_corpus'," \
+      "but the gate roots these checks at '$refs_name'." \
+      "Regenerate: cargo run --release --example sites -- $refs_root" \
+      "--probes 60 --out $BESTOWEN_SITES" >&2
+    exit 1
+  fi
   step "recall_check (corpus)"   python3 scripts/recall_check.py \
     "$refs_root" "$BESTOWEN_SITES"
   step "verify_references (corpus)" python3 scripts/verify_references.py \
