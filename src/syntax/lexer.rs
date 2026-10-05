@@ -1131,6 +1131,23 @@ impl<'a> Lexer<'a> {
                         return true;
                     }
                     at_line_start = false;
+                    // An escape takes the character after it with it, so that
+                    // `\#{` is a literal `#{` and never opens a hole. It is
+                    // decided here, where the information exists, rather than
+                    // reconstructed later from bytes already passed.
+                    //
+                    // But a backslash at the end of a line is a *continuation*,
+                    // not an escape: taking the pair would swallow the newline,
+                    // and `saw_newline` / `at_line_start` are exactly what the
+                    // terminator test above depends on. Consume the backslash
+                    // alone there and let the newline arm handle it.
+                    if self.peek() == Some(b'\\') {
+                        self.bump();
+                        if self.peek() != Some(b'\n') {
+                            self.bump_char();
+                        }
+                        continue;
+                    }
                     if self.starts_with("#{") {
                         self.pos += 2;
                         self.resume.push((quote, true));
