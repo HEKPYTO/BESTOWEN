@@ -541,31 +541,20 @@ impl<'a> Parser<'a> {
 
     fn parse_module(&mut self) {
         self.wrap(Module, |p| {
-            // `defimpl` is a macro, not a declaration. `defimpl encoder, for: X`
-            // names the protocol with a variable holding the module, which is how
-            // a protocol is implemented for a type chosen at runtime --
-            // `ecto/lib/ecto/json.ex` does it twice. Kernel's `defimpl` requires
-            // only an expression, so requiring an Alias here failed on ordinary
-            // library source. `defmodule` and `defprotocol` genuinely do require
-            // one, and the alias gate stays for them.
-            let names_protocol_by_expression = p.text() == "defimpl";
+            // `defmodule` and `defimpl` are macros whose module name is
+            // *evaluated*: `defmodule name do`, `defmodule :erlang_like do`,
+            // `defimpl encoder, for: X do` and even `defmodule 1 + 2, do: :ok`
+            // all take the name from a runtime value. Elixir accepts that last
+            // one -- `elixir/test/elixir/kernel_test.exs` asserts it raises
+            // `invalid module name: 3` at *runtime*, so the source is valid and
+            // refusing to parse it was a defect that no corpus figure exposed,
+            // because the file was assumed to be a deliberate failure.
+            //
+            // `defprotocol` is the exception: its name is not evaluated, so it
+            // does have to be an alias.
+            let name_is_evaluated = p.text() != "defprotocol";
             p.bump(); // defmodule / defprotocol / defimpl
-                      // The name must be a module name, and an alias is the usual one. A
-                      // bare identifier is the other legal form: `defmodule name do` and
-                      // `defmodule config.test do` name the module from a runtime value,
-                      // and Livebook's own `runtime/evaluator/doctests.ex` writes both.
-                      // What stays rejected is an arbitrary expression -- `defmodule (((
-                      // A do` was accepted silently, because `(((A))` is a well-formed
-                      // parenthesised term, so the expression rule swallowed a file that
-                      // does not compile and reported nothing for it. A `(` is neither an
-                      // alias nor an identifier, so that guard still holds.
-                      // An atom names a module too, and that is the dynamic form:
-                      // `defmodule :erlang_like do` and `defmodule :"Elixir.RawModule" do`
-                      // are how a module gets its name from a value. Elixir's own suite
-                      // writes both, and so does Phoenix's router tests.
-            let names_module_by_value =
-                names_protocol_by_expression || matches!(p.kind(), Identifier | Atom);
-            if !names_module_by_value && !p.at(Alias) && !p.at(Do) && !p.at_eof() {
+            if !name_is_evaluated && !p.at(Alias) && !p.at(Do) && !p.at_eof() {
                 p.recover("a module name");
             } else if !p.at(Do) && !p.at_eof() {
                 p.parse_expr(0);
