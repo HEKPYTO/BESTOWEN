@@ -285,8 +285,6 @@ pub struct Reference {
 pub enum ReferenceKind {
     /// `Foo.run(x)`, or bare `run(x)` inside `Foo`.
     Call,
-    /// A reference in a `use`, `import` or `alias` position.
-    Directive,
 }
 
 /// Find every reference to `module`'s `name/arity` across the workspace.
