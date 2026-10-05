@@ -975,6 +975,52 @@ fn starts_a_pair(tokens: &[rowan::SyntaxToken<crate::syntax::kind::Bestowen>], a
     matches!(next, Some((SyntaxKind::Identifier, text)) if text.ends_with(':'))
 }
 
+/// Whether a module name belongs to the language rather than to the workspace.
+///
+/// The list is the Elixir standard library's own modules, not a deny-list of
+/// anything an application may define: a project that wants `String` to mean its
+/// own struct has to accept that every call to the real `String` becomes
+/// unanswerable, and the honest answer there is silence rather than a finding
+/// that blames the caller.
+fn is_language_module(name: &str) -> bool {
+    matches!(
+        name,
+        "Access"
+            | "Atom"
+            | "Base"
+            | "Date"
+            | "DateTime"
+            | "Dict"
+            | "Exception"
+            | "File"
+            | "Float"
+            | "Function"
+            | "Integer"
+            | "Inspect"
+            | "IO"
+            | "Kernel"
+            | "List"
+            | "Macro"
+            | "Map"
+            | "MapSet"
+            | "NaiveDateTime"
+            | "Node"
+            | "Path"
+            | "Port"
+            | "Process"
+            | "Protocol"
+            | "Regex"
+            | "Set"
+            | "Stream"
+            | "String"
+            | "Struct"
+            | "Time"
+            | "Tuple"
+            | "URI"
+            | "Version"
+    )
+}
+
 /// Whether `offset` falls inside a `@type`, `@spec` or `@opaque` attribute.
 fn in_a_typespec(
     tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
@@ -1227,6 +1273,18 @@ pub fn semantic_diagnostics_for(
                 continue;
             }
             let target = aliases.resolve_qualified(qualifier);
+            // "Does this workspace define X?" has no meaning when X is part of
+            // the language. It acquires one only when a test fixture declares a
+            // module with a stdlib name -- `defmodule String do end` is how a
+            // project fakes a struct for its own tests -- and the workspace
+            // index then holds an empty `String`, so every call to the *real*
+            // `String.starts_with?/2` in the project resolves to it and reports
+            // undefined. On `elixir-ls` that is 525 files. Elixir warns on
+            // redefining the module and carries on; a source-level index cannot
+            // tell the shadow from the thing it shadows.
+            if is_language_module(&target) {
+                continue;
+            }
             if !workspace.declares(&target) {
                 continue;
             }
