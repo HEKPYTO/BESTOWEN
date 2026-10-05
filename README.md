@@ -239,7 +239,7 @@ file, not the two operations timed above.
 Verified locally, without publishing anything:
 
 - `cargo package` builds and **compiles the packaged tarball standalone**:
-  90 files, 1.1 MiB (352 KiB compressed). A crate that cannot build from its
+  91 files, 1.2 MiB (354 KiB compressed). A crate that cannot build from its
   own tarball is the commonest release failure, and it does not happen here.
 - The package carries no owner corpus. 93 tracked files, no path outside this
   repository. The 9 fixture files in it are the committed 7-module differential
