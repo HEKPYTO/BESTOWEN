@@ -537,12 +537,20 @@ impl<'a> Parser<'a> {
 
     fn parse_module(&mut self) {
         self.wrap(Module, |p| {
+            // `defimpl` is a macro, not a declaration. `defimpl encoder, for: X`
+            // names the protocol with a variable holding the module, which is how
+            // a protocol is implemented for a type chosen at runtime --
+            // `ecto/lib/ecto/json.ex` does it twice. Kernel's `defimpl` requires
+            // only an expression, so requiring an Alias here failed on ordinary
+            // library source. `defmodule` and `defprotocol` genuinely do require
+            // one, and the alias gate stays for them.
+            let names_protocol_by_expression = p.text() == "defimpl";
             p.bump(); // defmodule / defprotocol / defimpl
                       // The name must be an alias. `defmodule ((( A do` was accepted
                       // silently -- `(((A))` is a well-formed parenthesised term, so the
                       // expression rule swallowed a file that does not compile and
                       // reported nothing for it. Elixir requires a module name here.
-            if !p.at(Alias) && !p.at(Do) && !p.at_eof() {
+            if !names_protocol_by_expression && !p.at(Alias) && !p.at(Do) && !p.at_eof() {
                 p.recover("a module name");
             } else if !p.at(Do) && !p.at_eof() {
                 p.parse_expr(0);
