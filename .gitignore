@@ -44,6 +44,14 @@ erl_crash.dump
 # Python bytecode from the differential capture script
 __pycache__/
 
+# The probe file `examples/sites.rs` writes by default. Its own docstring says
+# `--out sites.json`, which lands in the repository root, and the entries below
+# only cover `tests/differential/sites-owner.json`. A probe file carries corpus
+# paths and module names, so an unignored default output is a leak waiting for
+# the first person who follows the documented command verbatim.
+sites.json
+/sites.json
+
 # Owner-corpus probe positions. The corpus is private and never committed
 # (README.md, roadmap 4.6); these carry its file paths and module names.
 # Regenerate: cargo run --release --example sites -- <corpus> --probes 30 \
