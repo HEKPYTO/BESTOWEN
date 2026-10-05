@@ -505,7 +505,12 @@ impl<'a> Lexer<'a> {
                 } else {
                     loop {
                         match self.peek() {
-                            Some(c) if is_ident_continue(c) => {
+                            // `@` is an atom-name character -- `:foo@bar@` is one
+                            // atom -- but it is not an identifier character, so it
+                            // belongs here rather than in `is_ident_continue`,
+                            // where it would make `x@y` a single identifier and
+                            // lose the attribute operator entirely.
+                            Some(c) if is_ident_continue(c) || c == b'@' => {
                                 if c >= 0x80 {
                                     self.bump_char()
                                 } else {

@@ -27,7 +27,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
 
 DEST="${BESTOWEN_PUBLIC_CORPUS:-$HOME/<public_corpus>}"
-BASELINE_TOTAL=3
+BASELINE_TOTAL=1
 BASELINE_LIB=0
 MIN_REPOS=8
 

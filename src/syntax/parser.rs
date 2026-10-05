@@ -930,6 +930,18 @@ impl<'a> Parser<'a> {
                 self.parse_postfix_tail();
                 return;
             }
+            // `..3` and a bare `..` -- a range with no left operand. `..` is
+            // otherwise only reachable as an infix operator, so `f(.., y)` and
+            // `x = (..)` had nowhere to start. The right side is optional, which
+            // is what makes a bare `..` a range at all. `1..`, `1..3` and
+            // `0..-1//1` go through the infix loop and never reach here.
+            Range => {
+                self.bump();
+                if self.can_start_expr() {
+                    self.parse_binary(InfixClass::Range.binding_power() + 1);
+                }
+                return;
+            }
             // `h(== / 2)` -- an operator used as a function reference, with no
             // `&`. Elixir's own tokenizer reclassifies an operator followed by
             // `/` as a `capture_op` precisely so the grammar can accept it where
