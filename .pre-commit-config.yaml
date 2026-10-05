@@ -1,0 +1,35 @@
+# Pre-commit: lint and format only.
+#
+# Roadmap task 4.4, and the repo rule that a new project needs pre-commit hooks
+# limited to lint and format. Tests are deliberately absent: the suite runs in
+# `scripts/ci.sh` against the real corpus, which a pre-commit hook has no way to
+# provide. Running the corpus sweep on every save would make committing slower
+# than the work, and a hook that is routinely skipped teaches the habit of
+# skipping hooks.
+#
+# Both hooks are `local` rather than `repo: rust-lang/...` so they run against
+# the toolchain `rust-toolchain.toml` pins, not whatever the hook's own repo
+# happens to use. A formatter disagreement between the two is a red gate that
+# has nothing to do with the change being committed.
+#
+# `pass_filenames: false` on clippy is not optional. Without it, pre-commit
+# passes the staged paths as arguments, and `--all-targets` then builds only
+# those, so a lint in an unstaged file is missed and the hook reports success on
+# a tree that does not compile.
+
+repos:
+  - repo: local
+    hooks:
+      - id: rustfmt
+        name: cargo fmt --check
+        entry: cargo fmt --all -- --check
+        language: system
+        types: [rust]
+        pass_filenames: false
+
+      - id: clippy
+        name: cargo clippy
+        entry: cargo clippy --all-targets --locked -- -D warnings
+        language: system
+        types: [rust]
+        pass_filenames: false
