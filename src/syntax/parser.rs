@@ -497,7 +497,7 @@ impl<'a> Parser<'a> {
                 // on a token it did not handle; burn it so we cannot spin.
                 self.recover("an expression");
             }
-            self.eat_trailing_comma();
+            self.eat_trailing_separator();
         }
         // The loop stops *at* `Eof`, so the trailing trivia and the `Eof`
         // token itself are still unwritten. Without this the tree silently
@@ -741,20 +741,21 @@ impl<'a> Parser<'a> {
             // A trailing comma between statements is legal, and idiomatic in
             // a formatted `mix.exs`. Leaving it behind makes the next
             // statement start on `,`, which nothing can parse.
-            self.eat_trailing_comma();
-            // A statement separator, which is legal anywhere `,` is. It matters
-            // here for `try do ...; rescue`: the `;` sits between the last
-            // expression and the clause keyword, and left alone the loop came
-            // back round and parsed it as an expression. `ecto_sql`'s
-            // `integration_test/pg/transaction_test.exs` is written that way.
-            if self.at(Semicolon) {
-                self.bump();
-            }
+            self.eat_trailing_separator();
         }
     }
 
-    fn eat_trailing_comma(&mut self) {
-        if self.at(Comma) {
+    /// A statement separator left over from the statement just parsed.
+    ///
+    /// `,` and `;` are both statement separators, and a block body that leaves
+    /// either behind comes back round and tries to parse it as an expression --
+    /// which nothing can do. `,` is the idiomatic one in a formatted `mix.exs`;
+    /// `;` is what `try do ...; rescue` is written with, and `ecto_sql`'s
+    /// `integration_test/pg/transaction_test.exs` does exactly that. Handling
+    /// only one of the two left the other as an expression wherever a comma
+    /// would have been accepted.
+    fn eat_trailing_separator(&mut self) {
+        if self.at(Comma) || self.at(Semicolon) {
             self.bump();
         }
     }
@@ -773,7 +774,7 @@ impl<'a> Parser<'a> {
             if self.pos == before {
                 self.recover("an expression");
             }
-            self.eat_trailing_comma();
+            self.eat_trailing_separator();
         }
     }
 
@@ -1308,7 +1309,7 @@ impl<'a> Parser<'a> {
             while !p.at(Stab) && !p.at(End) && !p.at(When) && !p.at_eof() {
                 let before = p.pos;
                 p.parse_expr(0);
-                p.eat_trailing_comma();
+                p.eat_trailing_separator();
                 if p.pos == before {
                     p.recover("a parameter");
                     break;
