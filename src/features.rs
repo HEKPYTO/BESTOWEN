@@ -998,7 +998,9 @@ fn in_a_typespec(
                 // exist -- 6 of Plug's 78 files, and 528 on `elixir-ls`. The
                 // `matches!` is on the whole word, so `typep` needs naming
                 // separately rather than being caught by a `type` prefix.
-                .is_some_and(|t| matches!(t.text(), "type" | "typep" | "spec" | "opaque" | "callback"))
+                .is_some_and(|t| {
+                    matches!(t.text(), "type" | "typep" | "spec" | "opaque" | "callback")
+                })
     })
 }
 
