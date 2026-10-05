@@ -559,7 +559,12 @@ impl<'a> Parser<'a> {
                       // parenthesised term, so the expression rule swallowed a file that
                       // does not compile and reported nothing for it. A `(` is neither an
                       // alias nor an identifier, so that guard still holds.
-            let names_module_by_value = names_protocol_by_expression || p.at(Identifier);
+                      // An atom names a module too, and that is the dynamic form:
+                      // `defmodule :erlang_like do` and `defmodule :"Elixir.RawModule" do`
+                      // are how a module gets its name from a value. Elixir's own suite
+                      // writes both, and so does Phoenix's router tests.
+            let names_module_by_value =
+                names_protocol_by_expression || matches!(p.kind(), Identifier | Atom);
             if !names_module_by_value && !p.at(Alias) && !p.at(Do) && !p.at_eof() {
                 p.recover("a module name");
             } else if !p.at(Do) && !p.at_eof() {
