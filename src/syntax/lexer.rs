@@ -781,6 +781,51 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// A quoted string stepped over *inside* a hole, where the walk is inline.
+    ///
+    /// `scan_to_closing_quote` is the right scanner for a string in statement
+    /// position: it ends the token at `#{` and pushes what is needed to finish
+    /// it later. Used here it stopped at the first hole *inside* the nested
+    /// string and pushed a `resume` entry that this inline walk never consumes
+    /// -- so the walk went on reading that hole's contents as its own and
+    /// closed on the first `}`, which is the `}` of `#{key}` rather than the end
+    /// of the enclosing hole. The stranded entry was then popped by whatever
+    /// quoted form came next, which is how a correctly-bounded sigil token
+    /// could still break the rest of the file. In a Livebook source that is the
+    /// difference between `~s/..#{g("#{k}")}../` parsing and every token after it
+    /// being wrong.
+    fn skip_quoted_inline(&mut self, quote: u8) -> bool {
+        loop {
+            match self.peek() {
+                None => return false,
+                Some(b'\\') => {
+                    self.bump();
+                    if self.bump().is_none() {
+                        return false;
+                    }
+                }
+                Some(b'#') if self.peek_at(1) == Some(b'{') => {
+                    self.bump();
+                    self.bump();
+                    if !self.scan_interpolation() {
+                        return false;
+                    }
+                }
+                Some(b) if b == quote => {
+                    self.bump();
+                    return true;
+                }
+                Some(b) => {
+                    if b >= 0x80 {
+                        self.bump_char();
+                    } else {
+                        self.bump();
+                    }
+                }
+            }
+        }
+    }
+
     /// Consume a `#{...}` hole, including its closing `}`.
     ///
     /// Depth tracking is the whole point: a `%{a: 1}` or a `}` closing a
@@ -814,13 +859,13 @@ impl<'a> Lexer<'a> {
                 }
                 Some(b'"') => {
                     self.bump();
-                    if !self.scan_to_closing_quote(b'"') {
+                    if !self.skip_quoted_inline(b'"') {
                         return false;
                     }
                 }
                 Some(b'\'') => {
                     self.bump();
-                    if !self.scan_to_closing_quote(b'\'') {
+                    if !self.skip_quoted_inline(b'\'') {
                         return false;
                     }
                 }
