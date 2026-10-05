@@ -24,6 +24,8 @@ import os
 import pathlib
 import subprocess
 import sys
+import shutil
+import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parent
@@ -79,17 +81,25 @@ def elixir_rejects(walk_root: str) -> tuple[set[str], int] | None:
     """Files Elixir's own parser rejects, or None when elixir is unavailable."""
     if not pathlib.Path(walk_root).is_dir():
         return None
-    script = HERE / "_elixir_parse_oracle.exs"
-    script.write_text(ELIXIR_WALKER)
+    # The walker is generated, so it goes in a temp dir. Writing it into
+    # scripts/ left an untracked file in a directory whose every other entry is
+    # hand-written, one `git add -A` away from the packaged file count and
+    # another `check_readme_claims` failure.
+    tmp = tempfile.mkdtemp(prefix="bestowen-oracle-")
     try:
-        out = subprocess.run(
-            ["elixir", str(script), walk_root],
-            capture_output=True,
-            text=True,
-            timeout=3600,
-        )
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        return None
+        script = pathlib.Path(tmp) / "walk.exs"
+        script.write_text(ELIXIR_WALKER)
+        try:
+            out = subprocess.run(
+                ["elixir", str(script), walk_root],
+                capture_output=True,
+                text=True,
+                timeout=3600,
+            )
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            return None
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
     seen = 0
     bad: set[str] = set()
     for line in out.stdout.splitlines():
