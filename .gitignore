@@ -61,3 +61,8 @@ tests/differential/sites-owner.json
 # names private corpus projects, and AGENTS.md allows only README.md, LICENSE and
 # CHANGELOG.md to ship as markdown.
 ISSUES.md
+
+# The live kanban board for this session. Never committed: it is a working
+# document, not part of the project, and AGENTS.md allows only README.md,
+# LICENSE and CHANGELOG.md to ship as markdown.
+HANDOFF.md
