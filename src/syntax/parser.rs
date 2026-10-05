@@ -1281,7 +1281,11 @@ impl<'a> Parser<'a> {
                 p.bump();
                 p.bump();
             }
-            while !p.at(Stab) && !p.at(End) && !p.at_eof() {
+            // `When` stops the loop because with no parameter there is nothing
+            // for the guard to ride along with. With parameters the guard is
+            // consumed as part of the last one, so `When` never reaches this
+            // test, and stopping on it costs nothing.
+            while !p.at(Stab) && !p.at(End) && !p.at(When) && !p.at_eof() {
                 let before = p.pos;
                 p.parse_expr(0);
                 p.eat_trailing_comma();
@@ -1291,6 +1295,14 @@ impl<'a> Parser<'a> {
                 }
             }
             p.no_stab = saved;
+            // `fn () when node() == :a -> true end` guards a parameter list
+            // that is empty. With parameters the guard rides along with the
+            // last one, so nothing is left over here; with none, nothing ever
+            // reads the `when` and the `->` check reports it missing.
+            if p.at(When) {
+                p.bump();
+                p.parse_expr(0);
+            }
             if p.at(Stab) {
                 p.bump();
             } else {
