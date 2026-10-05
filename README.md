@@ -220,9 +220,11 @@ and the reason is worth naming because it is not the one it looks like. Building
 the index once and reusing it only pays when one process answers many
 questions -- the server, which holds it across requests. `bestowen-cli
 references` answers one question and exits, so it pays the full build every time
-regardless of which path it takes: **5.6 ms at 33 files, 14.5 ms at 36, 32.6 ms
-at 117, 34.2 ms at 120**, about 285 microseconds per file, plus an 8 ms process
-spawn. That is under the 50 ms bar on every corpus here and grows with the
+regardless of which path it takes: **7.8 ms at 33 files, 13.9 ms at 36, 37.8 ms
+at 117, 35.3 ms at 120**, roughly 240-390 microseconds per file, plus an 8 ms
+process spawn. Those are post-switch figures; the free-function path measured 5.6
+/ 14.5 / 32.6 / 34.2 ms over the same corpora, so the switch bought coherence,
+not speed. That is under the 50 ms bar on every corpus here and grows with the
 project while the server's does not. The fix is a batch mode that answers many
 positions in one process, not a faster path.
 
