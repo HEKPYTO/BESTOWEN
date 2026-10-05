@@ -528,6 +528,10 @@ impl<'a> Parser<'a> {
             // code, which is how definitions inside a quoted body became
             // phantom definitions.
             self.parse_quote();
+            // `quote do ... end |> Macro.update_meta(...)` -- a pipe applied to
+            // the block it just produced. Without this the block ended the
+            // expression and the `|>` began a new, unparseable one.
+            self.parse_infix_tail(0);
         } else {
             self.parse_expr(0);
         }
@@ -782,6 +786,17 @@ impl<'a> Parser<'a> {
 
     fn parse_binary(&mut self, min_bp: u16) {
         self.parse_unary();
+        self.parse_infix_tail(min_bp);
+    }
+
+    /// The infix loop, split out so a construct that parses its own primary can
+    /// re-enter it. `parse_item` sends a `quote do ... end` block straight to
+    /// `parse_quote` and used to stop there, so `quote do ... end |> f()` lost
+    /// its pipe -- and that is how a quoted block is rewritten, in
+    /// `elixir/lib/regex.ex` and in Livebook. `x = quote do ... end |> f()`
+    /// worked, because the right-hand side of `=` goes through `parse_expr`,
+    /// which is what made the failure look like it was about pipes.
+    fn parse_infix_tail(&mut self, min_bp: u16) {
         loop {
             if self.at_eof() {
                 break;
