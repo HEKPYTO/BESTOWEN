@@ -212,6 +212,18 @@ because a benchmark that quietly drops the corpus it loses on is the marketing
 kind `docs/spec/publication.md` forbids. It exits non-zero rather than printing
 an empty comparison when `expert` cannot be run.
 
+**The batch CLI is a different path, and it costs more.** `bestowen-cli
+references` uses the free `references()` function, which rebuilds the module
+index, the alias table and the import graph for every file on every call, where
+the server uses a `ReferenceIndex` built once. Measured on this machine, minus an
+8 ms process spawn: **5.6 ms at 33 files, 14.5 ms at 36, 32.6 ms at 117, 34.2 ms
+at 120** -- roughly 285 microseconds per file, so it grows with the project while
+the indexed path does not. That is under the 50 ms bar on every corpus here and
+will not stay that way. The figures above are the server's; a large project run
+through the CLI is not the same measurement, and the two were checked against
+each other on 80 qualified call sites and agree on the answer, so the difference
+is cost, not correctness.
+
 Two things these numbers are not. They are not a comparison: `expert` was not
 measured on the same corpus, on the same day, by the same script, so nothing
 here says how this compares to it. And they are not a substitute for the
