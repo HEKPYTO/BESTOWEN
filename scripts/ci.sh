@@ -100,9 +100,13 @@ step "zero_findings --selftest" python3 scripts/zero_findings.py --selftest
 # which means it never ran in the gate, and roadmap 0.9 was never evidenced by
 # anything but a hand invocation. With a corpus set it takes under a second.
 if [ -n "${BESTOWEN_CORPUS:-}" ] && [ -n "${BESTOWEN_EBIN:-}" ]; then
+  # --nocapture so the file counts the test prints land in this step's log. Without
+  # it the log is identical whether the step swept 324 corpus files or the
+  # nine-file checked-in fixture, and this is the one exit-bar item whose evidence
+  # was previously just the word "ok".
   step "corpus --ignored (roadmap 0.9)" \
     env BESTOWEN_CORPUS="$BESTOWEN_CORPUS" BESTOWEN_EBIN="$BESTOWEN_EBIN" \
-    cargo test --release --test corpus -- --ignored
+    cargo test --release --test corpus -- --ignored --nocapture
 else
   echo "  (roadmap 0.9 injected-error test: BESTOWEN_EBIN unset, skipping -- the corpus IS set, so this is the compiled-beam, not the corpus)"
 fi

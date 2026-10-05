@@ -473,6 +473,15 @@ fn survives_injected_syntax_errors_in_real_files() {
         elixir_files(root, &mut files);
     }
     files.sort();
+    // The step in `ci.sh` runs this test alone, so without a line of its own its
+    // log is identical whether it walked 324 corpus files or the nine-file
+    // checked-in fixture. A passing step whose size is invisible evidences
+    // nothing about how much was checked.
+    eprintln!(
+        "roadmap 0.9: {} corpus file(s) across {} root(s); mutating 5",
+        files.len(),
+        roots.len()
+    );
 
     // Pick files with enough substance that deleting a token bites, and that
     // actually contain every token the five mutations need.
