@@ -228,8 +228,13 @@ def main() -> int:
     # Same convention as every other corpus-aware step: BESTOWEN_CORPUS is a
     # colon-separated list, and the probe list was generated from one root.
     given = [part for part in sys.argv[1].split(":") if part]
-    if not given:
-        print("no corpus given; skipping the definition check")
+    # The probe path is checked the same way `verify_hover` checks it. Without
+    # this, a gate run with no BESTOWEN_SITES passed "" as argv[2], `Path("")`
+    # resolved to `.`, and this step died on IsADirectoryError -- while its twin
+    # `verify_hover` skipped cleanly and reported ok. One crashed and one
+    # verified nothing, from the same empty argument.
+    if not given or not pathlib.Path(sys.argv[2]).is_file():
+        print("no corpus and probe file; skipping the definition check")
         return 0
     root = pathlib.Path(given[0]).resolve()
     sites = json.loads(pathlib.Path(sys.argv[2]).read_text())

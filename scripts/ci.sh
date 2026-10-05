@@ -50,8 +50,14 @@ for _r in <example_project>/apps/engine example example_optimized_backup EXAMPLE
     echo "  (inventory root not on disk, not counted: $_r)"
   fi
 done
-echo "  corpus roots: $(printf '%s' "$_roots" | tr ':' '\n' | grep -c .) of 9 in the inventory"
+# Counts `$BESTOWEN_CORPUS`, not `$_roots`, and prints the roots themselves.
+# Counting the default would repeat the defect this block exists to remove: a
+# caller pointing the gate at three roots would still be told "8 of 9".
 BESTOWEN_CORPUS="${BESTOWEN_CORPUS:-$_roots}"
+echo "  corpus: $(printf '%s' "$BESTOWEN_CORPUS" | tr ':' '\n' | grep -c .) roots ->" \
+  "$(printf '%s' "$BESTOWEN_CORPUS" | tr ':' '\n' | xargs -n1 basename 2>/dev/null | paste -sd, -)"
+[ -n "${BESTOWEN_EBIN:-}" ] || echo "  (BESTOWEN_EBIN unset: the parse sweep and the four sites steps will skip)"
+[ -n "${BESTOWEN_SITES:-}" ] || echo "  (BESTOWEN_SITES unset: references, definition and hover will skip)"
 BESTOWEN_EBIN="${BESTOWEN_EBIN:-}"
 BESTOWEN_SITES="${BESTOWEN_SITES:-}"
 
@@ -98,7 +104,7 @@ if [ -n "${BESTOWEN_CORPUS:-}" ] && [ -n "${BESTOWEN_EBIN:-}" ]; then
     env BESTOWEN_CORPUS="$BESTOWEN_CORPUS" BESTOWEN_EBIN="$BESTOWEN_EBIN" \
     cargo test --release --test corpus -- --ignored
 else
-  echo "  (roadmap 0.9 injected-error test: no corpus set, skipping)"
+  echo "  (roadmap 0.9 injected-error test: BESTOWEN_EBIN unset, skipping -- the corpus IS set, so this is the compiled-beam, not the corpus)"
 fi
 
 # A sites file generated against a different root makes every check that reads it
