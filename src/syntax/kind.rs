@@ -15,7 +15,7 @@
 //! carries the class, and the text tells the spelling apart.
 
 /// First discriminant reserved for nodes. Tokens are everything below this.
-pub const FIRST_NODE: u16 = 65;
+pub const FIRST_NODE: u16 = 66;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 #[repr(u16)]
 pub enum SyntaxKind {
