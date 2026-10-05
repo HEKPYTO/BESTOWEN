@@ -21,7 +21,25 @@ set -euo pipefail
 VERSION="0.1.11"
 DEST="${EXPERT_BIN:-/tmp/expert-bin}"
 BIN="$DEST/expert"
-ASSET="expert_$(uname -s | tr 'A-Z' 'a-z')_$(uname -m)"
+
+# `uname -m` is not the release's arch name: it reports `x86_64` where the
+# assets are `amd64`, and `aarch64` where they are `arm64`. Mapping it here --
+# before both the URL and the digest lookup -- is what keeps those two from
+# disagreeing. Building the URL straight from `uname -m` produced
+# `expert_linux_x86_64`, which 404s, and made the `expert_linux_amd64` digest
+# below unreachable: the script looked like it supported Linux and could not
+# fetch there. The unlisted-platform branch was hiding it.
+case "$(uname -s)/$(uname -m)" in
+  Darwin/arm64)  ASSET=expert_darwin_arm64 ;;
+  Darwin/x86_64) ASSET=expert_darwin_amd64 ;;
+  Linux/aarch64|Linux/arm64) ASSET=expert_linux_arm64 ;;
+  Linux/x86_64)  ASSET=expert_linux_amd64 ;;
+  *)
+    echo "expert 0.1.11 publishes no binary for $(uname -s)/$(uname -m)" >&2
+    echo "refusing to fetch an oracle this project cannot verify." >&2
+    exit 1 ;;
+esac
+
 URL="https://github.com/expert-lsp/expert/releases/download/v${VERSION}/${ASSET}"
 
 # The digest of the binary, pinned before it is trusted. Every number the
@@ -29,10 +47,10 @@ URL="https://github.com/expert-lsp/expert/releases/download/v${VERSION}/${ASSET}
 # verifying it is the difference between a reproducible measurement and an
 # anecdote about whatever arrived over the network.
 #
-# Taken from the release's own per-asset digests, and cross-checked against
-# the `expert_checksums.txt` published beside them. An unpinned platform is an
-# error, not a warning: an oracle that cannot be verified but runs anyway is
-# precisely what this prevents.
+# Keyed on the same $ASSET the URL uses, so a lookup cannot succeed for a
+# different binary than the one downloaded. Taken from the release's own
+# per-asset digests and cross-checked against the `expert_checksums.txt`
+# published beside them.
 case "$ASSET" in
   expert_darwin_arm64) EXPECTED_SHA256=3ee75d20b494c065856cf3aa8ff0d6ab6dec5109e10b25d4f93fca57bf94050c ;;
   expert_darwin_amd64) EXPECTED_SHA256=524977923fce54a097999b6a950aa329f219aa5279b5e6a6fedb144af06b24a3 ;;
