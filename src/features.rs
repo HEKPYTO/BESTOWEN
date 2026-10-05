@@ -990,7 +990,15 @@ fn in_a_typespec(
             && n.descendants_with_tokens()
                 .filter_map(|c| c.into_token())
                 .find(|t| t.kind() == crate::syntax::SyntaxKind::Identifier)
-                .is_some_and(|t| matches!(t.text(), "type" | "spec" | "opaque"))
+                // `callback` and `typep` are typespecs as much as `spec` and
+                // `type` are. Plug declares `@callback send_resp(payload,
+                // status :: Conn.status(), ...)` and `@callback
+                // handle_errors(Plug.Conn.t(), ...)`, and every type reference
+                // inside one was reported as a call to a function that does not
+                // exist -- 6 of Plug's 78 files, and 528 on `elixir-ls`. The
+                // `matches!` is on the whole word, so `typep` needs naming
+                // separately rather than being caught by a `type` prefix.
+                .is_some_and(|t| matches!(t.text(), "type" | "typep" | "spec" | "opaque" | "callback"))
     })
 }
 
