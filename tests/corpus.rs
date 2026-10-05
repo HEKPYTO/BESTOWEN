@@ -381,6 +381,14 @@ fn parses_the_corpus_without_losing_a_byte() {
         files_with_error_nodes.len(),
         100.0 * files_with_error_nodes.len() as f64 / files.len() as f64
     );
+    // The paths, not just the count. A flat total cannot tell a regression in
+    // shipped library source from an improvement in a `.exs` fixture: fix three
+    // fixtures, break one `lib/` file, the number falls and a ratchet on the
+    // total stays green. `scripts/public_corpus_check.sh` classifies these into
+    // library and test and ratchets each separately.
+    for path in &files_with_error_nodes {
+        eprintln!("  failing file: {path}");
+    }
     eprintln!("  error nodes:        {error_nodes}");
     eprintln!("  diagnostics:        {diagnostics}");
     eprintln!("  Module nodes:       {modules}");

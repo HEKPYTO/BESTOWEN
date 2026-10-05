@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Ratchet on public, production Elixir.
+# Ratchet on public, production Elixir, split by what the failure actually is.
 #
 #   scripts/public_corpus_check.sh
 #
@@ -7,22 +7,28 @@
 # a replacement baseline: the initial milestone exit bar is written against the public
 # corpus, and folding these clones into that default would move its denominator
 # and invalidate every figure the README publishes. So this runs its own sweep
-# and reports its own number beside nothing else.
+# and reports its own numbers beside nothing else.
 #
-# Why a ratchet and not a zero: a parser is never going to parse 100% of the
-# ecosystem, and an assert of zero would be red on day one and get disabled
-# within a week. The bar is the number measured on 2026-10-05. It passes today
-# and fails the moment a twenty-ninth file appears -- which is the only way a
-# regression announces itself before the release.
+# Why two ratchets and not one. A flat `total <= 28` lets a library regression
+# hide inside a test-file improvement: fix three `.exs` fixtures, break one
+# `lib/` file, the total falls to 26 and a flat ratchet stays green. Library
+# source and test fixtures are not the same defect -- a navigation tool is
+# defeated by the first and merely incomplete on the second -- so each gets its
+# own number, and neither can be traded against the other.
 #
-# The 28 are real deployed code, not fixtures. See
-# `docs/research/evidence/corpus-inventory.md (second tier: public production Elixir)` for the breakdown.
+# Not zero: a parser will never cover the whole ecosystem, and an assert of zero
+# would be red on day one and disabled within a week. Both bars are the counts
+# measured on 2026-10-05 and fail the moment either rises.
+#
+# See `docs/research/evidence/corpus-inventory.md`, "Second tier: public
+# production Elixir", for the per-repo table and the construct families.
 
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
 
 DEST="${BESTOWEN_PUBLIC_CORPUS:-$HOME/<public_corpus>}"
-BASELINE=28
+BASELINE_TOTAL=28
+BASELINE_LIB=8
 MIN_REPOS=8
 
 if [ ! -d "$DEST" ]; then
@@ -32,12 +38,15 @@ fi
 
 roots=("$DEST"/*/*)
 present=0
+files=0
 for r in "${roots[@]}"; do
-  [ -d "$r" ] && present=$((present + 1))
+  if [ -d "$r" ]; then
+    present=$((present + 1))
+    files=$((files + $(find "$r" \( -name '*.ex' -o -name '*.exs' \) \
+                   -not -path '*/.git/*' -not -path '*/deps/*' \
+                   -not -path '*/_build/*' 2>/dev/null | wc -l | tr -d ' ')))
+  fi
 done
-files=$(find "$DEST" \( -name '*.ex' -o -name '*.exs' \) \
-        -not -path '*/.git/*' -not -path '*/deps/*' -not -path '*/_build/*' \
-        2>/dev/null | wc -l | tr -d ' ')
 echo "  public corpus: $present repos, $files .ex/.exs files"
 
 if [ "$present" -lt "$MIN_REPOS" ]; then
@@ -51,28 +60,42 @@ fi
 corpus=$(IFS=:; echo "${roots[*]}")
 out=$(BESTOWEN_CORPUS="$corpus" BESTOWEN_EBIN="${BESTOWEN_EBIN:-}" \
       cargo test --release --test corpus -- --nocapture 2>&1)
-line=$(echo "$out" | grep "files with errors")
-got=$(echo "$line" | grep -oE "files with errors: +[0-9]+" | grep -oE "[0-9]+$")
-[ -z "$got" ] && got=$(echo "$line" | grep -oE "[0-9]+" | head -1)
-echo "  $line"
-echo "$out" | grep -E "lost bytes|empty trees|structural problems" | sed 's/^ */  /'
+echo "$out" | grep -E "^corpus:|files with errors|lost bytes|empty trees|structural problems" \
+  | sed 's/^ *//; s/^/  /'
 
-if [ -z "$got" ]; then
-  echo "  FAIL the sweep printed no file count" >&2
+# `tests/corpus.rs` prints one `failing file:` line per offending path, so the
+# split is read off the same measurement the total comes from rather than from
+# a second, differently-scoped walk.
+failing=$(echo "$out" | grep "failing file:" | sed 's/.*failing file: //')
+[ -z "$failing" ] && echo "$out" | grep -q "files with errors:  0 " && failing=""
+if [ -z "$failing" ] && ! echo "$out" | grep -q "failing file:"; then
+  echo "  FAIL the sweep printed no file list; the ratchet cannot classify it" >&2
   exit 1
 fi
 
-if [ "$got" -gt "$BASELINE" ]; then
-  # Library source and test fixtures are not the same defect. A navigation tool
-  # is defeated by the former; the latter is a scoping question. Reported apart
-  # so a regression in either is attributable.
-  echo "  FAIL $got files with errors, baseline $BASELINE. Which repo:" >&2
+# A path under a test directory, or named `*_test.ex{,s}`, is a fixture. Anything
+# else is shipped library source -- including Elixir's own suites, which live at
+# `lib/<app>/test/...`, and `doctests.ex`, which is not a test file.
+fixtures=$(echo "$failing" | grep -E "/(test|tests)/|_test\.(ex|exs)$" -c || echo 0)
+total=$(echo "$failing" | grep -c . || echo 0)
+lib=$((total - fixtures))
+echo "  library source: $lib (baseline $BASELINE_LIB)   test fixtures: $fixtures"
+
+fail=0
+if [ "$lib" -gt "$BASELINE_LIB" ]; then
+  echo "  FAIL $lib library files with errors, baseline $BASELINE_LIB:" >&2
+  echo "$failing" | grep -vE "/(test|tests)/|_test\.(ex|exs)$" \
+    | sed "s|$DEST/||; s/^/        /" >&2
+  fail=1
+fi
+if [ "$total" -gt "$BASELINE_TOTAL" ]; then
+  echo "  FAIL $total files with errors, baseline $BASELINE_TOTAL. Which repo:" >&2
   for r in "${roots[@]}"; do
     n=$(BESTOWEN_CORPUS="$r" cargo test --release --test corpus -- --nocapture 2>&1 \
-        | grep -oE "files with errors: +[0-9]+" | grep -oE "[0-9]+$")
-    [ -n "$n" ] && [ "$n" -gt 0 ] && echo "        ${r#$DEST/}: $n" >&2
+        | grep -c "failing file:" || echo 0)
+    [ "${n:-0}" -gt 0 ] && echo "        ${r#$DEST/}: $n" >&2
   done
-  exit 1
+  fail=1
 fi
-
-echo "  public corpus: $got files with errors (baseline $BASELINE) -- ok"
+[ "$fail" -eq 0 ] && echo "  public corpus: ok ($lib library, $fixtures test)"
+exit "$fail"
