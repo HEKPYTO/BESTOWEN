@@ -27,7 +27,7 @@ REPOS=(
   "elixir-ecto/ecto"
   "phoenixframework/phoenix_live_view"
   "oban-bg/oban"
-  "discord/broadway"
+  "dashbitco/broadway"
   "elixir-plug/plug"
   "absinthe-graphql/absinthe"
   "elixir-mint/mint"
