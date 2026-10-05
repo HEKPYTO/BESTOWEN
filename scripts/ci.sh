@@ -208,6 +208,11 @@ for bare_probe in "${_probe_roots[@]}"; do
   step "qualified_call_probe ${bare_probe##*/}" \
     python3 scripts/qualified_call_probe.py "$bare_probe"
 done
+# A second measurement over public, production Elixir -- deliberately not the
+# default root list, which is the owner's corpus and the denominator every
+# published figure rests on. Ratchets at the baseline it was measured at;
+# skips with a notice when public_corpus/ has not been fetched.
+step "public_corpus_check"    ./scripts/public_corpus_check.sh
 step "check_readme_claims --selftest" \
   python3 scripts/check_readme_claims.py --selftest
 if [ "${#ROOTS[@]}" -gt 0 ]; then
