@@ -62,10 +62,10 @@ tests/differential/sites-owner.json
 # CHANGELOG.md to ship as markdown.
 ISSUES.md
 
-# The live kanban board for this session. Never committed: it is a working
-# document, not part of the project, and AGENTS.md allows only README.md,
-# LICENSE and CHANGELOG.md to ship as markdown.
-HANDOFF.md
+# The live kanban board of this session is `HANDOFF.md`, and it is committed
+# on purpose: a session that is cut off has to be picked up from another one,
+# and a board that lives on one disk only does not survive a lost machine. It
+# is excluded from the package in Cargo.toml, so it ships with nothing.
 
 # Pi session scratch: the todo store and its state. Never committed, never packaged.
 /.pi/
