@@ -4,10 +4,10 @@ Lexer, parser and syntax kinds. Nothing in here knows what a module is.
 
 | File | Lines | What it holds |
 |---|---:|---|
-| `kind.rs` | 533 | `SyntaxKind` and the precedence table |
-| `lexer.rs` | 1,935 | Bytes to tokens. The only place that looks at characters |
+| `kind.rs` | 558 | `SyntaxKind` and the precedence table |
+| `lexer.rs` | 2,018 | Bytes to tokens. The only place that looks at characters |
 | `token.rs` | 256 | Token payloads, trivia, and `LineIndex` |
-| `parser.rs` | 1,980 | Tokens to a green tree. Precedence climbing, error recovery |
+| `parser.rs` | 2,193 | Tokens to a green tree. Precedence climbing, error recovery |
 | `attrs.rs` | 217 | `@moduledoc`, `@doc`, `@behaviour`, `@type` and friends |
 | `mod.rs` | 13 | Re-exports |
 
@@ -40,8 +40,9 @@ are walked but not indexed.
 
 Each was found by putting the **Elixir standard library** into
 `tests/corpus.rs` — 559 files written to break parsers — and reading which
-positions failed. None was reachable from the owner's 266 files or from Phoenix,
-and each now has a test beside the code that broke.
+positions failed. None was reachable from the owner's own corpus — **266 files**
+at the time, **324** in the population of record today — or from Phoenix, and
+each now has a test beside the code that broke.
 
 | Shape | What went wrong |
 |---|---|
