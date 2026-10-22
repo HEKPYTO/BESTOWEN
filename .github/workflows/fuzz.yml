@@ -24,6 +24,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The runner image has git and node, not Rust.
+      - name: Install rustup
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
       # `libfuzzer-sys` needs nightly and `rust-toolchain.toml` pins 1.98
       # stable. `+nightly` on the command line beats a directory pin, and
       # `rust-src` is what --build-std rebuilds the standard library from.

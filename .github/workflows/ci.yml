@@ -13,6 +13,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The runner image has git and node, not Rust. Bootstrap rustup; the
+      # pinned channel and its components are installed by the next step.
+      - name: Install rustup
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
       # rust-toolchain.toml pins the channel and installs rustfmt and clippy
       # with it, so `rustup show` is the whole toolchain step. No third-party
       # action is involved.
