@@ -57,6 +57,26 @@ Every link the walk refused is named, with the reason. The CLI carries them
 under `refused` in `index --json` and prints them on stderr; the server prints
 them on stderr.
 
+## A module's entry is the union of every file that declares it
+
+A module's entry in the index is the union of what **every file that declares
+it** defines, and two files can declare the same module. So a replace rebuilds
+the entries of the modules the edited file touches, from all the files that
+declare them, and not from the edited file alone. Rebuilding from that file
+alone dropped the other file's definitions, and a bare call to one of them
+stopped resolving after an edit to an unrelated file.
+
+## One filter for the two call site scans
+
+`features::call_sites` answers for navigation and `features::all_call_sites`
+answers for diagnostics. They are two scans on purpose: one reaches every call,
+the other only qualified ones. But they share the rule that decides what sits
+inside an attribute, so the same attribute is a call site for neither or for
+both. They did not agree before: the navigation scan read every attribute as
+not a call, and the diagnostics scan read only the typespecs that way, so a
+qualified call inside any other attribute was a call for one and not for the
+other.
+
 ## What a position resolves to
 
 `features::reference_target` is the one answer to "what is at this position",

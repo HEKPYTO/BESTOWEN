@@ -56,7 +56,7 @@ minutes. The dead call is the kind a reader skips past.
 |---|---|
 | `bestowen-cli parse <file>` | The tree, as indented text, or the diagnostics |
 | `bestowen-cli index <dir>` | The module table; `--json` for the machine form |
-| `bestowen-cli check <dir>` | Semantic diagnostics as SARIF 2.1.0, `--fail-on-error` for CI |
+| `bestowen-cli check <dir>` | Every finding as SARIF 2.1.0, `--fail-on-error` for CI |
 | `bestowen-cli references <dir> <file>:<line>:<char>` | Every call site of one function; `--json` for the machine form |
 | `bestowen-cli sites <dir>` | Every call site in the tree, one per line |
 
@@ -112,3 +112,23 @@ ordinary.
 The links the walk refused are named. `bestowen-cli index --json` carries
 them under `refused`, each with the link and the reason, and both binaries
 print them on stderr.
+
+## What `check` reports
+
+`check` reports two kinds of finding in one list, in the same shape to a
+consumer: what the semantic layer found, and the **parse errors** it found. A
+file that does not parse is a finding for that file, with the parser's own
+message, the line and column it was found at, and the severity `error`. In
+SARIF it carries the rule `parse-error`; the JSON and text forms carry the same
+fields as every other finding.
+
+It used to count the parse errors and throw the count away. The log then
+carried nothing for the broken file, and only the exit code said that
+something was wrong, so a file that does not parse looked exactly like a file
+with nothing wrong in it.
+
+The server reports the same parse errors, in its own shape: a
+`textDocument/publishDiagnostics` for the file that was opened or edited. The
+two are different instruments over different populations -- the CLI sweeps a
+whole tree once, the server publishes per file as the editor touches it -- so
+their counts are not compared with each other.

@@ -634,6 +634,30 @@ pub fn owns_module(index: &ModuleIndex, module: &str) -> bool {
     index.declares(module)
 }
 
+/// The offset of every token that sits inside an attribute.
+///
+/// An attribute's value is not a call. `@masks (for sq <- 0..63 do ... end)`
+/// was reported as a bare call to `castling_masks/1`, and `@spec
+/// open_v2(V2.t())` as a call to `t/0` -- so the index held callers that do
+/// not exist, and `references` reported a spec mention as a use of the
+/// function.
+///
+/// Both scans that read call sites use this one filter. They did not agree
+/// before: this one read every attribute this way, and the other read only
+/// the typespecs, so the same attribute was a call site for one scan and not
+/// for the other, and the CLI and the server answered differently about the
+/// same line.
+fn attribute_tokens(
+    tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+) -> std::collections::HashSet<u32> {
+    tree.descendants()
+        .filter(|n| n.kind() == SyntaxKind::Attribute)
+        .flat_map(|n| n.descendants_with_tokens())
+        .filter_map(|c| c.into_token())
+        .map(|t| u32::from(t.text_range().start()))
+        .collect()
+}
+
 /// Find every call site in one file that names `name`.
 ///
 /// `arity` of `None` matches any arity, which is what "what is under this
@@ -659,15 +683,8 @@ pub fn call_sites(
     // each as a bare call -- so the index held callers that do not exist and
     // `references` would report a spec mention as a use of the function. 362 of
     // the 11,136 call sites on this corpus sat inside an attribute, nearly all
-    // of them spec types. Collected up front from each attribute's descendants,
-    // which is the same set without walking every token's ancestors.
-    let in_attribute: std::collections::HashSet<u32> = tree
-        .descendants()
-        .filter(|n| n.kind() == SyntaxKind::Attribute)
-        .flat_map(|n| n.descendants_with_tokens())
-        .filter_map(|c| c.into_token())
-        .map(|t| u32::from(t.text_range().start()))
-        .collect();
+    // of them spec types.
+    let in_attribute = attribute_tokens(tree);
 
     for (i, token) in tokens.iter().enumerate() {
         if token.kind() != SyntaxKind::Identifier || name.is_some_and(|want| token.text() != want) {
@@ -1025,35 +1042,6 @@ fn is_language_module(name: &str) -> bool {
     )
 }
 
-/// Whether `offset` falls inside a `@type`, `@spec` or `@opaque` attribute.
-fn in_a_typespec(
-    tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
-    offset: rowan::TextSize,
-) -> bool {
-    let token = match tree.token_at_offset(offset) {
-        rowan::TokenAtOffset::None => return false,
-        rowan::TokenAtOffset::Single(t) => t,
-        rowan::TokenAtOffset::Between(_, t) => t,
-    };
-    token.parent_ancestors().any(|n| {
-        n.kind() == crate::syntax::SyntaxKind::Attribute
-            && n.descendants_with_tokens()
-                .filter_map(|c| c.into_token())
-                .find(|t| t.kind() == crate::syntax::SyntaxKind::Identifier)
-                // `callback` and `typep` are typespecs as much as `spec` and
-                // `type` are. Plug declares `@callback send_resp(payload,
-                // status :: Conn.status(), ...)` and `@callback
-                // handle_errors(Plug.Conn.t(), ...)`, and every type reference
-                // inside one was reported as a call to a function that does not
-                // exist -- 6 of Plug's 78 files, and 528 on `elixir-ls`. The
-                // `matches!` is on the whole word, so `typep` needs naming
-                // separately rather than being caught by a `type` prefix.
-                .is_some_and(|t| {
-                    matches!(t.text(), "type" | "typep" | "spec" | "opaque" | "callback")
-                })
-    })
-}
-
 /// The two workspace-wide sets every file's semantic findings are judged
 /// against: everything defined anywhere, and the modules a `use` may generate.
 ///
@@ -1071,8 +1059,8 @@ pub struct WorkspaceFacts {
     /// mistake depends on what the module *declares*, not on where the call
     /// sits lexically. GenDAP builds its event types with a `field/2` macro and
     /// writes type references as arguments to it, so there is no `@spec` or
-    /// `@type` ancestor above them for `in_a_typespec` to find -- 186 files on
-    /// `elixir-ls` before this.
+    /// `@type` ancestor above them for the attribute filter to find -- 186
+    /// files on `elixir-ls` before this.
     pub types: std::collections::HashSet<(String, String)>,
 }
 
@@ -1323,16 +1311,15 @@ pub fn semantic_diagnostics_for(
             // A typespec is not a call site. `@spec fetch_metadata(binary()) ::`
             // and `@type king_pos :: {Board.square() | nil}` name *types*, and a
             // type the workspace has not read is not a missing function. 25 of
-            // the 112 findings on a seven-project workspace were this.
-            if in_a_typespec(tree, call.range.start()) {
-                continue;
-            }
+            // the 112 findings on a seven-project workspace were this. The
+            // filter that decides it is the one both scans use, so the
+            // navigation scan and this one cannot disagree about a spec.
             let target = aliases.resolve_qualified(qualifier);
             // A type is referenced by calling it: `Areas.t()`. Deciding by
             // declaration rather than by lexical context is what makes this
-            // work -- `in_a_typespec` can only see a call that sits under a
-            // `@spec` or `@type`, and GenDAP writes type references as arguments
-            // to a `field/2` macro, where there is no such ancestor.
+            // work -- a type reference under a `@spec` or `@type` is not a call
+            // site at all, and GenDAP writes type references as arguments to a
+            // `field/2` macro, where there is no such ancestor.
             // `Module.module_info/0,1` and `Module.__info__/1` are generated by
             // the compiler on
             // every module in the system, whether or not the source names them.
@@ -1427,6 +1414,9 @@ fn nearest_module(index: &ModuleIndex, offset: TextRange) -> Option<String> {
 ///
 /// Changing one and not the other is how the CLI and the server came to answer
 /// differently; keep the rules here stated rather than inferred.
+///
+/// The one rule they share is `attribute_tokens`: a token inside an attribute
+/// is not a call site for either scan.
 fn all_call_sites(tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>) -> Vec<CallSite> {
     let mut out = Vec::new();
     let tokens: Vec<_> = tree
@@ -1434,9 +1424,13 @@ fn all_call_sites(tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>) -> Ve
         .filter_map(|c| c.into_token())
         .filter(|t| !t.kind().is_trivia())
         .collect();
+    let in_attribute = attribute_tokens(tree);
 
     for (i, token) in tokens.iter().enumerate() {
         if token.kind() != SyntaxKind::Identifier {
+            continue;
+        }
+        if in_attribute.contains(&u32::from(token.text_range().start())) {
             continue;
         }
         let qualifier = if i >= 2
@@ -1712,6 +1706,13 @@ impl FileIndexes {
     /// A one-character edit re-derives the file that changed, not the project.
     /// Rebuilding the whole set on every keystroke is what made a warm edit on
     /// `phoenix` cost 246 ms against a 50 ms bar.
+    ///
+    /// A module's entry is the union of what every file that declares it
+    /// defines, and two files can declare the same module. So the modules
+    /// this file touches are rebuilt from all of them. Rebuilding them from
+    /// this file alone dropped what the other files declared, and a bare call
+    /// to one of those definitions stopped resolving after an edit to an
+    /// unrelated file.
     pub fn replace(
         &mut self,
         at: usize,
@@ -1719,54 +1720,38 @@ impl FileIndexes {
         tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
     ) {
         let mut mine: Vec<(String, String, u32)> = Vec::new();
-        let mut fresh: std::collections::HashMap<
-            String,
-            std::collections::HashMap<String, std::collections::HashSet<u32>>,
-        > = std::collections::HashMap::new();
         for module in &index.modules {
-            let names = fresh.entry(module.name.clone()).or_default();
             for def in &module.defs {
-                names.entry(def.name.clone()).or_default().insert(def.arity);
                 mine.push((module.name.clone(), def.name.clone(), def.arity));
             }
         }
-        // Drop this file's contribution module by module, then add the new one.
-        // Removing by `(module, name, arity)` alone would erase another file's
-        // identical definition, so only entries this file owned are touched --
-        // and since a set cannot be decremented, the module's whole entry is
-        // rebuilt from `indexes` below.
-        for (module, name, _arity) in self.by_file.get(at).into_iter().flatten() {
-            if let Some(names) = self.defines.get_mut(module) {
-                names.remove(name);
-                if names.is_empty() {
-                    self.defines.remove(module);
-                }
+        // The modules whose entry has to be rebuilt: the ones this file
+        // declared before the edit, and the ones it declares now. A module it
+        // no longer declares is in the first list and nowhere else, so its
+        // entry goes away with the file.
+        let mut touched: Vec<String> = self
+            .by_file
+            .get(at)
+            .into_iter()
+            .flatten()
+            .map(|(module, _, _)| module.clone())
+            .collect();
+        for module in &index.modules {
+            if !touched.contains(&module.name) {
+                touched.push(module.name.clone());
             }
         }
-        if at < self.by_file.len() {
-            self.by_file[at] = mine;
-        } else {
+        if at >= self.indexes.len() {
+            self.indexes
+                .resize(at + 1, crate::semantics::ModuleIndex::default());
+        }
+        self.indexes[at] = index;
+        if at >= self.by_file.len() {
             self.by_file.resize(at + 1, Vec::new());
-            self.by_file[at] = self
-                .indexes
-                .get(at)
-                .map(|i| {
-                    i.modules
-                        .iter()
-                        .flat_map(|m| {
-                            m.defs
-                                .iter()
-                                .map(|d| (m.name.clone(), d.name.clone(), d.arity))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
         }
-        for (module, names) in fresh {
-            self.defines.insert(module, names);
-        }
-        if at < self.indexes.len() {
-            self.indexes[at] = index;
+        self.by_file[at] = mine;
+        for module in touched {
+            self.rebuild_module(&module);
         }
         // The tree node moved, so the old pointer must stop resolving to it.
         let stale: Vec<usize> = self
@@ -1779,6 +1764,29 @@ impl FileIndexes {
             self.by_tree.remove(&key);
         }
         self.by_tree.insert(tree_key(tree), at);
+    }
+
+    /// Rebuild one module's entry from every file that declares it.
+    ///
+    /// A set cannot be decremented, so a file's contribution cannot be
+    /// withdrawn from a module's entry one name at a time: another file may
+    /// have declared the same name. The entry is therefore the union over the
+    /// files, and it is rebuilt from them.
+    fn rebuild_module(&mut self, module: &str) {
+        let mut names: std::collections::HashMap<String, std::collections::HashSet<u32>> =
+            std::collections::HashMap::new();
+        for triples in &self.by_file {
+            for (declared, name, arity) in triples {
+                if declared == module {
+                    names.entry(name.clone()).or_default().insert(*arity);
+                }
+            }
+        }
+        if names.is_empty() {
+            self.defines.remove(module);
+        } else {
+            self.defines.insert(module.to_string(), names);
+        }
     }
 
     /// The whole set, for callers that already hold it.
@@ -2493,6 +2501,98 @@ mod tests {
         assert!(
             checked > 20,
             "the fixture defines enough to be worth checking"
+        );
+    }
+
+    /// The two call site scans must agree about what sits inside an attribute.
+    ///
+    /// One scan read every token inside an attribute as not a call. The other
+    /// read only the typespec attributes that way, so a qualified call inside
+    /// any other attribute was a call for one scan and not for the other: the
+    /// same attribute was counted twice, or not at all, depending on which
+    /// scan asked. The CLI and the server then answered differently about the
+    /// same line of the same file.
+    #[test]
+    fn the_two_scans_agree_about_a_call_inside_an_attribute() {
+        let src = "defmodule A do\n  @masks Helper.build()\n  def go, do: Helper.build()\nend\n";
+        let tree = tree_of(src);
+        assert_eq!(
+            call_sites(&tree, Some("build"), None).len(),
+            1,
+            "the call inside the attribute is not a call site"
+        );
+        assert_eq!(
+            all_call_sites(&tree).len(),
+            1,
+            "the diagnostics scan sees the same call sites the navigation scan does"
+        );
+    }
+
+    /// The same agreement, for a type reference inside a spec.
+    ///
+    /// `@spec open_v2(V2.t(), String.t())` names two modules and no function.
+    /// The diagnostics scan had its own rule for it, and the navigation scan
+    /// had another; one filter decides it for both now.
+    #[test]
+    fn the_two_scans_agree_about_a_type_inside_a_spec() {
+        let src = "defmodule A do\n  @spec open_v2(V2.t(), String.t()) :: {:ok, term}\n  def open_v2(a, b), do: :ok\nend\n";
+        let tree = tree_of(src);
+        assert!(
+            call_sites(&tree, Some("t"), None).is_empty(),
+            "a spec type is not a call"
+        );
+        assert!(
+            all_call_sites(&tree).is_empty(),
+            "the diagnostics scan reads the spec the same way"
+        );
+    }
+
+    /// Reindexing one file must not drop what another file declared.
+    ///
+    /// Two files can declare the same module. The module's entry is the union
+    /// of what every file that declares it defines, so replacing one file's
+    /// index has to rebuild that union from all of them.
+    ///
+    /// It did not: the replacement wrote the edited file's own definitions
+    /// over the module's whole entry, so the other file's definitions
+    /// vanished. A bare call to one of them stopped resolving after an edit
+    /// to an unrelated file, and nothing said so.
+    #[test]
+    fn reindexing_one_file_keeps_the_other_files_definitions() {
+        let first = "defmodule Shared do\n  def from_first, do: :first\nend\n";
+        let second = "defmodule Shared do\n  def from_second, do: :second\nend\n";
+        let files = vec![
+            (
+                "first.ex".to_string(),
+                first.to_string(),
+                parse_str(first).syntax,
+            ),
+            (
+                "second.ex".to_string(),
+                second.to_string(),
+                parse_str(second).syntax,
+            ),
+        ];
+        let mut pre = FileIndexes::build(&files);
+        assert!(
+            pre.defines("Shared", "from_first", 0) && pre.defines("Shared", "from_second", 0),
+            "both files contribute to the module they share"
+        );
+
+        // The first file is edited. Its module keeps its name, so the module's
+        // entry is rebuilt, and the second file's definition is still in it.
+        let edited = "defmodule Shared do\n  def from_first, do: :edited\nend\n";
+        let tree = parse_str(edited).syntax;
+        let index = module_index(&tree, edited);
+        pre.replace(0, index, &tree);
+
+        assert!(
+            pre.defines("Shared", "from_second", 0),
+            "the other file's definition survived the reindex"
+        );
+        assert!(
+            pre.defines("Shared", "from_first", 0),
+            "the edited file's own definition is in the entry"
         );
     }
 

@@ -522,6 +522,17 @@ fn print_node(node: &rowan::SyntaxNode<Bestowen>, depth: usize, trivia: bool) {
     }
 }
 
+/// One finding, with the rule that names it.
+///
+/// `check` reports two kinds: what the semantic layer found, and the parse
+/// errors the parser found. They are the same shape to a consumer, and they
+/// are not the same rule.
+struct Finding {
+    path: String,
+    diagnostic: LocatedDiagnostic,
+    rule: &'static str,
+}
+
 /// `check`: every finding in a project, as SARIF by default.
 ///
 /// The path travels with each finding so the log points at the file, which is
@@ -580,15 +591,20 @@ fn check_command(args: &[String]) -> Result<ExitCode, std::string::String> {
 
     let mut trees = Vec::new();
     let mut facts = Vec::new();
-    let mut parse_errors = 0usize;
+    let mut parse_findings: Vec<(String, LocatedDiagnostic)> = Vec::new();
     for path in &files {
         let Ok(source) = std::fs::read_to_string(path) else {
             continue;
         };
         let parse = parse_str(&source);
-        if !parse.diagnostics.is_empty() {
-            parse_errors += 1;
-        }
+        // A file that does not parse is a finding. The count of these was
+        // taken and thrown away, so the log carried nothing for the broken
+        // file and only the exit code said that something was wrong.
+        parse_findings.extend(
+            bestowen::features::diagnostics(&source, &parse.diagnostics)
+                .into_iter()
+                .map(|d| (path.display().to_string(), d)),
+        );
         facts.push((
             path.display().to_string(),
             file_facts(&parse.syntax, &source),
@@ -627,26 +643,52 @@ fn check_command(args: &[String]) -> Result<ExitCode, std::string::String> {
         }
     };
 
-    let failing = found.iter().any(|(_, d)| rank(d.severity) <= threshold)
-        || (threshold == 0 && parse_errors > 0);
+    // Both kinds of finding, in one list, ordered the way a reader reads.
+    let mut findings: Vec<Finding> = found
+        .into_iter()
+        .map(|(path, diagnostic)| Finding {
+            path,
+            rule: rule(&diagnostic.message),
+            diagnostic,
+        })
+        .collect();
+    findings.extend(
+        parse_findings
+            .into_iter()
+            .map(|(path, diagnostic)| Finding {
+                path,
+                rule: "parse-error",
+                diagnostic,
+            }),
+    );
+    findings.sort_by(|a, b| {
+        a.path
+            .cmp(&b.path)
+            .then(a.diagnostic.start.cmp(&b.diagnostic.start))
+    });
+
+    let failing = findings
+        .iter()
+        .any(|f| rank(f.diagnostic.severity) <= threshold);
 
     match format.as_str() {
         "sarif" => {
-            let mut rules: Vec<&str> = found.iter().map(|(_, d)| rule(&d.message)).collect();
+            let mut rules: Vec<&str> = findings.iter().map(|f| f.rule).collect();
             rules.sort_unstable();
             rules.dedup();
             let rules: Vec<Value> = rules
                 .into_iter()
                 .map(|id| json!({"id": id, "shortDescription": {"text": id}}))
                 .collect();
-            let results: Vec<Value> = found
+            let results: Vec<Value> = findings
                 .iter()
-                .map(|(path, d)| {
+                .map(|f| {
+                    let (path, d) = (&f.path, &f.diagnostic);
                     let src = sources
                         .get(path.as_str())
                         .expect("a finding names a file that was read");
                     json!({
-                        "ruleId": rule(&d.message),
+                        "ruleId": f.rule,
                         "level": level(d.severity),
                         "message": {"text": d.message},
                         "locations": [{
@@ -700,11 +742,12 @@ fn check_command(args: &[String]) -> Result<ExitCode, std::string::String> {
             .map_err(|e| e.to_string())?;
         }
         "json" => {
-            let out: Vec<Value> = found
+            let out: Vec<Value> = findings
                 .iter()
-                .map(|(path, d)| {
+                .map(|f| {
+                    let d = &f.diagnostic;
                     json!({
-                        "file": path,
+                        "file": f.path,
                         // Already 1-based; see the SARIF region above.
                         "line": d.line,
                         "column": d.column,
@@ -722,11 +765,12 @@ fn check_command(args: &[String]) -> Result<ExitCode, std::string::String> {
         }
         "text" => {
             let mut out = std::io::stdout().lock();
-            for (path, d) in &found {
+            for f in &findings {
+                let d = &f.diagnostic;
                 writeln!(
                     out,
                     "{}:{}:{}: {} {}",
-                    path,
+                    f.path,
                     d.line,
                     d.column,
                     level(d.severity),

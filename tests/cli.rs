@@ -185,6 +185,61 @@ fn a_finding_publishes_a_character_column() {
     );
 }
 
+/// A file that does not parse is a finding, not a file with no findings.
+///
+/// The CLI counted the parse errors it found and then threw the count away.
+/// The log carried no result for the broken file and only the exit code said
+/// anything, so a file that does not parse looked exactly like a file with
+/// nothing wrong, and nothing named the file that was broken.
+#[test]
+fn a_file_that_does_not_parse_is_reported() {
+    let (root, _) = fixture();
+    let broken = root.join("lib/broken.ex");
+    std::fs::write(&broken, "defmodule Broken do\n  def f(\n").expect("write the broken file");
+
+    let run = |format: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_bestowen-cli"))
+            .arg("check")
+            .arg(&root)
+            .arg("--format")
+            .arg(format)
+            .output()
+            .expect("run bestowen-cli check");
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+
+    let json = run("json");
+    let findings: Vec<serde_json::Value> = serde_json::from_str(json.trim())
+        .unwrap_or_else(|e| panic!("check --format json did not emit JSON: {e}\n{json}"));
+    let for_broken: Vec<_> = findings
+        .iter()
+        .filter(|f| {
+            f["file"]
+                .as_str()
+                .unwrap_or_default()
+                .ends_with("broken.ex")
+        })
+        .collect();
+    assert!(
+        !for_broken.is_empty(),
+        "the parse error is a finding for the file that has it: {findings:?}"
+    );
+
+    let sarif = run("sarif");
+    let log: serde_json::Value = serde_json::from_str(sarif.trim())
+        .unwrap_or_else(|e| panic!("check --format sarif did not emit JSON: {e}\n{sarif}"));
+    let results = log["runs"][0]["results"].as_array().expect("sarif results");
+    assert!(
+        results.iter().any(|r| {
+            r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+                .as_str()
+                .unwrap_or_default()
+                .ends_with("broken.ex")
+        }),
+        "the SARIF log carries a finding for the broken file: {sarif}"
+    );
+}
+
 /// A cursor on a definition's own name answers.
 ///
 /// `references` read the cursor as a call, and a `def` name is not one, so the
