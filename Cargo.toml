@@ -17,7 +17,11 @@ license = "Apache-2.0"
 # work runs to, it names the worktree workflow and the owner gates, and it
 # changes every time a unit lands. A crate reader needs the code and the docs
 # that describe it, not the schedule.
-exclude = ["AGENTS.md", "docs/plans/**"]
+#
+# `HANDOFF.md` is the live board of the work in progress. It is in the
+# repository so a session that is cut off can be picked up from another one,
+# and it is not in the package, because a crate reader needs the crate.
+exclude = ["AGENTS.md", "HANDOFF.md", "docs/plans/**"]
 
 [dependencies]
 lsp-server = "0.10.0"
