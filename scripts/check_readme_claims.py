@@ -21,11 +21,21 @@ alone: restating it would be the error, not the fix.
 
 A second population is passed explicitly rather than derived. The owner's
 `<example_project>` umbrella holds 120 files while `<example_project>/apps/engine` inside it holds
-117, and four rows quote the umbrella; summing the seven projects cannot recover
-it, so it arrives as a second argument.
+117, and four rows quote the umbrella; summing the roots of the population
+cannot recover it, so it arrives as a second argument.
 
-Exits non-zero when the README and the engine disagree, or when no corpus is
-given -- an empty check is not a pass.
+The corpus figures belong to a population of record: the eight roots the
+README's corpus rows describe. The list lives in `scripts/ci.sh` and is read
+from there, so the gate and this checker cannot drift into measuring two
+different populations. A root of that population missing from the machine means
+the published totals cannot be verified here, so the checker names the root and
+refuses to compare rather than measuring the roots that are here and reporting
+the difference as a mismatch. A figure measured over part of a population is
+not a smaller version of the published figure, it is a different figure.
+
+Exits non-zero when the README and the engine disagree, when the population of
+record is not on this machine, or when no corpus is given -- an empty check is
+not a pass.
 """
 import json
 import pathlib
@@ -67,6 +77,165 @@ def _same(quoted, value) -> bool:
 
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+# The population of record is declared once, in scripts/ci.sh, and read from
+# there. A copy in this file would be a second list, and a second list is the
+# drift this checker exists to catch.
+_CORPUS_ROOTS = re.compile(r'^CORPUS_ROOTS="([^"]*)"', re.M)
+
+
+def _population(ci_text: str):
+    """The roots of the population of record, or None when ci.sh lost them."""
+    m = _CORPUS_ROOTS.search(ci_text)
+    if m is None:
+        return None
+    return m.group(1).split()
+
+
+def _matches(path: pathlib.Path, rel: str) -> bool:
+    """True when `path` ends with the population root `rel`.
+
+    The population is written as paths relative to the corpus base and the
+    roots arrive as absolute paths, so a root is matched on its trailing
+    components. Components and not a string suffix: `.../example` must not
+    match `example_optimized_backup`.
+    """
+    parts = tuple(rel.split("/"))
+    return len(path.parts) >= len(parts) and path.parts[-len(parts):] == parts
+
+
+def _coverage(population, roots):
+    """Which population roots the given roots cover, and which are not.
+
+    The base is read off a covered root, which is what lets an absent root be
+    named with the path it would have had.
+    """
+    covered, missing, base = [], [], None
+    for rel in population:
+        hit = next((r for r in roots if _matches(r, rel)), None)
+        if hit is None:
+            missing.append(rel)
+            continue
+        covered.append(rel)
+        if base is None:
+            base = hit
+            for _ in rel.split("/"):
+                base = base.parent
+    outside = [r for r in roots
+               if not any(_matches(r, rel) for rel in population)]
+    return covered, missing, outside, base
+
+
+def _claim(readme: str, label: str, value, pattern: str):
+    """Check one figure the README quotes.
+
+    Returns (line, failure). The line is the matched text and is printed as
+    evidence: a regex can land on the wrong span and still agree, and a check
+    whose evidence is hidden cannot be told apart from one that is right by
+    accident. The failure is None when the figure agrees.
+    """
+    found = re.search(pattern, readme)
+    if not found:
+        return None, (f"{label}: the README no longer quotes {value} "
+                      f"(looked for {pattern!r})")
+    quoted = found.group(0).strip()
+    line = f"  {label}: {quoted[:72]}"
+    if not _same(found.group(1), value):
+        return line, (f"{label}: README says {found.group(1)}, the engine "
+                      f"reports {value}")
+    return line, None
+
+
+def _measure(roots):
+    """The figures the engine reports over the roots given."""
+    def measure():
+        files = bare = qualified = 0
+        for root in roots:
+            out = subprocess.run([CLI, "index", str(root), "--json"],
+                                 capture_output=True, text=True).stdout
+            files += json.loads(out)["files"] if out.strip() else 0
+            listing = subprocess.run([CLI, "sites", str(root)],
+                                     capture_output=True, text=True).stdout
+            for row in listing.splitlines():
+                parts = row.split("\t")
+                if len(parts) != 3:
+                    continue
+                if "." in parts[2].rpartition("/")[0]:
+                    qualified += 1
+                else:
+                    bare += 1
+        return {
+            # "eight", not a wildcard: the root count is part of the claim.
+            # Left as `\w+` it would keep passing after the corpus changed and
+            # the prose did not, which is the rot this checker exists to catch.
+            # A root set that moves now breaks the check, on purpose.
+            "corpus file count": (files,
+                                  r"across ([\d,]+) files in eight projects"),
+            # The parse-error row quotes the corpus size in its own words, on a
+            # different row from the one above. Two rows holding the same
+            # figure is exactly how a document ends up contradicting itself,
+            # and it costs nothing to check: the number is the same one,
+            # already derived.
+            "parse-error row file count": (files,
+                                           r"\*\*0 of ([\d,]+) \(0\.00%\)\*\*"),
+            "bare call sites": (bare, r"of ([\d,]+) bare call sites"),
+            "qualified call sites": (qualified,
+                                     r"of ([\d,]+) qualified call sites"),
+            "qualified share": (f"{100.0 * qualified / (bare + qualified):.0f}",
+                                r"\| Qualified calls, (\d+)% of all call sites \|"),
+            "bare share": (f"{100.0 * bare / (bare + qualified):.0f}",
+                           r"\| Bare calls, (\d+)% of all call sites \|"),
+        }
+    return measure
+
+
+def _corpus_check(population, roots, readme, measure):
+    """The corpus half of the check, over the population of record.
+
+    `measure` reports the figures the engine derives, and is called only when
+    the whole population is here: measuring a population that is short produces
+    numbers that must not be compared with the published ones.
+
+    Returns a dict: the unverified findings, the mismatches, the evidence
+    lines, the figures that were measured and the summary.
+    """
+    covered, missing, outside, base = _coverage(population, roots)
+    out = {"unverified": [], "failures": [], "lines": [], "figures": {},
+           "summary": ""}
+    if missing:
+        for rel in missing:
+            if base is None:
+                where, why = rel, "was not given"
+            else:
+                where = str(base / rel)
+                why = ("is not on disk" if not (base / rel).is_dir()
+                       else "was not given")
+            out["unverified"].append(
+                f"corpus population: the root {rel} {why} ({where}); the "
+                f"published totals cannot be verified on this machine, because "
+                f"the population of record is {len(population)} roots and "
+                f"{len(missing)} of them "
+                f"{'is' if len(missing) == 1 else 'are'} not measured here")
+    if outside:
+        names = ", ".join(str(r) for r in outside)
+        out["unverified"].append(
+            f"corpus population: {names} is not a root of the population of "
+            f"record, so the figures measured over it describe a different "
+            f"population and the published totals cannot be verified here")
+    if missing or outside:
+        out["summary"] = (f"corpus population of record: {len(population)} "
+                          f"roots, {len(covered)} of them given, "
+                          f"{len(outside)} outside it")
+        return out
+    figures = measure()
+    for label, (value, pattern) in figures.items():
+        line, failure = _claim(readme, label, value, pattern)
+        if line:
+            out["lines"].append(line)
+        if failure:
+            out["failures"].append(failure)
+    out["figures"] = figures
+    return out
 
 
 def _index_defects(readme: str, root_dir=ROOT):
@@ -209,8 +378,66 @@ def _selftest() -> int:
         failed += 1
         print("selftest: a wrong figure was accepted", file=sys.stderr)
 
-    print(f"selftest: {len(cases)} table shapes, 4 index cases and 2 "
-          f"comparisons, {failed} failed")
+    # The population of record, and the two ways the corpus half of the check
+    # has to fail. A root missing with the figures matching must still fail:
+    # a figure measured over part of the population is a different figure, and
+    # reporting it as a mismatch says the README is wrong when the corpus is
+    # short. The population whole with the figures differing must fail too.
+    with _tf.TemporaryDirectory() as tmp:
+        base = pathlib.Path(tmp)
+        (base / "alpha").mkdir()
+        (base / "beta").mkdir()
+        population = ["alpha", "beta"]
+        readme_pop = ("| Measurement | Result |\n|---|---|\n"
+                      "| corpus | across 10 files in eight projects |\n")
+        pattern = r"across ([\d,]+) files in eight projects"
+
+        measured = []
+
+        def measure_whole():
+            measured.append(True)
+            return {"corpus file count": (10, pattern)}
+
+        got = _corpus_check(population, [base / "alpha"], readme_pop,
+                            measure_whole)
+        if not got["unverified"]:
+            failed += 1
+            print("selftest: a missing root with matching figures was accepted",
+                  file=sys.stderr)
+        if got["failures"]:
+            failed += 1
+            print("selftest: a missing root was reported as a figure mismatch",
+                  file=sys.stderr)
+        if not any("beta" in u for u in got["unverified"]):
+            failed += 1
+            print("selftest: the missing root was not named", file=sys.stderr)
+        if measured:
+            failed += 1
+            print("selftest: a short population was measured anyway",
+                  file=sys.stderr)
+
+        got = _corpus_check(population, [base / "alpha", base / "beta"],
+                            readme_pop,
+                            lambda: {"corpus file count": (9, pattern)})
+        if not got["failures"]:
+            failed += 1
+            print("selftest: a differing figure was accepted", file=sys.stderr)
+        if got["unverified"]:
+            failed += 1
+            print("selftest: a whole population was called short",
+                  file=sys.stderr)
+
+        # The control: the population whole and the figures matching.
+        got = _corpus_check(population, [base / "alpha", base / "beta"],
+                            readme_pop,
+                            lambda: {"corpus file count": (10, pattern)})
+        if got["failures"] or got["unverified"]:
+            failed += 1
+            print("selftest: a whole population with matching figures was "
+                  "reported as a failure", file=sys.stderr)
+
+    print(f"selftest: {len(cases)} table shapes, 4 index cases, 2 comparisons "
+          f"and 3 population cases, {failed} failed")
     return 1 if failed else 0
 
 
@@ -223,8 +450,9 @@ def main() -> int:
         return 2
     # The owner's umbrella is a separate population: `<example_project>` holds 120 files
     # while `<example_project>/apps/engine` inside it holds 117, and four rows quote the
-    # umbrella. Deriving it from the roots above is not possible -- they sum the
-    # seven projects, not the umbrella -- so it is passed explicitly.
+    # umbrella. Deriving it from the roots above is not possible -- they sum
+    # the eight roots of the population, not the umbrella -- so it is passed
+    # explicitly.
     umbrella = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else None
     roots = [pathlib.Path(r) for r in sys.argv[1].split(":") if r]
     roots = [r for r in roots if r.is_dir()]
@@ -234,67 +462,49 @@ def main() -> int:
 
     readme = README.read_text()
     failures = []
+    unverified = []
+    lines = []
 
-    files = 0
-    bare = 0
-    qualified = 0
-    for root in roots:
-        out = subprocess.run([CLI, "index", str(root), "--json"],
-                             capture_output=True, text=True).stdout
-        files += json.loads(out)["files"] if out.strip() else 0
-        listing = subprocess.run([CLI, "sites", str(root)],
+    # The population of record is the eight roots the published figures
+    # describe. The list is read from `scripts/ci.sh` rather than copied here,
+    # so the gate and this checker cannot measure two different populations.
+    population = _population(CI.read_text())
+    if population is None:
+        unverified.append("corpus population: scripts/ci.sh no longer declares "
+                          "CORPUS_ROOTS, so the population of record is "
+                          "unknown and the published totals cannot be verified "
+                          "here")
+        corpus = {"unverified": [], "failures": [], "lines": [], "figures": {},
+                  "summary": "corpus population of record: unknown"}
+    else:
+        corpus = _corpus_check(population, roots, readme, _measure(roots))
+    unverified.extend(corpus["unverified"])
+    failures.extend(corpus["failures"])
+    lines.extend(corpus["lines"])
+
+    # The umbrella is a population of its own and its row is checked on its
+    # own: it does not depend on the eight roots above, and it is on disk
+    # wherever the owner's `<example_project>` is. A missing umbrella is reported
+    # rather than skipped, because a skipped claim is a claim nobody checked.
+    if umbrella is not None:
+        if umbrella.is_dir():
+            out = subprocess.run([CLI, "index", str(umbrella), "--json"],
                                  capture_output=True, text=True).stdout
-        for row in listing.splitlines():
-            parts = row.split("\t")
-            if len(parts) != 3:
-                continue
-            if "." in parts[2].rpartition("/")[0]:
-                qualified += 1
-            else:
-                bare += 1
+            line, failure = _claim(readme, "<example_project> umbrella",
+                                   json.loads(out)["files"] if out.strip()
+                                   else 0, r"([\d,]+) files, 71-89 ms")
+            if line:
+                lines.append(line)
+            if failure:
+                failures.append(failure)
+        else:
+            unverified.append(f"<example_project> umbrella: {umbrella} is not on disk, "
+                              f"so the row quoting its file count cannot be "
+                              f"verified here")
 
     steps = set(re.findall(r'step "(\w+)', CI.read_text()))
     checkers = sorted(CHECKERS & steps)
 
-    def claim(label: str, value, pattern: str) -> None:
-        found = re.search(pattern, readme)
-        if not found:
-            failures.append(f"{label}: the README no longer quotes {value} "
-                            f"(looked for {pattern!r})")
-            return
-        # The matched text is printed, not just the verdict. A regex can land on
-        # the wrong span and still agree, and a check whose evidence is hidden
-        # cannot be told apart from one that is right by accident.
-        quoted = found.group(0).strip()
-        print(f"  {label}: {quoted[:72]}")
-        if not _same(found.group(1), value):
-            failures.append(f"{label}: README says {found.group(1)}, "
-                            f"the engine reports {value}")
-
-    # "eight", not a wildcard: the root count is part of the claim. Left as
-    # `\w+` it would keep passing after the corpus changed and the prose did
-    # not, which is the rot this checker exists to catch. A root set that moves
-    # now breaks the check, on purpose.
-    claim("corpus file count", files,
-          r"across ([\d,]+) files in eight projects")
-    # The parse-error row quotes the corpus size in its own words, on a different
-    # row from the one above. Two rows holding the same figure is exactly how a
-    # document ends up contradicting itself, and it costs nothing to check: the
-    # number is the same one, already derived.
-    claim("parse-error row file count", files,
-          r"\*\*0 of ([\d,]+) \(0\.00%\)\*\*")
-    claim("bare call sites", bare, r"of ([\d,]+) bare call sites")
-    if umbrella is not None and umbrella.is_dir():
-        out = subprocess.run([CLI, "index", str(umbrella), "--json"],
-                             capture_output=True, text=True).stdout
-        claim("<example_project> umbrella", json.loads(out)["files"],
-              r"([\d,]+) files, 71-89 ms")
-    claim("qualified call sites", qualified,
-          r"of ([\d,]+) qualified call sites")
-    claim("qualified share", f"{100.0 * qualified / (bare + qualified):.0f}",
-          r"\| Qualified calls, (\d+)% of all call sites \|")
-    claim("bare share", f"{100.0 * bare / (bare + qualified):.0f}",
-          r"\| Bare calls, (\d+)% of all call sites \|")
     if len(checkers) != len(CHECKERS):
         missing = sorted(CHECKERS - steps)
         failures.append(f"checker list: ci.sh no longer runs {missing}")
@@ -313,8 +523,12 @@ def main() -> int:
         if cand.stem not in steps:
             failures.append(f"{cand.stem}.py takes a corpus but ci.sh never runs "
                             f"it, so nothing checks what it checks")
-    claim("checker count", len(checkers),
-          r"The (nine|\w+) corpus-driven checkers")
+    line, failure = _claim(readme, "checker count", len(checkers),
+                           r"The (nine|\w+) corpus-driven checkers")
+    if line:
+        lines.append(line)
+    if failure:
+        failures.append(failure)
 
     # The documentation index is a claim too: every path it lists has to exist.
     # An index that names a file nobody can open is worse than no index, and
@@ -344,11 +558,23 @@ def main() -> int:
             failures.append(f"package file count: README says {m.group(1)}, "
                             f"`cargo package` lists {n_pkg}")
 
-    print(f"  corpus files {files} · bare {bare} · qualified {qualified} "
-          f"· corpus-driven checkers {len(checkers)}")
-    if failures:
-        for f in failures:
-            print(f"  MISMATCH {f}", file=sys.stderr)
+    # The refusal comes first: it is the headline, and on a terminal the
+    # standard error is unbuffered while the standard output is not.
+    for u in unverified:
+        print(f"  NOT VERIFIED {u}", file=sys.stderr)
+    for line in lines:
+        print(line)
+    if corpus["figures"]:
+        figures = corpus["figures"]
+        print(f"  corpus files {figures['corpus file count'][0]} · "
+              f"bare {figures['bare call sites'][0]} · "
+              f"qualified {figures['qualified call sites'][0]} · "
+              f"corpus-driven checkers {len(checkers)}")
+    else:
+        print(f"  {corpus['summary']} · corpus-driven checkers {len(checkers)}")
+    for f in failures:
+        print(f"  MISMATCH {f}", file=sys.stderr)
+    if failures or unverified:
         return 1
     print("  every derived figure the README quotes matches the engine")
     return 0

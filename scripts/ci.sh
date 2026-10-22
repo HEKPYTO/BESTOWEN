@@ -42,17 +42,22 @@ cd "$(dirname "$0")/.." || exit 2
 # this session. It drifted: a gate sweeping 296 of the 357 files the inventory
 # of record lists produced output identical to one sweeping all of them, so a
 # missing root was invisible. Roots absent from disk are dropped with a message
-# instead of being passed as paths that do not exist -- `example_test` (30 files
-# in the inventory) is one of them here, and the gate says so rather than
-# letting the total silently stand in for 357.
+# instead of being passed as paths that do not exist -- `example_optimized_backup`
+# (33 files in the inventory) is one of them here, and the gate says so rather
+# than letting the total silently stand in for the eight-root population.
 PROJ="${HOME}/<projects>"
+# The population of record: the eight roots the published figures describe.
+# `check_readme_claims.py` reads this same assignment, so the gate and the
+# claim checker cannot drift into measuring two different populations. A copy
+# in either place would be a second list, and a second list is the drift this
+# line exists to stop.
+CORPUS_ROOTS="<example_project>/apps/engine example example_optimized_backup EXAMPLE_SOLVER example_server_ping EXAMPLE_CLOUDS/controller example/pheonix EXAMPLE-ENGINE"
 _roots=""
-for _r in <example_project>/apps/engine example example_optimized_backup EXAMPLE_SOLVER \
-          example_server_ping EXAMPLE_CLOUDS/controller example/pheonix EXAMPLE-ENGINE; do
+for _r in $CORPUS_ROOTS; do
   if [ -d "$PROJ/$_r" ]; then
     _roots="${_roots:+$_roots:}$PROJ/$_r"
   else
-    echo "  (inventory root not on disk, not counted: $_r)"
+    echo "  (population root not on disk, not counted: $_r)"
   fi
 done
 # Counts `$BESTOWEN_CORPUS`, not `$_roots`, and prints the roots themselves.
