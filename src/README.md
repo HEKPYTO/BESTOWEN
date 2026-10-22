@@ -1,10 +1,11 @@
 # `src`
 
-The library. Four files, and the order they depend on:
+The library. Five files, and the order they depend on:
 
 | File | Lines | What it holds |
 |---|---:|---|
 | `lib.rs` | small | Crate root and re-exports. Nothing else belongs here |
+| `collector.rs` | small | The walk both binaries share: `.ex` and `.exs` under a root, and the links it refused |
 | `db.rs` | small | The salsa database and the one tracked input, `SourceFile::text` |
 | `syntax/` | 5,179 | Lexer, parser, syntax kinds. See `syntax/README.md` |
 | `semantics.rs` | 2,020 | `ModuleIndex`, `StructIndex`, `AliasTable`, `ImportGraph`, `Workspace` |
@@ -33,6 +34,23 @@ A `View` in `bin/bestowen.rs` holds the snapshot, the workspace, the per-file
 indexes and the reference index. It is built once and dropped when a file opens
 or its text changes. `FileIndexes::replace` folds one edited file back in
 without re-deriving the project.
+
+## The walk, and the links it refuses
+
+`collector::collect` is the one walk. The server and the CLI both call it,
+because two copies of a walk is how the two binaries came to disagree about
+which files a project holds.
+
+Its rule is one guard over the canonical path of every entry. A directory is
+entered only when its canonical path lies under the canonical root and has not
+been entered before. A file is read only when its canonical path has not been
+read before. A link back to a parent therefore ends the walk instead of the
+process, a link outside the root is not followed, and a link to a file is
+followed, once, because a shared file linked into a project is ordinary.
+
+Every link the walk refused is named, with the reason. The CLI carries them
+under `refused` in `index --json` and prints them on stderr; the server prints
+them on stderr.
 
 ## What a position resolves to
 

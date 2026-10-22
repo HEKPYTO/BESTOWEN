@@ -109,8 +109,18 @@ impl Server {
     /// what the user happens to have open, so this is not deferred to the
     /// first request.
     fn load_root(&mut self, root: &Path) {
-        let mut found = Vec::new();
-        collect(root, &mut found);
+        // The walk is `bestowen::collector`, the same one the CLI walks with.
+        // A link it refused is named, because a project that holds one is not
+        // the project the editor asked about unless the run says so.
+        let collected = bestowen::collector::collect(root);
+        for refused in &collected.refused {
+            eprintln!(
+                "bestowen: refused to follow {} ({})",
+                refused.link.display(),
+                refused.reason
+            );
+        }
+        let mut found = collected.files;
         found.sort();
         for path in found {
             if let Ok(text) = std::fs::read_to_string(&path) {
@@ -949,31 +959,6 @@ fn location_json(src: &str, path: &str, location: &features::Location) -> Value 
             location.end.into(),
         )),
     })
-}
-
-/// `.ex` and `.exs` under a root, skipping the same directories the corpus
-/// sweep skips so both walks see the same population.
-fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if matches!(
-            name.as_ref(),
-            ".git" | "deps" | "_build" | "node_modules" | ".elixir_ls" | ".muse"
-        ) || name.ends_with("worktrees")
-        {
-            continue;
-        }
-        if path.is_dir() {
-            collect(&path, out);
-        } else if path.extension().is_some_and(|e| e == "ex" || e == "exs") {
-            out.push(path);
-        }
-    }
 }
 
 /// `file:///a/b.ex` to `/a/b.ex`, percent-decoded.

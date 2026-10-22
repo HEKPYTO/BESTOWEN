@@ -10,6 +10,7 @@
 //! | L1 syntax | `syntax` | hand-written lexer and parser over a lossless `rowan` tree |
 //! | L2 queries | `db` | `salsa` database; one tracked query per derived fact |
 
+pub mod collector;
 pub mod db;
 pub mod features;
 pub mod semantics;

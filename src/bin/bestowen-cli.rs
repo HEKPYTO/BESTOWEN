@@ -101,8 +101,7 @@ fn sites_command(args: &[String]) -> Result<ExitCode, std::string::String> {
         return Err(format!("{} is not a directory", root.display()));
     }
 
-    let mut files = Vec::new();
-    collect(&root, &mut files);
+    let mut files = collect(&root).files;
     files.sort();
 
     for path in &files {
@@ -244,8 +243,7 @@ fn references_command(args: &[String]) -> Result<ExitCode, std::string::String> 
     let rel = std::path::PathBuf::from(file);
     let abs = root.join(&rel);
 
-    let mut files = Vec::new();
-    collect(&root, &mut files);
+    let mut files = collect(&root).files;
     files.sort();
 
     // `definition_target` and `references` both work from the trees; no
@@ -340,8 +338,8 @@ fn index_command(args: &[String]) -> Result<ExitCode, std::string::String> {
         return Err(format!("{} is not a directory", root.display()));
     }
 
-    let mut files = Vec::new();
-    collect(&root, &mut files);
+    let collected = collect(&root);
+    let mut files = collected.files;
     files.sort();
 
     let mut modules = Vec::new();
@@ -380,6 +378,19 @@ fn index_command(args: &[String]) -> Result<ExitCode, std::string::String> {
     }
 
     if json_out {
+        // The links the walk refused, named. A run that read fewer files than
+        // the tree holds must say which links it did not follow, or the count
+        // is a count of what it happened to reach.
+        let refused: Vec<Value> = collected
+            .refused
+            .iter()
+            .map(|r| {
+                json!({
+                    "link": r.link.display().to_string(),
+                    "reason": r.reason.to_string(),
+                })
+            })
+            .collect();
         let value = json!({
             "root": root.display().to_string(),
             "files": files.len(),
@@ -387,6 +398,7 @@ fn index_command(args: &[String]) -> Result<ExitCode, std::string::String> {
             "defs": defs,
             "table": modules,
             "definitions": definitions,
+            "refused": refused,
         });
         println!(
             "{}",
@@ -414,29 +426,22 @@ fn index_command(args: &[String]) -> Result<ExitCode, std::string::String> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Collect `.ex` and `.exs` files, skipping the same directories the corpus
-/// sweep skips so both walks see the same population.
-fn collect(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if matches!(
-            name.as_ref(),
-            ".git" | "deps" | "_build" | "node_modules" | ".elixir_ls" | ".muse"
-        ) || name.ends_with("worktrees")
-        {
-            continue;
-        }
-        if path.is_dir() {
-            collect(&path, out);
-        } else if path.extension().is_some_and(|e| e == "ex" || e == "exs") {
-            out.push(path);
-        }
+/// Collect `.ex` and `.exs` files, and name the links the walk refused.
+///
+/// The walk is `bestowen::collector`, the same one the server walks with. Two
+/// copies of it is how the two binaries came to disagree about which files a
+/// project holds. The refusal goes to stderr because a link the walk did not
+/// follow is something the caller asked about and did not get.
+fn collect(root: &std::path::Path) -> bestowen::collector::Collector {
+    let collected = bestowen::collector::collect(root);
+    for refused in &collected.refused {
+        eprintln!(
+            "bestowen-cli: refused to follow {} ({})",
+            refused.link.display(),
+            refused.reason
+        );
     }
+    collected
 }
 
 fn node_to_json(node: &rowan::SyntaxNode<Bestowen>, src: &str, trivia: bool) -> Value {
@@ -560,8 +565,7 @@ fn check_command(args: &[String]) -> Result<ExitCode, std::string::String> {
         return Err(format!("{} is not a directory", root_path.display()));
     }
 
-    let mut files = Vec::new();
-    collect(&root_path, &mut files);
+    let mut files = collect(&root_path).files;
     files.sort();
 
     let mut trees = Vec::new();

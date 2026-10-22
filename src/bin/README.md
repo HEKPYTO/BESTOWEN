@@ -84,3 +84,24 @@ exclusions (`.git`, `deps`, `_build`, `node_modules`, `.elixir_ls`, `.muse`,
 hand-written walk that skipped only `_build` and `deps` counted 2,680 files for
 a project whose source is 120, because `.muse` holds agent worktrees with
 byte-identical copies.
+
+## The walk both binaries share
+
+Both binaries walk the same tree, so the walk is one function:
+`bestowen::collector::collect`. It used to be a copy in each binary, and each
+copy followed symbolic links with no memory of where it had been. A corpus
+holding a link back to its own parent was therefore walked over and over, and
+the walk only stopped when the path grew past the operating system's own
+limit.
+
+The rule now is one guard over the canonical path of every entry. A
+directory is entered only when its canonical path lies under the canonical
+root and has not been entered before. A file is read only when its canonical
+path has not been read before. So a link back to a parent ends the walk
+instead of the process, a link outside the root is not followed, and a link to
+a file is followed once, because a shared file linked into a project is
+ordinary.
+
+The links the walk refused are named. `bestowen-cli index --json` carries
+them under `refused`, each with the link and the reason, and both binaries
+print them on stderr.

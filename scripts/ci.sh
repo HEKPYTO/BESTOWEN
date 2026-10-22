@@ -86,6 +86,33 @@ step "test"                cargo test --locked
 # effect -- and a checker that skips when its binary is missing would then be a
 # green step comparing nothing.
 step "build (for the checkers)" cargo build --release --bin bestowen-cli --bin bestowen
+
+# The collector walk over every root, with each root's file count printed
+# beside its name. The walk is the one rule both binaries carry, so a root
+# that ended early on a link shows a smaller count there, and a root whose
+# link was refused says which link it was.
+collector_walk() {
+  local root count
+  for root in "$@"; do
+    # The whole JSON is read, not the first matching line: a reader that stops
+    # early closes the pipe, and the CLI panics on the broken pipe it leaves.
+    count=$(target/release/bestowen-cli index "$root" --json \
+      | python3 -c 'import json,sys; print(json.load(sys.stdin)["files"])') || return 1
+    printf "  %-72s %5s files\n" "$root" "$count"
+  done
+}
+walk_roots=()
+[ -d "$PROJ/<example_project>" ] && walk_roots+=("$PROJ/<example_project>")
+IFS=':' read -r -a _walk_roots <<< "$BESTOWEN_CORPUS"
+for _root in "${_walk_roots[@]}"; do
+  [ -d "$_root" ] && walk_roots+=("$_root")
+done
+if [ "${#walk_roots[@]}" -gt 0 ]; then
+  step "collector walk" collector_walk "${walk_roots[@]}"
+else
+  echo "  (collector walk: no corpus root on this machine -- skipped)"
+fi
+
 # The two binaries are the whole surface an editor touches, and a crash in either
 # takes the session down rather than a test. Nothing else sends broken bytes.
 step "protocol_robustness"      python3 scripts/protocol_robustness.py
