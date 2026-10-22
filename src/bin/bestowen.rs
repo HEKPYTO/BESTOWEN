@@ -524,6 +524,32 @@ fn reply(conn: &Connection, id: RequestId, value: Value) {
     let _ = conn.sender.send(Response::new_ok(id, value).into());
 }
 
+/// JSON-RPC's error for a request that is not a valid request.
+///
+/// The server used to answer a request it could not make sense of with a null
+/// result. A null result is a *valid* answer, so a client that sent something
+/// broken read "there is nothing there" -- a wrong answer, with no error in it.
+const INVALID_REQUEST: i32 = -32600;
+
+/// JSON-RPC's error for a method the server does not implement.
+const METHOD_NOT_FOUND: i32 = -32601;
+
+/// A request the server refuses, and the protocol error it refuses with.
+struct Refusal {
+    code: i32,
+    message: String,
+}
+
+impl Refusal {
+    /// The request cannot be made sense of, so it is not a valid request.
+    fn invalid(message: impl Into<String>) -> Self {
+        Refusal {
+            code: INVALID_REQUEST,
+            message: message.into(),
+        }
+    }
+}
+
 fn main() {
     let (conn, io_threads) = Connection::stdio();
     let capabilities = json!({
@@ -537,14 +563,36 @@ fn main() {
         "hoverProvider": true,
     });
 
-    let init = conn.initialize(capabilities).unwrap_or_else(|e| {
+    // The handshake is split, because a handshake the server cannot make sense
+    // of has to be answered with the protocol's error rather than a result.
+    // The server keeps serving either way: a broken client must not take the
+    // session down with it.
+    let (id, params) = conn.initialize_start().unwrap_or_else(|e| {
         eprintln!("bestowen: initialize failed: {e}");
         std::process::exit(1);
     });
+    if params.is_object() {
+        // The handshake's answer is the capabilities wrapped in the object the
+        // protocol names, which is what `Connection::initialize` sends.
+        let initialize_data = json!({"capabilities": capabilities});
+        if let Err(e) = conn.initialize_finish(id, initialize_data) {
+            eprintln!("bestowen: initialize failed: {e}");
+            std::process::exit(1);
+        }
+    } else {
+        let _ = conn.sender.send(
+            Response::new_err(
+                id,
+                INVALID_REQUEST,
+                "invalid request: initialize params must be an object".to_string(),
+            )
+            .into(),
+        );
+    }
 
     let mut server = Server::new();
-    if let Some(root) = init
-        .get("rootUri")
+    if let Some(root) = params
+        .pointer("/rootUri")
         .and_then(Value::as_str)
         .and_then(uri_to_path)
     {
@@ -594,6 +642,11 @@ fn main() {
         }
     }
 
+    // The connection goes before the threads do. The writer thread waits for
+    // the connection's sender to be dropped, so joining first left the server
+    // waiting for a message that can never arrive: a client that disconnected
+    // left the process hanging instead of ending.
+    drop(conn);
     io_threads.join().ok();
 }
 
@@ -698,41 +751,20 @@ fn handle_notification(conn: &Connection, server: &mut Server, note: Notificatio
 
 fn handle_request(conn: &Connection, server: &Server, request: Request) {
     let id = request.id.clone();
+    let method = request.method.as_str();
     let params = request.params.clone();
 
     let view = server.view_of();
     let files = &view.files;
     let workspace = &view.workspace;
     let should_publish = server.unpublished.replace(false);
-    let (path, line, column) = request_position(&params);
 
-    let result: Result<Value, String> = match request.method.as_str() {
-        "textDocument/documentSymbol" => match files.iter().find(|(p, _, _)| p == &path) {
-            Some((_, src, tree)) => Ok(json!(features::document_symbols(tree, src)
-                .iter()
-                .map(|s| symbol_json(src, s))
-                .collect::<Vec<_>>())),
-            None => Ok(Value::Null),
-        },
-        "textDocument/definition" => Ok(definition(files, &view.indexes, &path, line, column)),
-        "textDocument/references" => Ok(references(
-            files,
-            &view.references,
-            &view.indexes,
-            &path,
-            line,
-            column,
-        )),
-        "textDocument/hover" => Ok(hover(files, workspace, &view.indexes, &path, line, column)),
-        other => Err(format!("unsupported request {other}")),
-    };
-
-    match result {
+    match answer(method, &params, &view) {
         Ok(value) => reply(conn, id, value),
-        Err(message) => {
+        Err(refusal) => {
             let _ = conn
                 .sender
-                .send(Response::new_err(id, -32601, message).into());
+                .send(Response::new_err(id, refusal.code, refusal.message).into());
         }
     }
 
@@ -745,30 +777,118 @@ fn handle_request(conn: &Connection, server: &Server, request: Request) {
     }
 }
 
-/// The `(path, 1-based line, 1-based character column)` a request points at.
+/// The answer to one request, or the protocol error that refuses it.
 ///
-/// The protocol counts `character` in UTF-16 code units, so it is a character
-/// column and not a byte offset. The conversion to the byte offset the engine
-/// works in happens in `file_at`.
-fn request_position(params: &Value) -> (String, u32, u32) {
-    let uri = params
-        .pointer("/textDocument/uri")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let path = uri_to_path(uri)
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let line = params
-        .pointer("/position/line")
-        .and_then(Value::as_u64)
-        .unwrap_or(0) as u32
-        + 1;
-    let column = params
-        .pointer("/position/character")
-        .and_then(Value::as_u64)
-        .unwrap_or(0) as u32
-        + 1;
-    (path, line, column)
+/// The method decides which request it is, and a method the server does not
+/// implement is refused whatever its params say.
+fn answer(method: &str, params: &Value, view: &View) -> Result<Value, Refusal> {
+    let files = &view.files;
+    match method {
+        "textDocument/documentSymbol" => {
+            let (path, _, _) = request_target(method, params, files)?;
+            Ok(match files.iter().find(|(p, _, _)| p == &path) {
+                Some((_, src, tree)) => json!(features::document_symbols(tree, src)
+                    .iter()
+                    .map(|s| symbol_json(src, s))
+                    .collect::<Vec<_>>()),
+                None => Value::Null,
+            })
+        }
+        "textDocument/definition" => {
+            let (path, line, column) = request_target(method, params, files)?;
+            Ok(definition(files, &view.indexes, &path, line, column))
+        }
+        "textDocument/references" => {
+            let (path, line, column) = request_target(method, params, files)?;
+            Ok(references(
+                files,
+                &view.references,
+                &view.indexes,
+                &path,
+                line,
+                column,
+            ))
+        }
+        "textDocument/hover" => {
+            let (path, line, column) = request_target(method, params, files)?;
+            Ok(hover(
+                files,
+                &view.workspace,
+                &view.indexes,
+                &path,
+                line,
+                column,
+            ))
+        }
+        other => Err(Refusal {
+            code: METHOD_NOT_FOUND,
+            message: format!("unsupported request {other}"),
+        }),
+    }
+}
+
+/// The document a request names, and the position in it.
+///
+/// The protocol's shape, checked. A request the server cannot answer is not a
+/// request with an empty answer: the server used to answer a malformed one
+/// with `null`, which is a *valid* result, so a client that could not make
+/// sense of its own request read "there is nothing there" -- a wrong answer,
+/// with no error in it. The protocol has an error for a request that cannot
+/// be made sense of, and that is what goes back.
+///
+/// The position is 1-based on the way in, the unit the engine works in.
+fn request_target(
+    method: &str,
+    params: &Value,
+    files: &[(String, String, rowan::SyntaxNode<Bestowen>)],
+) -> Result<(String, u32, u32), Refusal> {
+    if !params.is_object() {
+        return Err(Refusal::invalid(
+            "invalid request: params must be an object",
+        ));
+    }
+    let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) else {
+        return Err(Refusal::invalid(
+            "invalid request: textDocument.uri must be a string",
+        ));
+    };
+    let Some(path) = uri_to_path(uri) else {
+        return Err(Refusal::invalid(format!(
+            "invalid request: {uri} is not a file uri"
+        )));
+    };
+    let path = path.to_string_lossy().to_string();
+    if !matches!(
+        method,
+        "textDocument/definition" | "textDocument/references" | "textDocument/hover"
+    ) {
+        return Ok((path, 0, 0));
+    }
+    let Some(position) = params.get("position").and_then(Value::as_object) else {
+        return Err(Refusal::invalid(
+            "invalid request: position must be an object",
+        ));
+    };
+    let Some(line) = position.get("line").and_then(Value::as_u64) else {
+        return Err(Refusal::invalid(
+            "invalid request: position.line must be a number",
+        ));
+    };
+    let Some(character) = position.get("character").and_then(Value::as_u64) else {
+        return Err(Refusal::invalid(
+            "invalid request: position.character must be a number",
+        ));
+    };
+    // A line past the end of the file names nothing. Answering it as "there is
+    // nothing there" is the same wrong answer with no error in it.
+    if let Some((_, src, _)) = files.iter().find(|(p, _, _)| p == &path) {
+        if line as usize >= LineIndex::new(src).line_count() {
+            return Err(Refusal::invalid(format!(
+                "invalid request: line {line} is past the end of the file"
+            )));
+        }
+    }
+    Ok((path, line as u32 + 1, character as u32 + 1))
 }
 
 /// The borrowed source for a path, rather than `src_of`'s clone. Converting a

@@ -467,6 +467,108 @@ fn hover_on_a_definition_name_answers() {
     session.notify("exit", json!(null));
 }
 
+/// Assert the reply is the protocol's error, and not a result.
+///
+/// A null result is a *valid* answer. A broken client would read it as
+/// "there is nothing there", which is a wrong answer with no error in it.
+///
+/// The code is the one JSON-RPC names for a request that is not a valid
+/// request: `-32600`. A method the server does not implement is a different
+/// error, and this is not that one.
+fn assert_refused(reply: &Value, what: &str) {
+    let error = reply
+        .get("error")
+        .unwrap_or_else(|| panic!("{what} was answered with {reply}, not an error"));
+    let code = error["code"].as_i64().expect("an error code");
+    assert_eq!(
+        code, -32600,
+        "{what} was answered with the code {code}: {reply}"
+    );
+    assert!(
+        reply.get("result").is_none(),
+        "{what} carried a result as well as an error: {reply}"
+    );
+}
+
+/// A malformed request gets the protocol's error.
+///
+/// The server used to answer a request it could not make sense of with a
+/// null result. That is a *valid* answer, and a broken client read it as
+/// "there is nothing there" -- a wrong answer, with no error in it. The
+/// protocol has an error for a request that cannot be answered, and that is
+/// what the server must send.
+#[test]
+fn a_malformed_request_gets_the_protocol_error() {
+    let root = fixture("malformed");
+    let mut session = Session::start();
+    session.initialize(&root);
+    let caller = path_to_uri(&root.join("lib/caller.ex").to_string_lossy());
+
+    for (what, method, params) in [
+        (
+            "a request with no uri",
+            "textDocument/definition",
+            json!({"position": {"line": 2, "character": 24}}),
+        ),
+        (
+            "a request with a uri that is not a file",
+            "textDocument/references",
+            json!({"textDocument": {"uri": "https://example.com/a.ex"},
+                   "position": {"line": 2, "character": 24},
+                   "context": {"includeDeclaration": false}}),
+        ),
+        (
+            "a request whose character is not a number",
+            "textDocument/hover",
+            json!({"textDocument": {"uri": caller},
+                   "position": {"line": 2, "character": "24"}}),
+        ),
+        (
+            "a request for a line past the end of the file",
+            "textDocument/definition",
+            json!({"textDocument": {"uri": caller},
+                   "position": {"line": 9999, "character": 0}}),
+        ),
+        (
+            "a request with null params",
+            "textDocument/definition",
+            json!(null),
+        ),
+    ] {
+        let reply = session.request(10, method, params);
+        assert_refused(&reply, what);
+    }
+
+    // The handshake is a request too, and a null `params` is not one. The
+    // server refuses it and keeps serving: a broken client must not take the
+    // session down with it.
+    let mut broken = Session::start();
+    let reply = broken.request(1, "initialize", json!(null));
+    assert_refused(&reply, "an initialize with null params");
+    let reply = broken.request(
+        2,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": caller}}),
+    );
+    assert!(
+        reply.get("error").is_none(),
+        "the server must keep serving after a refused handshake: {reply}"
+    );
+
+    // And the server is still serving.
+    let symbols = session.request(
+        11,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": caller}}),
+    );
+    assert!(
+        symbols["result"].is_array(),
+        "the server must survive a malformed request: {symbols}"
+    );
+    session.request(12, "shutdown", json!(null));
+    session.notify("exit", json!(null));
+}
+
 #[test]
 fn opening_broken_code_publishes_a_diagnostic() {
     // The whole product promise: keep answering while the file does not

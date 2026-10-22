@@ -28,6 +28,21 @@ chain from a position to a result set. The differential harness answers
 through the same function, so the parity figure it prints is measured on the
 path a client runs.
 
+### A malformed request gets the protocol's error
+
+A request the server cannot make sense of -- no `textDocument.uri`, a uri
+that is not a `file://` one, a `position.character` that is a string, a line
+past the end of the file, `params` that is null -- is answered with
+JSON-RPC's invalid request error, `-32600`, and carries no result at all.
+
+It used to be answered with `null`. A null result is a *valid* answer, so a
+client that sent something broken read "there is nothing there": a wrong
+answer, with no error in it. A method the server does not implement keeps
+its own error, `-32601`.
+
+The handshake is refused the same way, and the server keeps serving: a broken
+client must not take the session down with it.
+
 ### The cache, and when it is dropped
 
 A `View` holds the file snapshot, the `Workspace`, the per-file `ModuleIndex`

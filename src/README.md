@@ -7,7 +7,7 @@ The library. Five files, and the order they depend on:
 | `lib.rs` | small | Crate root and re-exports. Nothing else belongs here |
 | `collector.rs` | 371 | The walk both binaries share: `.ex` and `.exs` under a root, and the links it refused |
 | `db.rs` | small | The salsa database and the one tracked input, `SourceFile::text` |
-| `syntax/` | 5,255 | Lexer, parser, syntax kinds. See `syntax/README.md` |
+| `syntax/` | 5,371 | Lexer, parser, syntax kinds. See `syntax/README.md` |
 | `semantics.rs` | 2,020 | `ModuleIndex`, `StructIndex`, `AliasTable`, `ImportGraph`, `Workspace` |
 | `features.rs` | 3,533 | What a consumer asks for: `references_at`, `reference_target`, `hover`, `document_symbols`, `diagnostics` |
 

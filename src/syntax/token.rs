@@ -122,6 +122,15 @@ impl LineIndex {
         Self { starts }
     }
 
+    /// The number of lines in the text.
+    ///
+    /// A file that ends with a newline has an empty last line, and a position
+    /// may name it, so the count is one more than the number of newlines. A
+    /// position on a line past the last names nothing at all.
+    pub fn line_count(&self) -> usize {
+        self.starts.len()
+    }
+
     /// 1-based line and character column for a byte offset.
     ///
     /// The column counts UTF-16 code units, the unit the protocol and the

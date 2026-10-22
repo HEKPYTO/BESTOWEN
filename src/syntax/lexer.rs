@@ -170,7 +170,7 @@ impl<'a> Lexer<'a> {
                 return Heredoc;
             }
             let depth_before = self.interp_depth;
-            let _ = self.scan_to_closing_quote(quote);
+            let _ = self.scan_to_closing_quote(quote, true);
             // The resumed tail of a hole-bearing literal is still a candidate
             // keyword key: `["#{@pre}/config.exs": "config.exs"]` is one, and
             // Phoenix writes that shape. Without the colon riding along the
@@ -492,7 +492,11 @@ impl<'a> Lexer<'a> {
                 // The scan's *result* decides, not the final offset: a
                 // closing quote in the last column leaves `pos == len`,
                 // which is a perfectly closed atom.
-                if !self.scan_to_closing_quote(quote) {
+                //
+                // The hole is stepped over rather than split out: a quoted
+                // atom is one token, the kind the language gives it, and the
+                // code inside the hole is part of the atom's text.
+                if !self.scan_to_closing_quote(quote, false) {
                     self.error(start, "unterminated atom literal");
                     return Error;
                 }
@@ -725,7 +729,7 @@ impl<'a> Lexer<'a> {
         }
 
         self.bump(); // opening quote
-        let closed = self.scan_to_closing_quote(quote);
+        let closed = self.scan_to_closing_quote(quote, true);
         if !closed {
             self.error(start, "unterminated string literal");
             return Error;
@@ -755,7 +759,14 @@ impl<'a> Lexer<'a> {
     /// Scan from just after an opening quote to just past its closing quote.
     /// Returns false at end of input, which the caller reports as an
     /// unterminated literal.
-    fn scan_to_closing_quote(&mut self, quote: u8) -> bool {
+    ///
+    /// `split_holes` says what a `#{` does. A string stops there, so the code
+    /// inside the hole is lexed as code and the parser folds the pieces back
+    /// into one literal. A quoted atom steps over the hole instead: the atom
+    /// is one token, the kind the language gives it. Splitting it left the
+    /// closing quote as a `String` token, so the atom was reported as two
+    /// kinds at once.
+    fn scan_to_closing_quote(&mut self, quote: u8, split_holes: bool) -> bool {
         loop {
             match self.peek() {
                 None => return false,
@@ -770,15 +781,25 @@ impl<'a> Lexer<'a> {
                     return true;
                 }
                 Some(b'#') if self.peek_at(1) == Some(b'{') => {
-                    // Stop here rather than consuming the hole. The string
-                    // token ends at the `#{` and the enclosed code is lexed
-                    // normally; `resume` remembers the quote so the suffix can
-                    // be scanned when the hole closes.
+                    if split_holes {
+                        // Stop here rather than consuming the hole. The string
+                        // token ends at the `#{` and the enclosed code is lexed
+                        // normally; `resume` remembers the quote so the suffix
+                        // can be scanned when the hole closes.
+                        self.bump();
+                        self.bump();
+                        self.resume.push((quote, false));
+                        self.interp_depth += 1;
+                        return true;
+                    }
+                    // Step over the hole. `scan_interpolation` tracks brace
+                    // depth, so a hole inside a hole closes on the right brace
+                    // and the atom ends at its own quote.
                     self.bump();
                     self.bump();
-                    self.resume.push((quote, false));
-                    self.interp_depth += 1;
-                    return true;
+                    if !self.scan_interpolation() {
+                        return false;
+                    }
                 }
                 Some(b) => {
                     if b >= 0x80 {
@@ -1723,6 +1744,26 @@ mod tests {
         assert_eq!(kinds(":<>"), [Atom]);
         assert_eq!(kinds(":==="), [Atom]);
         assert_eq!(kinds(":Elixir.Foo"), [Atom]);
+    }
+
+    /// A quoted atom with a hole in it is one atom.
+    ///
+    /// `:"a#{b}"` is an atom in Elixir, not an atom followed by a string.
+    /// The lexer stopped the atom at the hole and resumed the tail as a
+    /// string, so the atom was reported as two kinds at once and its closing
+    /// quote came back as a `String` token.
+    #[test]
+    fn a_quoted_atom_with_a_hole_is_one_atom() {
+        for src in [":\"a#{b}\"", ":\"a#{b#{c}}\"", ":'a#{b}'"] {
+            assert_eq!(kinds(src), [Atom], "{src} is not one atom");
+            assert_eq!(texts(src), [src], "{src} lost or split bytes");
+            let lexed = lex(src);
+            assert!(
+                lexed.diagnostics.is_empty(),
+                "{src} produced {:?}",
+                lexed.diagnostics
+            );
+        }
     }
 
     #[test]

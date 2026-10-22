@@ -5,9 +5,9 @@ Lexer, parser and syntax kinds. Nothing in here knows what a module is.
 | File | Lines | What it holds |
 |---|---:|---|
 | `kind.rs` | 558 | `SyntaxKind` and the precedence table |
-| `lexer.rs` | 2,018 | Bytes to tokens. The only place that looks at characters |
-| `token.rs` | 256 | Token payloads, trivia, and `LineIndex` |
-| `parser.rs` | 2,193 | Tokens to a green tree. Precedence climbing, error recovery |
+| `lexer.rs` | 2,059 | Bytes to tokens. The only place that looks at characters |
+| `token.rs` | 265 | Token payloads, trivia, and `LineIndex` |
+| `parser.rs` | 2,259 | Tokens to a green tree. Precedence climbing, error recovery |
 | `attrs.rs` | 217 | `@moduledoc`, `@doc`, `@behaviour`, `@type` and friends |
 | `mod.rs` | 13 | Re-exports |
 
@@ -35,6 +35,19 @@ library, and that number is why `lexer.rs` tracks trivia at all.
 corpus before this was in the test set reported hundreds of phantom defs
 because quoted bodies were being indexed as code. `quote` and `unquote` bodies
 are walked but not indexed.
+
+## A literal is one token, and a module has a body
+
+`:"a#{b}"` is one atom in Elixir, and the kind the language gives it is
+`Atom`. The lexer used to stop the atom at the hole and resume the tail as a
+string, so one atom was reported as two kinds at once. The hole in a quoted
+atom is stepped over now: the atom is one token, and the code inside the hole
+is part of its text.
+
+`defmodule Foo` with no body declares nothing. Elixir refuses it, so the parser
+does too: a module takes a `do` block or the keyword body the macro takes
+instead, and a file that holds neither is a file with a parse error rather
+than a file that held a module.
 
 ## Six shapes that shipped broken
 

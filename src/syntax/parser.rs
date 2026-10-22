@@ -100,6 +100,10 @@ struct Parser<'a> {
     /// heads are written `@v1 -> value`. Everywhere else the arrow is an
     /// operator and belongs to the expression.
     no_stab: bool,
+    /// How many `do` blocks have been parsed. A module's body is one, and
+    /// the name's expression can take it, so the count is what says whether
+    /// a module got a body.
+    blocks: usize,
 
     builder: GreenNodeBuilder<'static>,
     diagnostics: Vec<Diagnostic>,
@@ -143,6 +147,7 @@ impl<'a> Parser<'a> {
             pos: 0,
             quote_depth: 0,
             no_stab: false,
+            blocks: 0,
             emitted: 0,
             builder: GreenNodeBuilder::new(),
             diagnostics: lexed.diagnostics,
@@ -552,8 +557,20 @@ impl<'a> Parser<'a> {
             //
             // `defprotocol` is the exception: its name is not evaluated, so it
             // does have to be an alias.
+            let from = p.offset();
             let name_is_evaluated = p.text() != "defprotocol";
             p.bump(); // defmodule / defprotocol / defimpl
+                      // A module has a body: a `do` block, or the keyword list the
+                      // macro takes instead. `defmodule Foo` on its own declares
+                      // nothing, and accepting it as a module told the index that a
+                      // file held a module when it held a broken line.
+                      //
+                      // The name is an expression, and it can take the `do` block with
+                      // it -- `defmodule Foo do ... end` is the name `Foo` with a
+                      // block -- so the count of parsed blocks is what says whether
+                      // the body is there.
+            let blocks = p.blocks;
+            let mut has_body = false;
             if !name_is_evaluated && !p.at(Alias) && !p.at(Do) && !p.at_eof() {
                 p.recover("a module name");
             } else if !p.at(Do) && !p.at_eof() {
@@ -561,10 +578,15 @@ impl<'a> Parser<'a> {
                 // `defimpl Protocol, for: Type do ... end`
                 if p.at(Comma) {
                     p.parse_args_no_parens();
+                    has_body = true;
                 }
             }
             if p.at(Do) {
                 p.parse_do_block();
+                has_body = true;
+            }
+            if !has_body && p.blocks == blocks {
+                p.report(from, "expected a module body");
             }
         });
     }
@@ -702,6 +724,11 @@ impl<'a> Parser<'a> {
     // ---- blocks -------------------------------------------------------
 
     fn parse_do_block(&mut self) {
+        // The count of `do` blocks parsed so far. A module's body is one of
+        // them, and the name's own expression can swallow it -- `defmodule Foo
+        // do ... end` is parsed as the name `Foo` with a block -- so the
+        // count is what says whether the module got a body at all.
+        self.blocks += 1;
         self.wrap(Block, |p| {
             p.bump(); // do
             p.parse_block_statements();
@@ -1509,6 +1536,45 @@ mod tests {
             1,
             "the bare form still declares a module"
         );
+    }
+
+    /// A module with no body is a parse error.
+    ///
+    /// `defmodule Foo` declares nothing: there is no `do` block and no
+    /// keyword body. Accepting it as a module told the index that a file
+    /// held a module when it held a broken line, and the file parsed clean.
+    ///
+    /// The two bodies Elixir accepts are a `do` block and a keyword list, so
+    /// both must still parse clean.
+    #[test]
+    fn a_module_without_a_body_is_a_parse_error() {
+        for src in [
+            "defmodule Foo\n",
+            "defmodule Foo",
+            "defmodule Foo\ndefmodule Bar do\nend\n",
+        ] {
+            let parse = parse_str(src);
+            assert!(
+                !parse.diagnostics.is_empty(),
+                "{src:?} parsed as a module with no body"
+            );
+        }
+        for src in [
+            "defmodule Foo do\nend\n",
+            "defmodule Foo, do: :ok\n",
+            "defimpl Foo, for: Bar do\nend\n",
+        ] {
+            let parse = parse_str(src);
+            assert!(
+                parse.diagnostics.is_empty(),
+                "{src:?} produced {:?}",
+                parse
+                    .diagnostics
+                    .iter()
+                    .map(|d| d.message.clone())
+                    .collect::<Vec<_>>()
+            );
+        }
     }
 
     /// `def +value do` names a function with an operator. Parsing that as an
