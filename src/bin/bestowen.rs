@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 
 use bestowen::db::{parse, SourceFile};
 use bestowen::features::{self, LocatedDiagnostic};
-use bestowen::semantics::{file_facts, module_index, Workspace};
+use bestowen::semantics::{file_facts, Workspace};
 use bestowen::syntax::kind::Bestowen;
 use bestowen::syntax::LineIndex;
 
@@ -57,6 +57,14 @@ struct View {
     workspace: Workspace,
     indexes: features::FileIndexes,
     references: features::ReferenceIndex,
+}
+
+impl View {
+    /// The text of a file, without copying it.
+    fn source_of(&self, path: &str) -> Option<&str> {
+        let at = self.indexes.position_of(path)?;
+        Some(self.files.get(at)?.1.as_str())
+    }
 }
 
 struct Server {
@@ -206,11 +214,14 @@ impl Server {
         features::diagnostics(source, &parsed.diagnostics)
     }
     /// Send one file's diagnostics to the editor.
-    fn send(&self, conn: &Connection, path: &str, items: &[LocatedDiagnostic]) {
-        let Some(source) = self.source_of(path) else {
+    fn send(&self, conn: &Connection, view: &View, path: &str, items: &[LocatedDiagnostic]) {
+        let Some(source) = view.source_of(path) else {
             return;
         };
-        self.send_source(conn, path, &source, items);
+        let Some(lines) = view.indexes.lines_of(path) else {
+            return;
+        };
+        self.send_source(conn, path, source, items, Some(lines));
     }
 
     /// `send` with the source already in hand.
@@ -218,26 +229,31 @@ impl Server {
     /// An editor opens every file on load, and `didOpen` used to read the text
     /// twice per file -- once for the diagnostics and once here -- so opening a
     /// 120-file project copied the whole corpus twice.
+    ///
+    /// `lines` is `None` only when there is nothing to place. An empty list
+    /// positions no diagnostic, so a file that published nothing needs no line
+    /// index, and building one was a full pass over the file for nothing.
     fn send_source(
         &self,
         conn: &Connection,
         path: &str,
         source: &str,
         items: &[LocatedDiagnostic],
+        lines: Option<&LineIndex>,
     ) {
-        // A line index is a pass over the whole file. Most files publish
-        // nothing, and one built for an empty list positions no diagnostic --
-        // so it was a full pass per file for load with nothing to show.
-        let lines = (!items.is_empty()).then(|| LineIndex::new(source));
         // Positions come from byte offsets, not from the diagnostic's own
         // line. Reusing `line` for both ends collapses every range to a point,
         // so an editor underlines nothing. The line index counts the column in
         // characters, so the squiggle lands on the character the diagnostic
         // names.
+        //
+        // The line index is the file's, built once with it. It used to be
+        // built here, for every file that published anything, so publishing a
+        // workspace walked every file's text.
         let value: Vec<Value> = items
             .iter()
             .map(|d| {
-                let lines = lines.as_ref().expect("built when there are diagnostics");
+                let lines = lines.expect("a line index when there are diagnostics");
                 let (sl, sc) = lines.line_col(source, d.start as usize);
                 let (el, ec) = lines.line_col(source, d.end as usize);
                 json!({
@@ -291,21 +307,19 @@ impl Server {
     /// index and reference pass over every file, all of it thrown away the
     /// moment the caller dropped it. The caller already holds the view; this
     /// uses it.
-    fn publish_all(
-        &self,
-        conn: &Connection,
-        files: &[(String, String, rowan::SyntaxNode<Bestowen>)],
-        workspace: &Workspace,
-    ) {
-        let all = self.all_semantic(files, workspace);
-        // One read per file, as on the open path.
-        for path in self.files.keys() {
-            let Some(source) = self.source_of(path) else {
+    ///
+    /// The text comes from the view too. It used to be read from the database
+    /// again, one file at a time, so publishing a workspace copied the text of
+    /// every file in it a second time.
+    fn publish_all(&self, conn: &Connection, view: &View) {
+        let all = self.all_semantic(&view.files, &view.workspace);
+        for (path, source, _) in &view.files {
+            let mut item = self.parse_diagnostics(path, source);
+            item.extend(all.get(path).into_iter().flatten().cloned());
+            let Some(lines) = view.indexes.lines_of(path) else {
                 continue;
             };
-            let mut item = self.parse_diagnostics(path, &source);
-            item.extend(all.get(path).into_iter().flatten().cloned());
-            self.send_source(conn, path, &source, &item);
+            self.send_source(conn, path, source, &item, Some(lines));
         }
     }
 
@@ -345,10 +359,13 @@ impl Server {
         mark("parse");
         let facts = self.facts_of(&files);
         mark("facts");
+        // The indexes come from the facts, so the module index of a file is
+        // built once. It used to be built twice: once for the facts and once
+        // for the indexes, and the two are the same value.
+        let indexes = features::FileIndexes::from_facts(&facts, &files);
+        mark("indexes");
         let workspace = Workspace::from_files(&facts);
         mark("workspace");
-        let indexes = features::FileIndexes::build(&files);
-        mark("indexes");
         let references = features::ReferenceIndex::build_with(&files, &indexes);
         mark("references");
         if timing {
@@ -372,38 +389,38 @@ impl Server {
     /// the caller falls back to a full build. A one-character edit should cost
     /// one file's parse and resolution, not the whole project: rebuilding the
     /// `phoenix` view took 246 ms against a 50 ms bar.
+    ///
+    /// Only the edited file is read. The snapshot was taken here to get it, and
+    /// it copied the text of every file in the workspace to return one of
+    /// them -- on every keystroke.
     fn fold_edit(&self, path: &str) -> bool {
-        let files = self.snapshot();
+        let Some(input) = self.files.get(path).copied() else {
+            return false;
+        };
+        let new_src = input.text(&self.db).to_string();
+        let new_tree = parse(&self.db, input).syntax();
         // Taken out of the cell so the workspace can be rebuilt from the
         // patched file list without borrowing `self` twice.
         let Some(mut slot) = self.view.borrow_mut().take() else {
             return false;
         };
-        let Some(at) = slot.files.iter().position(|(p, _, _)| p == path) else {
+        let Some(at) = slot.indexes.position_of(path) else {
             *self.view.borrow_mut() = Some(slot);
             return false;
         };
-        let (new_path, new_src, new_tree) = files[at].clone();
-        let index = module_index(&new_tree, &new_src);
-        let here: Vec<String> = index.modules.iter().map(|m| m.name.clone()).collect();
-        let into: Vec<String> = index
-            .directives
-            .iter()
-            .filter(|d| d.kind == bestowen::semantics::DirectiveKind::Import)
-            .map(|d| d.target.clone())
-            .filter(|t| !t.is_empty())
-            .collect();
-        slot.files[at] = (new_path.clone(), new_src.clone(), new_tree.clone());
-        slot.indexes.replace(at, index.clone(), &new_tree);
+        // The facts hold the module index the file already has, so the index
+        // is not computed a second time for the same tree.
+        let facts = file_facts(&new_tree, &new_src);
+        let index = facts
+            .index
+            .as_ref()
+            .expect("a file's facts carry its index");
+        slot.files[at] = (path.to_string(), new_src.clone(), new_tree.clone());
+        slot.indexes.replace(at, index.clone(), &new_tree, &new_src);
         slot.references.remove_file(path);
-        let scope = features::FileScope {
-            defines: &slot.indexes,
-            here: &here,
-            into: &into,
-        };
         slot.references
-            .add_file(path, &new_src, &new_tree, &index, &scope);
-        slot.facts[at] = (new_path.clone(), file_facts(&new_tree, &new_src));
+            .add_file(path, &new_src, &new_tree, index, &slot.indexes);
+        slot.facts[at] = (path.to_string(), facts);
         // Taken out rather than cloned: every entry holds a `ModuleIndex`, and
         // copying them all on each keystroke cost more than the workspace
         // assembly it feeds.
@@ -688,7 +705,11 @@ fn handle_notification(conn: &Connection, server: &mut Server, note: Notificatio
             let opened = path.to_string_lossy().to_string();
             let source = server.source_of(&opened).unwrap_or_default();
             let items = server.parse_diagnostics(&opened, &source);
-            server.send_source(conn, &opened, &source, &items);
+            // A line index is a pass over the whole file. Most files publish
+            // nothing, and one built for an empty list positions no diagnostic
+            // -- so it was a full pass per file for load with nothing to show.
+            let lines = (!items.is_empty()).then(|| LineIndex::new(&source));
+            server.send_source(conn, &opened, &source, &items, lines.as_ref());
         }
         "textDocument/didChange" => {
             let Some(path) = uri_to_path(uri) else { return };
@@ -719,7 +740,7 @@ fn handle_notification(conn: &Connection, server: &mut Server, note: Notificatio
                 &view.workspace,
                 view.indexes.all(),
             ));
-            server.send(conn, &path, &item);
+            server.send(conn, &view, &path, &item);
         }
         "textDocument/didSave" => {
             let Some(path) = uri_to_path(uri) else { return };
@@ -734,7 +755,7 @@ fn handle_notification(conn: &Connection, server: &mut Server, note: Notificatio
                     &view.workspace,
                     view.indexes.all(),
                 ));
-                server.send(conn, &path, &item);
+                server.send(conn, &view, &path, &item);
             }
         }
         "textDocument/didClose" => {
@@ -755,8 +776,6 @@ fn handle_request(conn: &Connection, server: &Server, request: Request) {
     let params = request.params.clone();
 
     let view = server.view_of();
-    let files = &view.files;
-    let workspace = &view.workspace;
     let should_publish = server.unpublished.replace(false);
 
     match answer(method, &params, &view) {
@@ -773,7 +792,7 @@ fn handle_request(conn: &Connection, server: &Server, request: Request) {
     // first charged every navigation its latency to a diagnostics pass it did
     // not ask for. The diagnostics still arrive, one message later.
     if should_publish {
-        server.publish_all(conn, files, workspace);
+        server.publish_all(conn, &view);
     }
 }
 
@@ -786,39 +805,33 @@ fn answer(method: &str, params: &Value, view: &View) -> Result<Value, Refusal> {
     match method {
         "textDocument/documentSymbol" => {
             let (path, _, _) = request_target(method, params, files)?;
-            Ok(match files.iter().find(|(p, _, _)| p == &path) {
-                Some((_, src, tree)) => json!(features::document_symbols(tree, src)
-                    .iter()
-                    .map(|s| symbol_json(src, s))
-                    .collect::<Vec<_>>()),
+            Ok(match view.indexes.position_of(&path) {
+                Some(at) => {
+                    let (_, src, tree) = &view.files[at];
+                    // The file's line index, built once with it.
+                    let lines = view
+                        .indexes
+                        .lines_of(&path)
+                        .expect("a file has a line index");
+                    json!(features::document_symbols(tree, src)
+                        .iter()
+                        .map(|s| symbol_json(src, s, lines))
+                        .collect::<Vec<_>>())
+                }
                 None => Value::Null,
             })
         }
         "textDocument/definition" => {
             let (path, line, column) = request_target(method, params, files)?;
-            Ok(definition(files, &view.indexes, &path, line, column))
+            Ok(definition(view, &path, line, column))
         }
         "textDocument/references" => {
             let (path, line, column) = request_target(method, params, files)?;
-            Ok(references(
-                files,
-                &view.references,
-                &view.indexes,
-                &path,
-                line,
-                column,
-            ))
+            Ok(references(view, &path, line, column))
         }
         "textDocument/hover" => {
             let (path, line, column) = request_target(method, params, files)?;
-            Ok(hover(
-                files,
-                &view.workspace,
-                &view.indexes,
-                &path,
-                line,
-                column,
-            ))
+            Ok(hover(view, &path, line, column))
         }
         other => Err(Refusal {
             code: METHOD_NOT_FOUND,
@@ -891,17 +904,6 @@ fn request_target(
     Ok((path, line as u32 + 1, character as u32 + 1))
 }
 
-/// The borrowed source for a path, rather than `src_of`'s clone. Converting a
-/// byte span to a UTF-16 column needs the text, and a clone per reference on
-/// the hot path is exactly what that path should not be doing.
-fn src_ref<'a>(files: &'a [(String, String, rowan::SyntaxNode<Bestowen>)], path: &str) -> &'a str {
-    files
-        .iter()
-        .find(|(p, _, _)| p == path)
-        .map(|(_, s, _)| s.as_str())
-        .unwrap_or_default()
-}
-
 /// The file a request names, its tree, and the byte offset of the position.
 ///
 /// Every request resolves a position the same way: the file by path, then the
@@ -911,108 +913,91 @@ fn src_ref<'a>(files: &'a [(String, String, rowan::SyntaxNode<Bestowen>)], path:
 /// This is the protocol edge. The column that arrives is a character count,
 /// and `LineIndex::offset_of` turns it into the byte offset the engine works
 /// in. Nothing inside the engine sees a protocol position.
+///
+/// The file's text is not returned. It used to be, and the caller copied it
+/// out to answer a question that did not need it -- a copy of the file on
+/// every request that named it.
 fn file_at<'a>(
-    files: &'a [(String, String, rowan::SyntaxNode<Bestowen>)],
+    view: &'a View,
     path: &str,
     line: u32,
     column: u32,
-) -> Option<(&'a str, &'a rowan::SyntaxNode<Bestowen>, u32)> {
-    let (_, src, tree) = files.iter().find(|(p, _, _)| p == path)?;
-    let offset = LineIndex::new(src).offset_of(src, line, column);
-    Some((src.as_str(), tree, offset))
+) -> Option<(&'a rowan::SyntaxNode<Bestowen>, u32)> {
+    let at = view.indexes.position_of(path)?;
+    let (_, src, tree) = view.files.get(at)?;
+    // The line index is the file's, built once with it.
+    let lines = view.indexes.lines_of(path)?;
+    let offset = lines.offset_of(src, line, column);
+    Some((tree, offset))
 }
 
-/// The call site at a position, and the offset it sits at.
-fn site_at(
-    files: &[(String, String, rowan::SyntaxNode<Bestowen>)],
-    path: &str,
-    line: u32,
-    column: u32,
-) -> Option<(features::CallSite, String)> {
-    let (src, tree, offset) = file_at(files, path, line, column)?;
-    Some((features::site_under(tree, offset)?, src.to_string()))
+/// The call site at a position.
+fn site_at(view: &View, path: &str, line: u32, column: u32) -> Option<features::CallSite> {
+    let (tree, offset) = file_at(view, path, line, column)?;
+    features::site_under(tree, offset)
 }
 
-fn definition(
-    files: &[(String, String, rowan::SyntaxNode<Bestowen>)],
-    pre: &bestowen::features::FileIndexes,
-    path: &str,
-    line: u32,
-    column: u32,
-) -> Value {
-    let Some((site, _)) = site_at(files, path, line, column) else {
+fn definition(view: &View, path: &str, line: u32, column: u32) -> Value {
+    let Some(site) = site_at(view, path, line, column) else {
         return Value::Null;
     };
-    match features::goto_definition_in(files, pre, &site, path) {
-        Some(found) =>
+    match features::goto_definition_in(&view.files, &view.indexes, &site, path) {
         // The *target* file's source: the byte span is an offset into it, not
         // into the file that asked. Indexing it against the caller's source
         // shifted the line for every cross-file goto.
-        {
-            location_json(
-                src_ref(files, &found.location.file),
-                &found.location.file,
-                &found.location,
-            )
-        }
+        Some(found) => location_json(view, &found.location),
         None => Value::Null,
     }
 }
 
-fn references(
-    files: &[(String, String, rowan::SyntaxNode<Bestowen>)],
-    index: &features::ReferenceIndex,
-    pre: &features::FileIndexes,
-    path: &str,
-    line: u32,
-    column: u32,
-) -> Value {
+fn references(view: &View, path: &str, line: u32, column: u32) -> Value {
     // The one chain the server runs: position to call site, call site to
     // definition target, target to result set. The differential harness
     // answers through the same function, so the parity figure is measured on
     // the path a client runs.
-    let Some(found) = features::references_at(files, index, pre, path, line, column) else {
+    let Some(found) = features::references_at(
+        &view.files,
+        &view.references,
+        &view.indexes,
+        path,
+        line,
+        column,
+    ) else {
         return Value::Null;
     };
     Value::Array(
         found
             .iter()
-            .map(|r| {
-                location_json(
-                    src_ref(files, &r.location.file),
-                    &r.location.file,
-                    &r.location,
-                )
-            })
+            .map(|r| location_json(view, &r.location))
             .collect(),
     )
 }
 
-fn hover(
-    files: &[(String, String, rowan::SyntaxNode<Bestowen>)],
-    workspace: &Workspace,
-    pre: &bestowen::features::FileIndexes,
-    path: &str,
-    line: u32,
-    column: u32,
-) -> Value {
-    let Some((_, tree, offset)) = file_at(files, path, line, column) else {
+fn hover(view: &View, path: &str, line: u32, column: u32) -> Value {
+    let Some((tree, offset)) = file_at(view, path, line, column) else {
         return Value::Null;
     };
     // The same answer `references` gives: the call site under the cursor, or
     // the definition's own name when the cursor names no call. One shared
     // resolution, so the two requests cannot disagree about the same position.
-    let Some((module, name, arity)) = features::reference_target(files, pre, tree, offset) else {
+    let Some((module, name, arity)) =
+        features::reference_target(&view.files, &view.indexes, tree, offset)
+    else {
         return Value::Null;
     };
-    let Some(owner) = workspace.file_of(&module) else {
+    let Some(owner) = view.workspace.file_of(&module) else {
         return Value::Null;
     };
-    let Some((_, src, tree)) = files.iter().find(|(p, _, _)| p == owner) else {
+    let Some(at) = view.indexes.position_of(owner) else {
         return Value::Null;
     };
-    let index = module_index(tree, src);
-    match features::hover_for(&index, &module, &name, arity) {
+    let (_, _, tree) = &view.files[at];
+    // The module's own index, built with the workspace. It used to be built
+    // again here, for the file the hover names, on every request.
+    let Some(index) = view.indexes.index_for(tree) else {
+        return Value::Null;
+    };
+    match features::hover_for(index, &module, &name, arity) {
         Some(hover) => {
             let mut text = hover.signature;
             if let Some(doc) = hover.documentation {
@@ -1049,8 +1034,10 @@ fn range_json(src: &str, index: &LineIndex, range: rowan::TextRange) -> Value {
     })
 }
 
-fn symbol_json(src: &str, symbol: &features::Symbol) -> Value {
-    let index = LineIndex::new(src);
+fn symbol_json(src: &str, symbol: &features::Symbol, index: &LineIndex) -> Value {
+    // The line index is the file's, built once with it. It used to be built
+    // here, for every symbol in the outline -- and again for every child of
+    // every symbol.
     json!({
         "name": symbol.name,
         "detail": symbol.detail,
@@ -1059,24 +1046,27 @@ fn symbol_json(src: &str, symbol: &features::Symbol) -> Value {
             features::SymbolKind::Function => 12,
             features::SymbolKind::Struct => 23,
         },
-        "range": range_json(src, &index, symbol.range),
-        "selectionRange": range_json(src, &index, symbol.selection_range),
+        "range": range_json(src, index, symbol.range),
+        "selectionRange": range_json(src, index, symbol.selection_range),
         "children": symbol
             .children
             .iter()
-            .map(|c| symbol_json(src, c))
+            .map(|c| symbol_json(src, c, index))
             .collect::<Vec<_>>(),
     })
 }
 
-fn location_json(src: &str, path: &str, location: &features::Location) -> Value {
+fn location_json(view: &View, location: &features::Location) -> Value {
     // A point range highlights nothing: the editor is told where the reference is
     // and given no span to select. `Location` already carries the byte span the
     // engine resolved to, so it is emitted as a real range.
-    let index = LineIndex::new(src);
+    let Some(lines) = view.indexes.lines_of(&location.file) else {
+        return Value::Null;
+    };
+    let src = view.source_of(&location.file).unwrap_or_default();
     json!({
-        "uri": path_to_uri(path),
-        "range": range_json(src, &index, rowan::TextRange::new(
+        "uri": path_to_uri(&location.file),
+        "range": range_json(src, lines, rowan::TextRange::new(
             location.start.into(),
             location.end.into(),
         )),

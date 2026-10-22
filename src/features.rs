@@ -18,6 +18,41 @@ use crate::semantics::{module_index, AliasTable, ModuleIndex, Workspace};
 use crate::syntax::token::{Diagnostic, LineIndex};
 use crate::syntax::SyntaxKind;
 
+#[cfg(test)]
+thread_local! {
+    /// How many import graphs this thread built.
+    ///
+    /// The count is what proves the graph is built once per file and not once
+    /// per call site. It is per thread, because a global count would be
+    /// perturbed by the tests running beside it, and a one-file build runs
+    /// inline on the thread that asked for it.
+    static IMPORT_GRAPHS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many line indexes this thread built.
+    ///
+    /// The same, for the line index: it is a property of the file, and it used
+    /// to be built for every reference hit and every location reported.
+    static LINE_INDEXES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The import graph of one file.
+///
+/// Every import graph in this module is built here, so the count above is the
+/// module's count and a graph built anywhere else would go unseen.
+fn import_graph(index: &ModuleIndex) -> crate::semantics::ImportGraph {
+    #[cfg(test)]
+    IMPORT_GRAPHS.with(|count| count.set(count.get() + 1));
+    crate::semantics::ImportGraph::from_index(index)
+}
+
+/// The line index of one file.
+///
+/// Every line index in this module is built here, for the same reason.
+fn line_index(src: &str) -> LineIndex {
+    #[cfg(test)]
+    LINE_INDEXES.with(|count| count.set(count.get() + 1));
+    LineIndex::new(src)
+}
+
 /// Apply `f` to every file at once, across the machine's cores.
 ///
 /// The per-file work -- `file_facts`, `module_index`, the call-site scan --
@@ -224,7 +259,7 @@ pub fn document_symbols(
     src: &str,
 ) -> Vec<Symbol> {
     let index = module_index(tree, src);
-    let lines = LineIndex::new(src);
+    let lines = line_index(src);
 
     index
         .modules
@@ -305,29 +340,20 @@ pub enum ReferenceKind {
 /// so resolution happens here, once, and a query is a hash lookup.
 pub struct ReferenceIndex {
     by_target: std::collections::HashMap<(String, String, u32), Vec<Indexed>>,
-    sources: std::collections::HashMap<String, String>,
     /// Every target a given file contributes to, so one file can be withdrawn.
     by_file: std::collections::HashMap<String, Vec<(String, String, u32)>>,
 }
 
+/// One call site, already placed.
+///
+/// The position is resolved when the index is built, not when it is queried.
+/// The query used to build a line index for the file and read the file's text
+/// for every hit it returned, so the cost of a `references` answer grew with
+/// the number of hits -- and the answer is exactly the set of hits. One line
+/// index per file, and the position, is all it takes.
 struct Indexed {
-    file: String,
-    start: u32,
+    location: Location,
     written: String,
-}
-
-/// What a bare call in one file can bind to: everything defined anywhere, the
-/// file's own modules, and what it imports.
-pub struct FileScope<'a> {
-    /// The workspace's definitions, queried in place.
-    ///
-    /// Not a flattened copy: building one clones every module name and every
-    /// definition name in the workspace, which on a 120-file project is
-    /// thousands of `String` allocations -- per keystroke, for a question the
-    /// index already answers in place.
-    pub defines: &'a FileIndexes,
-    pub here: &'a [String],
-    pub into: &'a [String],
 }
 
 impl ReferenceIndex {
@@ -369,27 +395,34 @@ impl ReferenceIndex {
         // search -- which is how a call in one module came to be answered from a
         // private definition in another. Both lists are now derived per call from
         // the module that encloses it, so nothing needs to be accumulated.
-        let mut sources = std::collections::HashMap::new();
-        for (path, src, _tree) in files.iter() {
-            sources.insert(path.clone(), src.clone());
-        }
+        //
+        // The file's import graph and its line index come from `pre`, built
+        // once per file. The graph used to be rebuilt for every call site
+        // that needed it, which made the cost of this pass grow with the
+        // number of call sites rather than with the number of files.
         let hits: Vec<Vec<(String, String, u32, Indexed)>> =
-            per_file(files, |i, path, _src, tree| {
+            per_file(files, |i, path, src, tree| {
                 let aliases = AliasTable::from_index(&pre.indexes[i]);
                 let mut out = Vec::new();
                 for call in call_sites(tree, None, None) {
                     let target = match call.qualifier.as_deref() {
                         Some(q) => Some(aliases.resolve_qualified(q)),
-                        None => bare_owner(&pre.indexes[i], &call, pre),
+                        None => bare_owner(&pre.indexes[i], &call, pre, Some(&pre.imports[i])),
                     };
                     let Some(target) = target else { continue };
+                    let start = u32::from(call.range.start());
+                    let end = start + u32::try_from(call.name.len()).unwrap_or(0);
                     out.push((
                         target,
                         call.name.clone(),
                         call.arity,
                         Indexed {
-                            file: path.to_string(),
-                            start: u32::from(call.range.start()),
+                            location: Location::new(
+                                path,
+                                src,
+                                &pre.lines[i],
+                                rowan::TextRange::new(start.into(), end.into()),
+                            ),
                             written: call.name.clone(),
                         },
                     ));
@@ -413,16 +446,12 @@ impl ReferenceIndex {
         for (target, hits) in &by_target {
             for hit in hits {
                 by_file
-                    .entry(hit.file.clone())
+                    .entry(hit.location.file.clone())
                     .or_default()
                     .push(target.clone());
             }
         }
-        ReferenceIndex {
-            by_target,
-            sources,
-            by_file,
-        }
+        ReferenceIndex { by_target, by_file }
     }
 
     /// Withdraw one file's contribution, so a newer set can replace it.
@@ -432,42 +461,58 @@ impl ReferenceIndex {
         };
         for target in targets {
             if let Some(hits) = self.by_target.get_mut(&target) {
-                hits.retain(|h| h.file != path);
+                hits.retain(|h| h.location.file != path);
                 if hits.is_empty() {
                     self.by_target.remove(&target);
                 }
             }
         }
-        self.sources.remove(path);
     }
 
     /// Add one file's contribution, given the same resolution the full build
-    /// applies. The caller passes this file's index and its aliases so the
-    /// two paths cannot drift apart.
+    /// applies. The caller passes this file's index and the indexes of the
+    /// workspace, so the two paths cannot drift apart.
     pub fn add_file(
         &mut self,
         path: &str,
         src: &str,
         tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
         index: &crate::semantics::ModuleIndex,
-        scope: &FileScope<'_>,
+        defines: &FileIndexes,
     ) {
-        self.sources.insert(path.to_string(), src.to_string());
         let aliases = AliasTable::from_index(index);
+        // The file's line index, built once with it. The caller folds the file
+        // into the indexes before it adds it here, so the index is already
+        // there; a file that is not in the set yet gets its own.
+        let owned;
+        let lines = match defines.lines_of(path) {
+            Some(lines) => lines,
+            None => {
+                owned = line_index(src);
+                &owned
+            }
+        };
+        let imports = defines.imports_for(path);
         let mut mine: Vec<(String, String, u32)> = Vec::new();
         for call in call_sites(tree, None, None) {
             let target = match call.qualifier.as_deref() {
                 Some(q) => Some(aliases.resolve_qualified(q)),
-                None => bare_owner(index, &call, scope.defines),
+                None => bare_owner(index, &call, defines, imports),
             };
             let Some(target) = target else { continue };
             mine.push((target.clone(), call.name.clone(), call.arity));
+            let start = u32::from(call.range.start());
+            let end = start + u32::try_from(call.name.len()).unwrap_or(0);
             self.by_target
                 .entry((target, call.name.clone(), call.arity))
                 .or_default()
                 .push(Indexed {
-                    file: path.to_string(),
-                    start: u32::from(call.range.start()),
+                    location: Location::new(
+                        path,
+                        src,
+                        lines,
+                        rowan::TextRange::new(start.into(), end.into()),
+                    ),
                     written: call.name.clone(),
                 });
         }
@@ -475,6 +520,11 @@ impl ReferenceIndex {
     }
 
     /// Every call site naming `module.name/arity`.
+    ///
+    /// The positions are already resolved, so this is a lookup and a copy. It
+    /// used to build a line index for the file of every hit and read that
+    /// file's text to place it, so the answer cost grew with the number of
+    /// hits in it -- and the answer *is* the set of hits.
     pub fn references(&self, module: &str, name: &str, arity: u32) -> Vec<Reference> {
         let Some(hits) = self
             .by_target
@@ -484,22 +534,10 @@ impl ReferenceIndex {
         };
         let mut out: Vec<Reference> = hits
             .iter()
-            .filter_map(|hit| {
-                let src = self.sources.get(&hit.file)?;
-                let lines = LineIndex::new(src);
-                Some(Reference {
-                    location: Location::new(
-                        &hit.file,
-                        src,
-                        &lines,
-                        rowan::TextRange::new(
-                            hit.start.into(),
-                            (hit.start + u32::try_from(hit.written.len()).ok()?).into(),
-                        ),
-                    ),
-                    written: hit.written.clone(),
-                    kind: ReferenceKind::Call,
-                })
+            .map(|hit| Reference {
+                location: hit.location.clone(),
+                written: hit.written.clone(),
+                kind: ReferenceKind::Call,
             })
             .collect();
         out.sort_by(|a, b| {
@@ -525,6 +563,7 @@ fn bare_owner(
     caller: &crate::semantics::ModuleIndex,
     call: &CallSite,
     defines: &FileIndexes,
+    imports: Option<&crate::semantics::ImportGraph>,
 ) -> Option<String> {
     let (name, arity) = (call.name.as_str(), call.arity);
     // Only the module the call was written in. This used to search every module
@@ -536,7 +575,12 @@ fn bare_owner(
     if defines.defines(&here, name, arity) {
         return Some(here);
     }
-    crate::semantics::ImportGraph::from_index(caller)
+    // The file's import graph, built once with the file. It used to be built
+    // here, for every call site that needed it: the graph is a property of the
+    // file, and rebuilding it made the cost of resolving a file grow with the
+    // number of call sites in it.
+    let imports = imports?;
+    imports
         .imports_of(&here)
         .iter()
         .rev()
@@ -829,8 +873,7 @@ fn first_doc_line(doc: &str) -> Option<String> {
 // ---------------------------------------------------------------------------
 
 /// Everything wrong with one file, in the order a client should show it.
-pub fn diagnostics(src: &str, parse: &[Diagnostic]) -> Vec<LocatedDiagnostic> {
-    let lines = LineIndex::new(src);
+pub fn diagnostics(_src: &str, parse: &[Diagnostic]) -> Vec<LocatedDiagnostic> {
     let mut out: Vec<LocatedDiagnostic> = parse
         .iter()
         .map(|d| LocatedDiagnostic {
@@ -846,7 +889,6 @@ pub fn diagnostics(src: &str, parse: &[Diagnostic]) -> Vec<LocatedDiagnostic> {
     // position makes the output stable regardless of recovery order, which
     // is what a client diffing two runs actually needs.
     out.sort_by_key(|d| (d.start, d.end));
-    let _ = &lines;
     out
 }
 
@@ -1196,7 +1238,7 @@ pub fn semantic_diagnostics_for(
         if only.is_some_and(|paths| !paths.iter().any(|p| p == path)) {
             continue;
         }
-        let lines = LineIndex::new(src);
+        let lines = line_index(src);
 
         // A name defined twice under different visibility is always a bug:
         // the second is unreachable, or the first is.
@@ -1576,8 +1618,12 @@ pub fn references_at(
     line: u32,
     column: u32,
 ) -> Option<Vec<Reference>> {
-    let (_, src, tree) = files.iter().find(|(p, _, _)| p == path)?;
-    let offset = LineIndex::new(src).offset_of(src, line, column);
+    // The file, by its place in the set rather than by a scan of the list.
+    let at = pre.position_of(path)?;
+    let (_, src, tree) = files.get(at)?;
+    // The line index is the file's, built once with it.
+    let lines = pre.lines.get(at)?;
+    let offset = lines.offset_of(src, line, column);
     let (module, name, arity) = reference_target(files, pre, tree, offset)?;
     Some(index.references(&module, &name, arity))
 }
@@ -1634,9 +1680,28 @@ pub struct Resolver<'a> {
 /// paid a full workspace parse-and-index to resolve a single position.
 pub struct FileIndexes {
     indexes: Vec<crate::semantics::ModuleIndex>,
+    /// The import graph of each file, built once with its index.
+    ///
+    /// The graph is a property of the file. It used to be rebuilt for every
+    /// call site that had to search it, and every rebuild allocates an edge
+    /// per directive -- so the cost of resolving a file grew with the number
+    /// of call sites in it rather than with the number of files.
+    imports: Vec<crate::semantics::ImportGraph>,
+    /// The line index of each file, built once with it.
+    ///
+    /// A line index is a pass over the whole file. It used to be built for
+    /// every reference hit and every location reported, so the cost of an
+    /// answer grew with the size of the answer.
+    lines: Vec<LineIndex>,
     by_tree: std::collections::HashMap<usize, usize>,
-    /// Every `(module, name, arity)` defined anywhere, kept as the indexes are
-    /// built and replaced.
+    /// Where each file is, by path.
+    by_path: std::collections::HashMap<String, usize>,
+    /// Every `(module, name, arity)` and the files that declare it.
+    ///
+    /// A module's entry is the union of what every file that declares it
+    /// defines, so the entry is the set of files. Keeping the files also
+    /// answers "which file declares this", which a goto needs: it used to
+    /// scan every file's index in turn, once per candidate module.
     ///
     /// Resolving a position used to answer "does M define name/arity" by
     /// walking every file's index, once per candidate module. That is the same
@@ -1644,43 +1709,23 @@ pub struct FileIndexes {
     /// 17-20 ms against 0.7 ms for `references` on the same corpus.
     defines: std::collections::HashMap<
         String,
-        std::collections::HashMap<String, std::collections::HashSet<u32>>,
+        std::collections::HashMap<String, std::collections::HashMap<u32, FileSet>>,
     >,
-    /// The modules each file declared, so a replace can drop the old ones.
-    by_file: Vec<Vec<(String, String, u32)>>,
 }
 
-/// The union of what the files declare, per module.
+/// The files that declare one `(module, name, arity)`.
 ///
-/// A module's entry is the union of what every file that declares it defines.
-/// The whole-workspace build and the single-module rebuild an edit triggers
-/// must apply that rule the same way, so the rule lives here and both go
-/// through it: two copies of one rule drift, and the drift is invisible until
-/// a definition stops resolving.
-///
-/// `keep` names the modules to rebuild, so one pass over the files serves
-/// both: every module, or the one an edit touched.
-fn union_over_files(
-    by_file: &[Vec<(String, String, u32)>],
-    mut keep: impl FnMut(&str) -> bool,
-) -> std::collections::HashMap<
-    String,
-    std::collections::HashMap<String, std::collections::HashSet<u32>>,
-> {
-    let mut out: std::collections::HashMap<
-        String,
-        std::collections::HashMap<String, std::collections::HashSet<u32>>,
-    > = std::collections::HashMap::new();
-    for triples in by_file {
-        for (declared, name, arity) in triples {
-            if !keep(declared) {
-                continue;
-            }
-            out.entry(declared.clone())
-                .or_default()
-                .entry(name.clone())
-                .or_default()
-                .insert(*arity);
+/// A set rather than a count, because the first file in it is the one a goto
+/// answers with: the order the files are held in is the order a scan found
+/// them in, so the answer does not change.
+type FileSet = std::collections::BTreeSet<usize>;
+
+/// Every `(module, name, arity)` one file declares.
+fn definitions_of(index: &crate::semantics::ModuleIndex) -> Vec<(String, String, u32)> {
+    let mut out = Vec::new();
+    for module in &index.modules {
+        for def in &module.defs {
+            out.push((module.name.clone(), def.name.clone(), def.arity));
         }
     }
     out
@@ -1704,41 +1749,32 @@ impl FileIndexes {
         at: usize,
         index: crate::semantics::ModuleIndex,
         tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+        src: &str,
     ) {
-        let mut mine: Vec<(String, String, u32)> = Vec::new();
-        for module in &index.modules {
-            for def in &module.defs {
-                mine.push((module.name.clone(), def.name.clone(), def.arity));
+        // The file's old definitions leave the entry and its new ones join it.
+        // A module's entry is the union of what every file that declares it
+        // defines, so withdrawing this file's contribution is what keeps the
+        // union true -- and withdrawing it one name at a time is safe here
+        // because the entry holds the files, not a count.
+        if let Some(old) = self.indexes.get(at) {
+            let old = definitions_of(old);
+            for key in old {
+                self.withdraw(at, &key);
             }
         }
-        // The modules whose entry has to be rebuilt: the ones this file
-        // declared before the edit, and the ones it declares now. A module it
-        // no longer declares is in the first list and nowhere else, so its
-        // entry goes away with the file.
-        let mut touched: Vec<String> = self
-            .by_file
-            .get(at)
-            .into_iter()
-            .flatten()
-            .map(|(module, _, _)| module.clone())
-            .collect();
-        for module in &index.modules {
-            if !touched.contains(&module.name) {
-                touched.push(module.name.clone());
-            }
+        for key in definitions_of(&index) {
+            self.declare(at, &key);
         }
         if at >= self.indexes.len() {
             self.indexes
                 .resize(at + 1, crate::semantics::ModuleIndex::default());
+            self.imports
+                .resize(at + 1, crate::semantics::ImportGraph::default());
+            self.lines.resize(at + 1, line_index(""));
         }
+        self.imports[at] = import_graph(&index);
+        self.lines[at] = line_index(src);
         self.indexes[at] = index;
-        if at >= self.by_file.len() {
-            self.by_file.resize(at + 1, Vec::new());
-        }
-        self.by_file[at] = mine;
-        for module in touched {
-            self.rebuild_module(&module);
-        }
         // The tree node moved, so the old pointer must stop resolving to it.
         let stale: Vec<usize> = self
             .by_tree
@@ -1752,21 +1788,43 @@ impl FileIndexes {
         self.by_tree.insert(tree_key(tree), at);
     }
 
-    /// Rebuild one module's entry from every file that declares it.
-    ///
-    /// A set cannot be decremented, so a file's contribution cannot be
-    /// withdrawn from a module's entry one name at a time: another file may
-    /// have declared the same name. The entry is therefore the union over the
-    /// files, and it is rebuilt from them.
-    fn rebuild_module(&mut self, module: &str) {
-        let mut union = union_over_files(&self.by_file, |declared| declared == module);
-        match union.remove(module) {
-            Some(names) => {
-                self.defines.insert(module.to_string(), names);
+    /// One file joins a definition's entry.
+    fn declare(&mut self, at: usize, key: &(String, String, u32)) {
+        self.defines
+            .entry(key.0.clone())
+            .or_default()
+            .entry(key.1.clone())
+            .or_default()
+            .entry(key.2)
+            .or_default()
+            .insert(at);
+    }
+
+    /// One file leaves a definition's entry, and an entry nobody holds goes.
+    fn withdraw(&mut self, at: usize, key: &(String, String, u32)) {
+        let mut module_empty = false;
+        if let Some(names) = self.defines.get_mut(&key.0) {
+            let mut name_empty = false;
+            if let Some(arities) = names.get_mut(&key.1) {
+                let empty = match arities.get_mut(&key.2) {
+                    Some(files) => {
+                        files.remove(&at);
+                        files.is_empty()
+                    }
+                    None => false,
+                };
+                if empty {
+                    arities.remove(&key.2);
+                }
+                name_empty = arities.is_empty();
             }
-            None => {
-                self.defines.remove(module);
+            if name_empty {
+                names.remove(&key.1);
             }
+            module_empty = names.is_empty();
+        }
+        if module_empty {
+            self.defines.remove(&key.0);
         }
     }
 
@@ -1793,12 +1851,43 @@ impl FileIndexes {
         self.indexes.get(at)
     }
 
+    /// Where a file sits, by path.
+    pub fn position_of(&self, path: &str) -> Option<usize> {
+        self.by_path.get(path).copied()
+    }
+
+    /// The line index of a file, built once with it.
+    pub fn lines_of(&self, path: &str) -> Option<&LineIndex> {
+        let at = self.position_of(path)?;
+        self.lines.get(at)
+    }
+
+    /// The import graph of a file, built once with it.
+    pub fn imports_for(&self, path: &str) -> Option<&crate::semantics::ImportGraph> {
+        let at = self.position_of(path)?;
+        self.imports.get(at)
+    }
+
     /// Whether `module` defines `name/arity` anywhere in the workspace.
     pub fn defines(&self, module: &str, name: &str, arity: u32) -> bool {
         self.defines
             .get(module)
             .and_then(|names| names.get(name))
-            .is_some_and(|arities| arities.contains(&arity))
+            .is_some_and(|arities| arities.contains_key(&arity))
+    }
+
+    /// The file that declares `module`'s `name/arity`, the first one that does.
+    ///
+    /// A goto used to scan every file's index in turn, once per candidate
+    /// module, so its cost grew with the size of the project. The entry holds
+    /// the files, and the first of them is the one a scan found.
+    pub fn file_of(&self, module: &str, name: &str, arity: u32) -> Option<usize> {
+        self.defines
+            .get(module)
+            .and_then(|names| names.get(name))
+            .and_then(|arities| arities.get(&arity))
+            .and_then(|files| files.iter().next())
+            .copied()
     }
 
     pub fn build(
@@ -1809,36 +1898,88 @@ impl FileIndexes {
         )],
     ) -> Self {
         // `module_index` is per-file and independent, so it goes across the
-        // cores. `by_tree` is still filled serially: it is keyed by node
-        // address, which needs the tree this function is holding.
-        let indexes = per_file(files, |_, _, src, tree| module_index(tree, src));
+        // cores. The import graph and the line index are properties of the
+        // same file, so they are built there too -- once each, per file.
+        let parts: Vec<(
+            crate::semantics::ModuleIndex,
+            crate::semantics::ImportGraph,
+            LineIndex,
+        )> = per_file(files, |_, _, src, tree| {
+            let index = module_index(tree, src);
+            let imports = import_graph(&index);
+            (index, imports, line_index(src))
+        });
+        let mut indexes = Vec::with_capacity(parts.len());
+        let mut imports = Vec::with_capacity(parts.len());
+        let mut lines = Vec::with_capacity(parts.len());
+        for (index, graph, line) in parts {
+            indexes.push(index);
+            imports.push(graph);
+            lines.push(line);
+        }
+        Self::from_parts(indexes, imports, lines, files)
+    }
+
+    /// The same set, over file facts whose module indexes are already built.
+    ///
+    /// The server needs the index twice: once for this set and once for the
+    /// workspace, which is built from the file facts. Computing it twice per
+    /// file was one of the four costs this removes.
+    pub fn from_facts(
+        facts: &[(String, crate::semantics::FileFacts)],
+        files: &[(
+            String,
+            String,
+            rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+        )],
+    ) -> Self {
+        let indexes: Vec<crate::semantics::ModuleIndex> = per_file(files, |i, _, _, _| {
+            facts[i].1.index.clone().unwrap_or_default()
+        });
+        let imports: Vec<crate::semantics::ImportGraph> =
+            facts.iter().map(|(_, f)| f.imports.clone()).collect();
+        let lines = per_file(files, |_, _, src, _| line_index(src));
+        Self::from_parts(indexes, imports, lines, files)
+    }
+
+    /// The one place the set is put together.
+    ///
+    /// `by_tree` and `by_path` are filled serially: `by_tree` is keyed by node
+    /// address, which needs the tree this function is holding.
+    fn from_parts(
+        indexes: Vec<crate::semantics::ModuleIndex>,
+        imports: Vec<crate::semantics::ImportGraph>,
+        lines: Vec<LineIndex>,
+        files: &[(
+            String,
+            String,
+            rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+        )],
+    ) -> Self {
         let mut by_tree = std::collections::HashMap::with_capacity(files.len());
-        for (i, (_, _, tree)) in files.iter().enumerate() {
+        let mut by_path = std::collections::HashMap::with_capacity(files.len());
+        for (i, (path, _, tree)) in files.iter().enumerate() {
             by_tree.insert(tree_key(tree), i);
+            by_path.insert(path.clone(), i);
         }
         let mut file = FileIndexes {
             indexes,
+            imports,
+            lines,
             by_tree,
+            by_path,
             defines: std::collections::HashMap::new(),
-            by_file: Vec::new(),
         };
-        file.rebuild_defines();
-        file
-    }
-
-    fn rebuild_defines(&mut self) {
-        self.by_file.clear();
-        for index in &self.indexes {
-            let mut mine = Vec::new();
-            for module in &index.modules {
-                for def in &module.defs {
-                    mine.push((module.name.clone(), def.name.clone(), def.arity));
-                }
-            }
-            self.by_file.push(mine);
+        let keys: Vec<(usize, (String, String, u32))> = file
+            .indexes
+            .iter()
+            .enumerate()
+            .flat_map(|(at, index)| definitions_of(index).into_iter().map(move |key| (at, key)))
+            .collect();
+        for (at, key) in keys {
+            file.declare(at, &key);
         }
-        // The same rule the single-module rebuild applies, over every module.
-        self.defines = union_over_files(&self.by_file, |_| true);
+        file
     }
 }
 
@@ -1890,24 +2031,32 @@ impl<'a> Resolver<'a> {
     /// first match, so re-deriving the caller's module index was the whole
     /// difference.
     fn caller_index(&self, from_file: &str) -> Option<&crate::semantics::ModuleIndex> {
-        let at = self.files.iter().position(|(p, _, _)| p == from_file)?;
+        let at = self.pre.position_of(from_file)?;
         self.pre.indexes.get(at)
     }
 
     pub fn goto(&self, call: &CallSite, from_file: &str) -> Option<Definition> {
         let caller = self.caller_index(from_file)?;
-        for module in candidate_modules(caller, call) {
-            for (i, index) in self.pre.indexes.iter().enumerate() {
-                let Some(def) = index.find(&module, &call.name, call.arity) else {
-                    continue;
-                };
-                let (path, src, _) = &self.files[i];
-                let lines = LineIndex::new(src);
-                return Some(Definition {
-                    module,
-                    location: Location::new(path, src, &lines, def.range),
-                });
-            }
+        let imports = self.pre.imports_for(from_file);
+        for module in candidate_modules(caller, call, imports) {
+            // The file that declares it, from the entry that holds the files.
+            // This used to scan every file's index in turn, so the cost of a
+            // goto grew with the size of the project.
+            let Some(at) = self.pre.file_of(&module, &call.name, call.arity) else {
+                continue;
+            };
+            let Some(index) = self.pre.indexes.get(at) else {
+                continue;
+            };
+            let Some(def) = index.find(&module, &call.name, call.arity) else {
+                continue;
+            };
+            let (path, src, _) = &self.files[at];
+            let lines = self.pre.lines.get(at).expect("a file has a line index");
+            return Some(Definition {
+                module,
+                location: Location::new(path, src, lines, def.range),
+            });
         }
         None
     }
@@ -1918,8 +2067,8 @@ impl<'a> Resolver<'a> {
         site: &CallSite,
     ) -> Option<(String, String, u32)> {
         let &i = self.pre.by_tree.get(&tree_key(from))?;
-        let path = &self.files[i].0;
-        let caller = self.caller_index(path)?;
+        let caller = self.pre.indexes.get(i)?;
+        let imports = self.pre.imports.get(i);
         // **Open question, deliberately not decided here.** A qualified call from
         // outside the module is resolved even when the target is a `defp`, so
         // `Helper.secret(1)` written from `Caller` -- which does not compile --
@@ -1933,7 +2082,7 @@ impl<'a> Resolver<'a> {
         // machine, so there is nothing here to settle it against. It needs the
         // oracle, or a decision from the owner -- not a guess made while fixing
         // something else.
-        for module in candidate_modules(caller, site) {
+        for module in candidate_modules(caller, site, imports) {
             if self.pre.defines(&module, &site.name, site.arity) {
                 return Some((module, site.name.clone(), site.arity));
             }
@@ -2005,7 +2154,14 @@ pub fn goto_definition_in(
 /// means that module first, and only then a module that module imported --
 /// which is the case `ImportGraph` exists to answer, and the one a plain
 /// workspace scan gets wrong by matching an unrelated same-named function.
-pub fn candidate_modules(caller: &crate::semantics::ModuleIndex, call: &CallSite) -> Vec<String> {
+///
+/// `imports` is the file's import graph, built once with the file. It used to
+/// be built here, for every call site the resolver looked at.
+pub fn candidate_modules(
+    caller: &crate::semantics::ModuleIndex,
+    call: &CallSite,
+    imports: Option<&crate::semantics::ImportGraph>,
+) -> Vec<String> {
     let aliases = AliasTable::from_index(caller);
 
     if let Some(qualifier) = call.qualifier.as_deref() {
@@ -2020,7 +2176,7 @@ pub fn candidate_modules(caller: &crate::semantics::ModuleIndex, call: &CallSite
     // calling `M3.UtpSeed`'s private `accept_loop/2`, which Elixir forbids.
     if let Some(here) = crate::semantics::nearest_module_of(call.range, caller) {
         out.push(here.clone());
-        for edge in crate::semantics::ImportGraph::from_index(caller).imports_of(&here) {
+        for edge in imports.map(|g| g.imports_of(&here)).unwrap_or_default() {
             if edge.is_binding() && !out.contains(&edge.target) {
                 out.push(edge.target.clone());
             }
@@ -2500,7 +2656,7 @@ mod tests {
         let edited = "defmodule Shared do\n  def from_first, do: :edited\nend\n";
         let tree = parse_str(edited).syntax;
         let index = module_index(&tree, edited);
-        pre.replace(0, index, &tree);
+        pre.replace(0, index, &tree, edited);
 
         assert!(
             pre.defines("Shared", "from_second", 0),
@@ -2542,7 +2698,7 @@ mod tests {
         let edited = "defmodule Shared do\n  def from_first(x), do: x\nend\n";
         let tree = parse_str(edited).syntax;
         let index = module_index(&tree, edited);
-        pre.replace(0, index, &tree);
+        pre.replace(0, index, &tree, edited);
 
         // The same files, built from scratch.
         let whole = FileIndexes::build(&[
@@ -2577,6 +2733,108 @@ mod tests {
         assert!(
             !pre.defines("Shared", "from_first", 0),
             "the arity the edit replaced is not in the entry"
+        );
+    }
+
+    /// The import graph is the file's, not the call site's.
+    ///
+    /// The graph is a property of the file: it is built once, with the file's
+    /// index, and every call site in the file reads it. It used to be rebuilt
+    /// for every call site that had to search it, so the cost of resolving a
+    /// file grew with the number of call sites in it rather than with the
+    /// number of files.
+    #[test]
+    fn the_import_graph_is_built_once_per_file() {
+        // One file, two modules, several call sites. One file keeps the
+        // per-file work on the thread that asked for it, so the counts below
+        // are the counts for this file.
+        let src = "defmodule Helper do\n  def shared(x), do: x\nend\n\
+                   defmodule Caller do\n  import Helper\n  def go(x) do\n    shared(x)\n    shared(x)\n    shared(x)\n    shared(x)\n  end\nend\n";
+        let files = vec![(
+            "caller.ex".to_string(),
+            src.to_string(),
+            parse_str(src).syntax,
+        )];
+        assert_eq!(
+            call_sites(&files[0].2, Some("shared"), Some(1)).len(),
+            4,
+            "the file needs several call sites for the count to say anything"
+        );
+
+        let before = IMPORT_GRAPHS.with(|c| c.get());
+        let pre = FileIndexes::build(&files);
+        let built = IMPORT_GRAPHS.with(|c| c.get()) - before;
+        assert_eq!(
+            built, 1,
+            "the file's import graph was not built exactly once"
+        );
+
+        // The reference pass is the one that used to rebuild it, once for
+        // every call site it had to resolve.
+        let before = IMPORT_GRAPHS.with(|c| c.get());
+        let index = ReferenceIndex::build_with(&files, &pre);
+        let rebuilt = IMPORT_GRAPHS.with(|c| c.get()) - before;
+        assert_eq!(
+            rebuilt, 0,
+            "the import graph was rebuilt while resolving call sites"
+        );
+
+        // The call sites really were resolved, so the count above is not zero
+        // because there was nothing to resolve.
+        assert_eq!(index.references("Helper", "shared", 1).len(), 4);
+    }
+
+    /// Two requests over the same file read one snapshot.
+    ///
+    /// The snapshot is taken once and every request over it reads what it
+    /// holds. It used to build a line index for the file of every reference
+    /// hit and read that file's text to place it, so the second request paid
+    /// for the answer again -- and the cost of an answer grew with the number
+    /// of hits in it, which is the answer itself.
+    #[test]
+    fn two_requests_on_the_same_file_reuse_one_snapshot() {
+        let src = "defmodule Helper do\n  def shared(x), do: x\nend\n\
+                   defmodule Caller do\n  import Helper\n  def go(x) do\n    shared(x)\n    shared(x)\n  end\nend\n";
+        let files = vec![(
+            "caller.ex".to_string(),
+            src.to_string(),
+            parse_str(src).syntax,
+        )];
+        let pre = FileIndexes::build(&files);
+        let index = ReferenceIndex::build_with(&files, &pre);
+
+        // The position of the first `shared` call, in the protocol's units.
+        let site = call_sites(&files[0].2, Some("shared"), Some(1))
+            .into_iter()
+            .next()
+            .expect("a call site");
+        let lines = pre
+            .lines_of("caller.ex")
+            .expect("the file has a line index");
+        let (line, column) = lines.line_col(src, u32::from(site.range.start()) as usize);
+
+        let lines_before = LINE_INDEXES.with(|c| c.get());
+        let graphs_before = IMPORT_GRAPHS.with(|c| c.get());
+        let first = references_at(&files, &index, &pre, "caller.ex", line, column);
+        let second = references_at(&files, &index, &pre, "caller.ex", line, column);
+        assert_eq!(
+            LINE_INDEXES.with(|c| c.get()) - lines_before,
+            0,
+            "a request rebuilt the file's line index"
+        );
+        assert_eq!(
+            IMPORT_GRAPHS.with(|c| c.get()) - graphs_before,
+            0,
+            "a request rebuilt the file's import graph"
+        );
+        assert_eq!(
+            first, second,
+            "the same position answered differently twice"
+        );
+        assert_eq!(
+            first.expect("an answer").len(),
+            2,
+            "both call sites are in the answer"
         );
     }
 
@@ -3002,7 +3260,12 @@ mod tests {
         );
 
         let index = crate::semantics::module_index(tree, &files[1].1);
-        let candidates = candidate_modules(&index, &site);
+        // The file's import graph, built once with the file.
+        let imports = pre
+            .imports_for("caller.ex")
+            .expect("the file's graph")
+            .clone();
+        let candidates = candidate_modules(&index, &site, Some(&imports));
         assert_eq!(candidates.first().map(String::as_str), Some("Second"));
         assert!(
             !candidates.iter().any(|m| m == "Helper"),

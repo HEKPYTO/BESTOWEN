@@ -9,7 +9,7 @@ The library. Five files, and the order they depend on:
 | `db.rs` | small | The salsa database and the one tracked input, `SourceFile::text` |
 | `syntax/` | 5,371 | Lexer, parser, syntax kinds. See `syntax/README.md` |
 | `semantics.rs` | 2,020 | `ModuleIndex`, `StructIndex`, `AliasTable`, `ImportGraph`, `Workspace` |
-| `features.rs` | 3,533 | What a consumer asks for: `references_at`, `reference_target`, `hover`, `document_symbols`, `diagnostics` |
+| `features.rs` | 3,796 | What a consumer asks for: `references_at`, `reference_target`, `hover`, `document_symbols`, `diagnostics` |
 
 ## The one rule the layering exists to enforce
 
@@ -36,6 +36,30 @@ indexes and the reference index. It is built once and dropped when a file opens
 or its text changes. `FileIndexes::replace` folds one edited file back in
 without re-deriving the project.
 
+## What is derived once per file
+
+Three things are properties of a file, and `FileIndexes` holds one of each per
+file: the **module index**, the **import graph** and the **line index**.
+
+They used to be built where they were used, and every one of those places
+scaled with the wrong thing:
+
+- The import graph was rebuilt for every call site that had to search it, so
+  the cost of resolving a file grew with the number of call sites in it.
+- The line index was built for every reference hit and for every location
+  reported, so the cost of an answer grew with the size of the answer, which
+  is the set of hits.
+- The module index was computed twice per file, once for the facts and once
+  for the indexes. The two are the same value, and `FileIndexes::from_facts`
+  takes the one the facts already hold.
+
+A request now reads them. `references_at` places a hit when the index is built
+rather than when it is asked for, so the answer is a lookup and a copy.
+
+`features.rs` counts both builds in a test, and the counts are what hold the
+rule: `the_import_graph_is_built_once_per_file` and
+`two_requests_on_the_same_file_reuse_one_snapshot`.
+
 ## The walk, and the links it refuses
 
 `collector::collect` is the one walk. The server and the CLI both call it,
@@ -61,14 +85,22 @@ them on stderr.
 ## A module's entry is the union of every file that declares it
 
 A module's entry in the index is the union of what **every file that declares
-it** defines, and two files can declare the same module. So a replace rebuilds
-the entries of the modules the edited file touches, from all the files that
-declare them, and not from the edited file alone. Rebuilding from that file
-alone dropped the other file's definitions, and a bare call to one of them
-stopped resolving after an edit to an unrelated file.
+it** defines, and two files can declare the same module. The entry holds the
+**files** that declare a definition and not a count, so a file leaving it is
+exact: one file's withdrawal does not take another file's with it.
 
-The whole-workspace build applies the same rule through the same code, so the
-two cannot drift apart.
+So a replace withdraws the edited file's old definitions from the entries they
+are in and declares its new ones, rather than rebuilding the entry from the
+edited file alone. Rebuilding from that file alone dropped the other file's
+definitions, and a bare call to one of them stopped resolving after an edit to
+an unrelated file.
+
+The whole-workspace build declares every file's definitions through the same
+two primitives, so the two cannot drift apart.
+
+The entry also answers "which file declares this". A goto used to scan every
+file's index in turn, once per candidate module, so its cost grew with the
+size of the project; it now names the file from the entry.
 
 ## One filter for the two call site scans
 
@@ -133,3 +165,5 @@ Every performance claim in the README has a test beside it, not a comment:
 | The harness and the server answer the same at every fixture position | `the_harness_and_the_server_answer_the_same_at_every_position` |
 | The free scan is gone and no caller is left | `the_free_scan_has_no_caller_left` |
 | The edit fast path cannot go stale | `the_fingerprint_moves_only_when_the_workspace_moves`, `a_renamed_definition_reaches_the_caller_that_uses_it` |
+| The import graph is built once per file, not once per call site | `the_import_graph_is_built_once_per_file` |
+| Two requests over the same file read one snapshot | `two_requests_on_the_same_file_reuse_one_snapshot` |

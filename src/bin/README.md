@@ -64,6 +64,19 @@ Dropping the view on an edit was a 246 ms cost per keystroke. Not dropping it on
 an open left the index built from the first file to open for the rest of the
 session — a wrong answer delivered faster, which is worse.
 
+### What a request reads
+
+A request reads the view and nothing else. It used to read the database again:
+the file's text was copied out to answer a question that did not need it, the
+line index was built again for the file, and again for every symbol in the
+outline, and again for every location in the answer.
+
+The view holds the file's text, its line index and its import graph, and the
+request path reads them. The line index of a file is built once, with the
+file, and a reference hit is placed when the index is built rather than when
+it is asked for, so the cost of an answer no longer grows with the number of
+hits in it.
+
 ### One bug worth remembering
 
 `didOpen` once called `view()` and discarded the result. One call per opened
