@@ -31,6 +31,22 @@ defmodule Caller do
 end
 ";
 
+/// A finding on a line that holds a multi-byte character before it.
+///
+/// The column the CLI publishes is the unit an editor reads, which is a
+/// character count. A byte count puts the squiggle on the wrong character of
+/// the line, and the line before the call here is one byte longer than it is
+/// characters wide.
+const UNICODE_FIXTURE: &str = "\
+defmodule Other do
+  def present(x), do: x
+end
+
+defmodule Caller do
+  def go(x), do: \"héllo\" <> Other.missing(x)
+end
+";
+
 /// Write the fixture to a temp directory of its own, and hand back the file
 /// and the root.
 ///
@@ -39,6 +55,10 @@ end
 /// between the other's `create_dir_all` and `write`, so the suite failed
 /// intermittently with "create the fixture root: No such file or directory".
 fn fixture() -> (std::path::PathBuf, std::path::PathBuf) {
+    fixture_with(FIXTURE)
+}
+
+fn fixture_with(source: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     let root = std::env::temp_dir().join(format!(
         "bestowen-cli-position-{}-{:?}",
         std::process::id(),
@@ -47,7 +67,7 @@ fn fixture() -> (std::path::PathBuf, std::path::PathBuf) {
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("lib")).expect("create the fixture root");
     let file = root.join("lib/x.ex");
-    std::fs::write(&file, FIXTURE).expect("write the fixture");
+    std::fs::write(&file, source).expect("write the fixture");
     (root, file)
 }
 
@@ -111,6 +131,57 @@ fn the_text_form_agrees_with_the_json_form() {
     assert!(
         json.contains("\"line\": 14"),
         "the two forms should agree, json says {json}"
+    );
+}
+
+/// A finding is published on the character the user sees.
+///
+/// The published column counts characters. The line below holds a multi-byte
+/// character before the call, so the byte count and the character count of
+/// the call differ by one, and only one of them is the character the finding
+/// names.
+#[test]
+fn a_finding_publishes_a_character_column() {
+    let (root, file) = fixture_with(UNICODE_FIXTURE);
+    let out = Command::new(env!("CARGO_BIN_EXE_bestowen-cli"))
+        .arg("check")
+        .arg(&root)
+        .arg("--format")
+        .arg("json")
+        .output()
+        .expect("run bestowen-cli check");
+
+    let text = String::from_utf8_lossy(&out.stdout);
+    let findings: Vec<serde_json::Value> = serde_json::from_str(text.trim()).unwrap_or_else(|e| {
+        panic!("check --format json did not emit JSON: {e}\n{text}");
+    });
+    let missing: Vec<_> = findings
+        .iter()
+        .filter(|f| {
+            f["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("missing/1")
+        })
+        .collect();
+    assert_eq!(missing.len(), 1, "expected exactly one finding: {text}");
+
+    let source = std::fs::read_to_string(&file).expect("read the fixture back");
+    let line = missing[0]["line"].as_u64().expect("a line number") as usize;
+    let reported = source.lines().nth(line - 1).expect("the reported line");
+    let at = reported
+        .find("missing")
+        .expect("the call the finding names");
+    let characters = reported[..at].chars().count() as u64 + 1;
+    let bytes = at as u64 + 1;
+    assert_ne!(
+        characters, bytes,
+        "the fixture must separate the two units: {reported:?}"
+    );
+    assert_eq!(
+        missing[0]["column"].as_u64(),
+        Some(characters),
+        "the column counts characters, not bytes: {text}"
     );
 }
 

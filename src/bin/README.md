@@ -60,9 +60,16 @@ minutes. The dead call is the kind a reader skips past.
 | `bestowen-cli references <dir> <file>:<line>:<char>` | Every call site of one function; `--json` for the machine form |
 | `bestowen-cli sites <dir>` | Every call site in the tree, one per line |
 
-Positions in both are **0-based** on line and column. `references` adds one
-before calling `LineIndex::offset_of`, so `<line>:<char>` is what `sites` prints
-and what either command accepts back.
+Positions in both are **0-based** on line and column, and the column counts
+characters (UTF-16 code units), the unit the protocol speaks. `references` adds
+one before calling `LineIndex::offset_of`, so `<line>:<char>` is what `sites`
+prints and what either command accepts back.
+
+The server speaks the same unit. A request's `character` arrives as a
+character count and is converted to the byte offset the engine works in at one
+place, `file_at`; every engine function takes a byte offset. The reply side
+counts the same way, so a multi-byte character before a position is counted
+once rather than twice.
 
 `references` takes a position, and the position may name a call or a
 definition's own name. Both resolve to the function they name, through

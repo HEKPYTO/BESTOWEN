@@ -113,6 +113,9 @@ where
 }
 
 /// Where something is, in the terms a client speaks.
+///
+/// The byte span is what the engine resolves in; the line and the column are
+/// what a client reads, and the column counts characters (UTF-16 code units).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Location {
     pub file: String,
@@ -904,6 +907,7 @@ pub fn diagnostics(src: &str, parse: &[Diagnostic]) -> Vec<LocatedDiagnostic> {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct LocatedDiagnostic {
     pub line: u32,
+    /// 1-based, counted in characters (UTF-16 code units).
     pub column: u32,
     pub start: u32,
     pub end: u32,

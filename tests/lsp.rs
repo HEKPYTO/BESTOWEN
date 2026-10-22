@@ -154,7 +154,7 @@ fn fixture(name: &str) -> PathBuf {
 
     std::fs::write(
         lib.join("helper.ex"),
-        "defmodule Helper do\n  @moduledoc \"the helper\"\n  @doc \"runs it\"\n  def run(x), do: x\nend\n",
+        "defmodule Helper do\n  @moduledoc \"the helper\"\n  @doc \"runs it\"\n  def run(x), do: x\n  def walk(x), do: x\nend\n",
     )
     .expect("writing helper.ex");
     std::fs::write(
@@ -162,6 +162,13 @@ fn fixture(name: &str) -> PathBuf {
         "defmodule Caller do\n  alias Helper\n  def go(v), do: Helper.run(v)\nend\n",
     )
     .expect("writing caller.ex");
+    // A file whose line holds a multi-byte character before the call, so the
+    // character column and the byte column of the call differ.
+    std::fs::write(
+        lib.join("unicode.ex"),
+        "defmodule Unicode do\n  alias Helper\n  def héllo(x), do: Helper.walk(x)\nend\n",
+    )
+    .expect("writing unicode.ex");
     root
 }
 
@@ -341,6 +348,58 @@ fn positions_are_utf16_columns_within_their_line() {
     );
     assert_eq!(definition["result"]["uri"], json!(helper));
     session.request(4, "shutdown", json!(null));
+    session.notify("exit", json!(null));
+}
+
+/// A cursor after a multi-byte character resolves to the call it is on.
+///
+/// The protocol counts a position in UTF-16 code units and the engine read
+/// that number as a byte offset. On a line holding a multi-byte character
+/// before the cursor the two differ, and every request landed on the wrong
+/// byte: `walk` in `  def héllo(x), do: Helper.walk(x)` is character 27 and
+/// byte 28, so the byte reading answered for the dot in front of the call and
+/// resolved nothing at all.
+#[test]
+fn a_cursor_after_a_multibyte_character_resolves() {
+    let root = fixture("unicode");
+    let mut session = Session::start();
+    session.initialize(&root);
+    let unicode = path_to_uri(&root.join("lib/unicode.ex").to_string_lossy());
+    let helper = path_to_uri(&root.join("lib/helper.ex").to_string_lossy());
+
+    let definition = session.request(
+        2,
+        "textDocument/definition",
+        json!({"textDocument": {"uri": unicode},
+               "position": {"line": 2, "character": 27}}),
+    );
+    assert_eq!(
+        definition["result"]["uri"],
+        json!(helper),
+        "the definition of the call the cursor is on: {definition}"
+    );
+
+    let found = session.request(
+        3,
+        "textDocument/references",
+        json!({"textDocument": {"uri": unicode},
+               "position": {"line": 2, "character": 27},
+               "context": {"includeDeclaration": false}}),
+    );
+    let found = found["result"].as_array().expect("a reference array");
+    assert_eq!(found.len(), 1, "the one call of `Helper.walk/1`: {found:?}");
+
+    let hover = session.request(
+        4,
+        "textDocument/hover",
+        json!({"textDocument": {"uri": unicode},
+               "position": {"line": 2, "character": 27}}),
+    );
+    let text = hover["result"]["contents"]["value"]
+        .as_str()
+        .expect("hover text");
+    assert!(text.contains("Helper.walk/1"), "hover text was {text:?}");
+    session.request(5, "shutdown", json!(null));
     session.notify("exit", json!(null));
 }
 

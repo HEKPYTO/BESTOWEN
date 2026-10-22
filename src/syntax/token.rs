@@ -94,7 +94,11 @@ impl<'a> Lexed<'a> {
     }
 }
 
-/// Maps byte offsets to 1-based line and column.
+/// Maps byte offsets to 1-based line and character column, and back.
+///
+/// The one place a byte offset and a character column meet. The engine works
+/// in byte offsets; the protocol and the CLI speak characters, so this is
+/// where a position is converted between the two.
 ///
 /// Built once per file and queried by bisection. Reporting a position by
 /// counting newlines per diagnostic would be O(n) each, and a fuzzed input can
@@ -118,14 +122,20 @@ impl LineIndex {
         Self { starts }
     }
 
-    /// 1-based line and column for a byte offset.
+    /// 1-based line and character column for a byte offset.
+    ///
+    /// The column counts UTF-16 code units, the unit the protocol and the
+    /// CLI both speak, so a multi-byte character before the position counts
+    /// once. A byte offset that is not on a character boundary moves down to
+    /// the nearest one, so the slice below cannot panic on a fuzzed input.
     pub fn line_col(&self, src: &str, offset: usize) -> (u32, u32) {
-        let offset = offset.min(src.len()) as u32;
-        let line = match self.starts.binary_search(&offset) {
+        let offset = char_boundary(src, offset);
+        let line = match self.starts.binary_search(&(offset as u32)) {
             Ok(i) => i,
             Err(i) => i.saturating_sub(1),
         };
-        (line as u32 + 1, offset - self.starts[line] + 1)
+        let start = self.starts[line] as usize;
+        (line as u32 + 1, utf16_len(&src[start..offset]) + 1)
     }
 
     /// 0-based line index for a byte offset, for callers that want a slice.
@@ -133,11 +143,14 @@ impl LineIndex {
         self.line_col(src, offset).0 as usize - 1
     }
 
-    /// The inverse of `line_col`: a 1-based line and byte column to an offset.
+    /// The inverse of `line_col`: a 1-based line and character column to an
+    /// offset.
     ///
-    /// Columns beyond the end of their line clamp to the line end rather than
-    /// spilling into the next one, which is what a client that reports a
-    /// position past the end of a line means.
+    /// The column counts UTF-16 code units. Columns beyond the end of their
+    /// line clamp to the line end rather than spilling into the next one,
+    /// which is what a client that reports a position past the end of a line
+    /// means. A column that lands inside a character stops at that character,
+    /// because no byte offset names half of one.
     pub fn offset_of(&self, src: &str, line: u32, column: u32) -> u32 {
         let idx = (line.max(1) - 1) as usize;
         let Some(start) = self.starts.get(idx).copied() else {
@@ -151,9 +164,45 @@ impl LineIndex {
             .unwrap_or(src.len());
         let line_text = &src[start..end];
         let trimmed = line_text.trim_end_matches('\n').trim_end_matches('\r');
-        let col = (column.max(1) - 1) as usize;
-        (start + col.min(trimmed.len())) as u32
+        (start + char_offset(trimmed, column.max(1) - 1)) as u32
     }
+}
+
+/// The number of UTF-16 code units in `text`.
+///
+/// The protocol counts a position in UTF-16 code units, and every column the
+/// server publishes or accepts is counted that way.
+fn utf16_len(text: &str) -> u32 {
+    text.encode_utf16().count() as u32
+}
+
+/// The largest offset at or below `offset` that starts a character.
+fn char_boundary(src: &str, offset: usize) -> usize {
+    let mut at = offset.min(src.len());
+    while at > 0 && !src.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+/// The byte offset inside `line` of a 0-based UTF-16 column.
+///
+/// A column past the end of the line clamps to the end, and a column that
+/// lands inside a character stops at that character, because no byte offset
+/// names half of one.
+fn char_offset(line: &str, column: u32) -> usize {
+    let mut used = 0u32;
+    for (i, c) in line.char_indices() {
+        let wide = c.len_utf16() as u32;
+        if used + wide > column {
+            return i;
+        }
+        used += wide;
+        if used == column {
+            return i + c.len_utf8();
+        }
+    }
+    line.len()
 }
 
 /// A user-visible problem. An `Error` node with no diagnostic is silent,
@@ -163,7 +212,8 @@ pub struct Diagnostic {
     pub range: TextRange,
     /// 1-based.
     pub line: u32,
-    /// 1-based, counted in bytes. Editors convert; we do not guess widths.
+    /// 1-based, counted in characters (UTF-16 code units). The protocol
+    /// counts a position that way and an editor reads it that way.
     pub column: u32,
     pub message: String,
 }
@@ -176,5 +226,31 @@ impl Diagnostic {
             column,
             message: message.into(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LineIndex;
+
+    /// A byte offset and a character column of the same place agree.
+    ///
+    /// The column counts characters, so a multi-byte character before the
+    /// position is counted once and the offset the column converts back to is
+    /// the byte the cursor is really on. The two units differ on this line by
+    /// one, which is the whole difference between landing on the call and
+    /// landing on the dot in front of it.
+    #[test]
+    fn a_byte_offset_and_a_character_column_agree() {
+        let src = "defmodule A do\n  def héllo(x), do: Helper.run(x)\nend\n";
+        let lines = LineIndex::new(src);
+        let offset = src.find("run").expect("the call");
+        let (line, column) = lines.line_col(src, offset);
+        assert_eq!(column, 28, "the column counts characters, not bytes");
+        assert_eq!(
+            lines.offset_of(src, line, column),
+            offset as u32,
+            "the column converts back to the byte it names"
+        );
     }
 }

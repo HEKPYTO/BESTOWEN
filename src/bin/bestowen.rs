@@ -231,7 +231,9 @@ impl Server {
         let lines = (!items.is_empty()).then(|| LineIndex::new(source));
         // Positions come from byte offsets, not from the diagnostic's own
         // line. Reusing `line` for both ends collapses every range to a point,
-        // so an editor underlines nothing.
+        // so an editor underlines nothing. The line index counts the column in
+        // characters, so the squiggle lands on the character the diagnostic
+        // names.
         let value: Vec<Value> = items
             .iter()
             .map(|d| {
@@ -743,7 +745,11 @@ fn handle_request(conn: &Connection, server: &Server, request: Request) {
     }
 }
 
-/// The `(path, 1-based line, 1-based byte column)` a request points at.
+/// The `(path, 1-based line, 1-based character column)` a request points at.
+///
+/// The protocol counts `character` in UTF-16 code units, so it is a character
+/// column and not a byte offset. The conversion to the byte offset the engine
+/// works in happens in `file_at`.
 fn request_position(params: &Value) -> (String, u32, u32) {
     let uri = params
         .pointer("/textDocument/uri")
@@ -781,6 +787,10 @@ fn src_ref<'a>(files: &'a [(String, String, rowan::SyntaxNode<Bestowen>)], path:
 /// Every request resolves a position the same way: the file by path, then the
 /// offset of the line and column in that file's own text. One place, so two
 /// requests cannot resolve the same position against different offsets.
+///
+/// This is the protocol edge. The column that arrives is a character count,
+/// and `LineIndex::offset_of` turns it into the byte offset the engine works
+/// in. Nothing inside the engine sees a protocol position.
 fn file_at<'a>(
     files: &'a [(String, String, rowan::SyntaxNode<Bestowen>)],
     path: &str,
@@ -903,16 +913,15 @@ fn hover(
 /// `character` is a UTF-16 code-unit offset **within the line**, which is what
 /// the protocol says. Emitting the whole-file byte offset -- what `rowan` hands
 /// us -- puts every symbol past the first column in the wrong place, and an
-/// editor does not correct it afterwards. Each endpoint is resolved on its own,
-/// so a `def ... do` block spanning lines reports the line its *end* is on
-/// rather than the line its name is on.
+/// editor does not correct it afterwards. The line index counts the column in
+/// the same unit, so a multi-byte character before the position counts once.
+/// Each endpoint is resolved on its own, so a `def ... do` block spanning
+/// lines reports the line its *end* is on rather than the line its name is on.
 fn lsp_position(src: &str, index: &LineIndex, offset: u32) -> Value {
-    let at = (offset as usize).min(src.len());
-    let (line, _) = index.line_col(src, at);
-    let line_start = (index.offset_of(src, line, 1) as usize).min(at);
+    let (line, column) = index.line_col(src, offset as usize);
     json!({
-        "line": line.saturating_sub(1),
-        "character": src[line_start..at].encode_utf16().count(),
+        "line": line - 1,
+        "character": column - 1,
     })
 }
 

@@ -6,10 +6,22 @@ Lexer, parser and syntax kinds. Nothing in here knows what a module is.
 |---|---:|---|
 | `kind.rs` | 533 | `SyntaxKind` and the precedence table |
 | `lexer.rs` | 1,935 | Bytes to tokens. The only place that looks at characters |
-| `token.rs` | 180 | Token payloads and trivia |
+| `token.rs` | 256 | Token payloads, trivia, and `LineIndex` |
 | `parser.rs` | 1,980 | Tokens to a green tree. Precedence climbing, error recovery |
 | `attrs.rs` | 217 | `@moduledoc`, `@doc`, `@behaviour`, `@type` and friends |
 | `mod.rs` | 13 | Re-exports |
+
+## `LineIndex` is the one place the two units meet
+
+The engine works in byte offsets. The protocol and the CLI speak characters,
+counted in UTF-16 code units, and a multi-byte character before a position is
+one character and two bytes. `LineIndex::line_col` turns a byte offset into a
+line and a character column, and `LineIndex::offset_of` turns a line and a
+character column back into a byte offset.
+
+Both directions live here so no other module has to know which unit a
+position is in. A column that lands inside a character stops at that
+character, because no byte offset names half of one.
 
 ## Losslessness is a hard requirement, not a goal
 

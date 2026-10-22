@@ -7,9 +7,9 @@ The library. Five files, and the order they depend on:
 | `lib.rs` | small | Crate root and re-exports. Nothing else belongs here |
 | `collector.rs` | 371 | The walk both binaries share: `.ex` and `.exs` under a root, and the links it refused |
 | `db.rs` | small | The salsa database and the one tracked input, `SourceFile::text` |
-| `syntax/` | 5,179 | Lexer, parser, syntax kinds. See `syntax/README.md` |
+| `syntax/` | 5,255 | Lexer, parser, syntax kinds. See `syntax/README.md` |
 | `semantics.rs` | 2,020 | `ModuleIndex`, `StructIndex`, `AliasTable`, `ImportGraph`, `Workspace` |
-| `features.rs` | 3,443 | What a consumer asks for: `references`, `reference_target`, `hover`, `document_symbols`, `diagnostics` |
+| `features.rs` | 3,447 | What a consumer asks for: `references`, `reference_target`, `hover`, `document_symbols`, `diagnostics` |
 
 ## The one rule the layering exists to enforce
 
@@ -63,6 +63,12 @@ them on stderr.
 and the LSP server for `references` and for `hover`, `bestowen-cli references`
 and the differential harness all go through it. They cannot disagree about the
 same file.
+
+A position reaches that answer as a **byte offset**. The protocol counts a
+position in characters, and the CLI counts one the same way, so the conversion
+happens once, in `syntax::LineIndex`, and no engine function takes a protocol
+position. The two units differ wherever a multi-byte character sits before the
+position, which is why the conversion is not optional.
 
 A call site under the cursor is the call site, as it always was. A
 **definition's own name** is the fallback: "where is this used" starts by
