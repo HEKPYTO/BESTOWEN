@@ -29,6 +29,13 @@ salsa = "0.28"
 # One small formatter beats a derive stack for a fixed output shape.
 serde_json = "1"
 
+# The example carries its own tests: the probe filter is the one part of it
+# that can be wrong without the output looking wrong, and `cargo test` runs
+# the tests of an example only when the example asks for it.
+[[example]]
+name = "sites"
+test = true
+
 [profile.release]
 codegen-units = 1
 lto = "fat"

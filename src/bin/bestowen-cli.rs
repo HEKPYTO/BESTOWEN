@@ -7,10 +7,11 @@
 //!
 //! Roadmap 1.5: `parse <file> --json` prints a machine-readable tree.
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::process::ExitCode;
 
-use bestowen::features::{call_sites, semantic_diagnostics, Severity};
+use bestowen::features::{call_sites, semantic_diagnostics, LocatedDiagnostic, Severity};
 use bestowen::semantics::{file_facts, module_index, Workspace};
 use bestowen::syntax::kind::Bestowen;
 use bestowen::syntax::parse_str;
@@ -488,6 +489,19 @@ fn kind_name(kind: SyntaxKind) -> String {
     }
 }
 
+/// The end column of a finding, in the unit its start column uses.
+///
+/// The start column counts characters, so the end column has to as well: the
+/// byte length of a range is not the length of the text it names, and a range
+/// holding a non-ASCII character is longer in bytes than in characters. The
+/// end is read off the line index, like the start.
+fn end_column(src: &str, d: &LocatedDiagnostic) -> u32 {
+    let (_, column) = LineIndex::new(src).line_col(src, d.end as usize);
+    // A range with no text of its own still has to end after it starts, or
+    // the region is empty and a consumer drops it.
+    column.max(d.column + 1)
+}
+
 fn print_node(node: &rowan::SyntaxNode<Bestowen>, depth: usize, trivia: bool) {
     println!("{}{}", "  ".repeat(depth), kind_name(node.kind()));
     for child in node.children_with_tokens() {
@@ -583,6 +597,13 @@ fn check_command(args: &[String]) -> Result<ExitCode, std::string::String> {
     }
     let workspace = Workspace::from_files(&facts);
     let found = semantic_diagnostics(&workspace, &trees);
+    // The source of every file that was read, by path. The end column of a
+    // finding is read off its own file's line index, because the byte length
+    // of a range is not the length of the text it names.
+    let sources: HashMap<&str, &str> = trees
+        .iter()
+        .map(|(path, src, _)| (path.as_str(), src.as_str()))
+        .collect();
 
     let level = |s: Severity| match s {
         Severity::Error => "error",
@@ -621,6 +642,9 @@ fn check_command(args: &[String]) -> Result<ExitCode, std::string::String> {
             let results: Vec<Value> = found
                 .iter()
                 .map(|(path, d)| {
+                    let src = sources
+                        .get(path.as_str())
+                        .expect("a finding names a file that was read");
                     json!({
                         "ruleId": rule(&d.message),
                         "level": level(d.severity),
@@ -649,7 +673,7 @@ fn check_command(args: &[String]) -> Result<ExitCode, std::string::String> {
                                     "startLine": d.line,
                                     "startColumn": d.column,
                                     "endLine": d.line,
-                                    "endColumn": d.column + (d.end - d.start).max(1),
+                                    "endColumn": end_column(src, d),
                                 }
                             }
                         }]

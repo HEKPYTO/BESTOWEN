@@ -163,25 +163,15 @@ fn in_interpolation(source: &str, char: u32) -> bool {
 /// order: a macro site is a macro site whatever else it looks like.
 /// The byte offset a `(line, char)` hit names.
 ///
-/// Both are counts of characters from the start of the file, which is what the
-/// LSP sends and what `capture.py` records. Getting this wrong silently
-/// classifies half the corpus, so it is derived from the file itself rather
-/// than from any cached state.
+/// The line and the character count from the start of the file, and the
+/// character counts UTF-16 code units -- the unit the engine speaks, and the
+/// one `capture.py` records. Counting code points instead is the same count
+/// until a character outside the Basic Multilingual Plane turns up, and then
+/// every position after it is off by one. The line index is the conversion,
+/// so the harness cannot disagree with the engine about it.
 fn byte_offset(root: &Path, hit: &Hit) -> Option<u32> {
     let src = std::fs::read_to_string(root.join(&hit.0)).ok()?;
-    let mut offset = 0usize;
-    for (i, line) in src.split_inclusive('\n').enumerate() {
-        if i == hit.1 as usize {
-            let within = line
-                .char_indices()
-                .nth(hit.2 as usize)
-                .map(|(b, _)| b)
-                .unwrap_or_else(|| line.trim_end_matches('\n').len());
-            return Some((offset + within) as u32);
-        }
-        offset += line.len();
-    }
-    None
+    Some(LineIndex::new(&src).offset_of(&src, hit.1 + 1, hit.2 + 1))
 }
 
 /// Is this hit *the declaration itself* -- the name token of a definition?
@@ -782,4 +772,32 @@ fn site_at(files: &Workspace, root: &Path, probe: &Hit) -> Option<features::Call
     let (_, src, tree) = files.iter().find(|(path, _, _)| *path == wanted)?;
     let offset = LineIndex::new(src).offset_of(src, probe.1 + 1, probe.2 + 1);
     features::site_under(tree, offset)
+}
+
+/// A column counts UTF-16 code units, not code points.
+///
+/// An emoji is one code point and two code units, so counting code points
+/// puts the offset of everything after it one character too far. The engine
+/// counts the other way, and the harness has to count with it.
+#[test]
+fn byte_offset_counts_utf16_code_units() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("differential-emoji");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("the fixture directory");
+    let src = "defmodule A do\n  def f, do: \"\u{1F600}\" <> x\nend\n";
+    std::fs::write(dir.join("emoji.ex"), src).expect("writing the fixture");
+
+    // The emoji is two code units, so `x` sits at column 21, not 20.
+    let hit = ("emoji.ex".to_string(), 1, 21);
+    let offset = byte_offset(&dir, &hit).expect("an offset");
+    assert_eq!(
+        &src[offset as usize..],
+        "x\nend\n",
+        "the offset must land on the character the column names"
+    );
+    assert_eq!(
+        LineIndex::new(src).line_col(src, offset as usize).1,
+        22,
+        "the column must survive the round trip"
+    );
 }

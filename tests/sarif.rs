@@ -222,3 +222,46 @@ fn fail_on_error_exits_zero_when_only_notes_are_reported() {
         "notes must not fail an --fail-on error gate"
     );
 }
+
+/// A region's end column counts characters, like its start column.
+///
+/// The range of a call site is its name, and a name may hold a non-ASCII
+/// character: `Target.héllo(a)`. The name is five characters and six bytes,
+/// so an end column counted in bytes lands one past the name.
+#[test]
+fn a_region_ends_in_characters_not_bytes() {
+    let dir = fixture("sarif-end-column");
+    let caller = std::path::Path::new(&dir).join("caller.ex");
+    std::fs::write(
+        &caller,
+        "defmodule Caller do\n  def go(a), do: Target.héllo(a)\nend\n",
+    )
+    .expect("writing caller.ex");
+
+    let log = check(&dir);
+    let results = log["runs"][0]["results"].as_array().expect("results");
+    assert_eq!(
+        results.len(),
+        1,
+        "one unknown call, one finding: {results:?}"
+    );
+    let region = &results[0]["locations"][0]["physicalLocation"]["region"];
+
+    // Derived from the fixture, not hardcoded: a column that drifts with the
+    // fixture reads as an engine failure rather than as this.
+    let src = std::fs::read_to_string(caller).expect("the fixture");
+    let line = src.lines().nth(1).expect("the call line");
+    let name = "héllo";
+    let at = line.find(name).expect("the call name");
+    let start = line[..at].chars().count() + 1;
+    let end = start + name.chars().count();
+
+    assert_eq!(
+        region["startColumn"], start as u64,
+        "the start column counts characters: {region}"
+    );
+    assert_eq!(
+        region["endColumn"], end as u64,
+        "the end column counts characters too: {region}"
+    );
+}

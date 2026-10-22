@@ -96,6 +96,27 @@ struct Probe {
     resolved: bool,
 }
 
+/// Whether the call at `offset` is written with a parenthesis after its name.
+///
+/// The harness accepts a call only when the parenthesis follows the name, so
+/// a no-parenthesis call is not a probe at all.
+///
+/// The line and the column count characters, so the name starts one character
+/// into the line it is on. A byte index into the line points into the middle
+/// of a non-ASCII character, and the probe is dropped.
+fn parenthesized(src: &str, lines: &LineIndex, offset: u32, name_len: usize) -> bool {
+    let (line, col) = lines.line_col(src, offset as usize);
+    let Some(text) = src.lines().nth(line as usize - 1) else {
+        return false;
+    };
+    let Some(at) = text.char_indices().nth(col as usize - 1).map(|(at, _)| at) else {
+        return false;
+    };
+    text[at..]
+        .get(name_len..)
+        .is_some_and(|t| t.trim_start().starts_with('('))
+}
+
 fn main() {
     let mut root = None;
     let mut out = String::new();
@@ -194,26 +215,14 @@ fn main() {
             // parenthesis follows the name, so a no-parenthesis call -- the
             // target of a `|>` pipe, or `f a, b` -- is rejected and the whole
             // capture aborts. Emit only what the harness will accept.
-            {
-                let (line, col) = lines.line_col(src, offset as usize);
-                let Some(text) = src.lines().nth(line as usize) else {
-                    continue;
-                };
-                let Some(rest) = text.get(col as usize..) else {
-                    continue;
-                };
-                let name_len = site
-                    .name
-                    .char_indices()
-                    .last()
-                    .map(|(i, c)| i + c.len_utf8())
-                    .unwrap_or(0);
-                if !rest
-                    .get(name_len..)
-                    .is_some_and(|t| t.trim_start().starts_with('('))
-                {
-                    continue;
-                }
+            let name_len = site
+                .name
+                .char_indices()
+                .last()
+                .map(|(i, c)| i + c.len_utf8())
+                .unwrap_or(0);
+            if !parenthesized(src, &lines, offset, name_len) {
+                continue;
             }
             let target = resolver.target(tree, &site);
             // Ambiguity is **reported, not excluded**. The exclusion existed
@@ -344,4 +353,30 @@ fn main() {
 
 fn quote(s: String) -> String {
     serde_json::to_string(&s).expect("a string")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A call whose line holds a non-ASCII character is still a probe.
+    ///
+    /// The column counts characters, so a byte index into the line points
+    /// into the middle of a non-ASCII character and the probe is dropped.
+    #[test]
+    fn a_call_after_a_non_ascii_character_is_found() {
+        let src = "defmodule A do\n  def f, do: \"héllo\" <> g(1)\nend\n";
+        let lines = LineIndex::new(src);
+        let offset = src.find("g(1)").expect("the call") as u32;
+        assert!(parenthesized(src, &lines, offset, 1));
+    }
+
+    /// A call whose name is not followed by a parenthesis is not a probe.
+    #[test]
+    fn a_call_without_a_parenthesis_is_not_a_probe() {
+        let src = "defmodule A do\n  def f, do: g 1\nend\n";
+        let lines = LineIndex::new(src);
+        let offset = src.find("g 1").expect("the call") as u32;
+        assert!(!parenthesized(src, &lines, offset, 1));
+    }
 }

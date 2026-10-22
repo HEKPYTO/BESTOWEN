@@ -22,15 +22,16 @@ Calls that resolve to nothing in the corpus — `Enum.map`, `Logger.info`,
 anything from a dependency — are counted and printed, not silently dropped, so
 the number says how much of the corpus the probe set actually covers.
 
-### Two filters, and why each exists
+### Three filters, and why each exists
 
 | Filter | What it removes | Why |
 |---|---|---|
+| no parenthesis | calls written without one after the name | `capture.py`'s `check_position` accepts only a call whose parenthesis follows the name, and a call it rejects aborts the whole capture |
 | macro targets | calls to a `defmacro` / `defguard` | A macro call site yields no runtime reference. Probing one measures expansion |
 | shared `name/arity` | any probe whose target is defined in more than one module | `expert` attributes a reference by name and arity across *every* module. Probed on `Credo.Code.Module.aliases/1` it returned all 320 `aliases(` calls in the codebase — 307 of them unrelated functions |
 
-The second is a property of the corpus, decided before any answer is seen, and
-both filters print what they dropped:
+The last two are a property of the corpus, decided before any answer is seen,
+and both print what they dropped:
 
 ```
 <example_project>: candidates: 30 call site(s), 0 excluded as macros,
