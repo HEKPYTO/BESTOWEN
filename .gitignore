@@ -4,7 +4,6 @@
 # Elixir and have to be reviewable.
 /corpus/
 notes/
-spike-report.md
 *.beam
 *.plt
 
@@ -57,15 +56,13 @@ __pycache__/
 #     --out tests/differential/sites-owner.json
 tests/differential/sites-owner.json
 
-# Temporary scratch from a review sweep. Not committed and not packaged: it
-# names private corpus projects, and AGENTS.md allows only README.md, LICENSE and
-# CHANGELOG.md to ship as markdown.
-ISSUES.md
+# Markdown is local-only. AGENTS.md allows only README.md beside the code,
+# LICENSE and CHANGELOG.md to be committed; everything else, including the
+# local `docs/` tree and the session board, stays on disk and out of git.
+*.md
+!README.md
 
-# The live kanban board of this session is `HANDOFF.md`, and it is committed
-# on purpose: a session that is cut off has to be picked up from another one,
-# and a board that lives on one disk only does not survive a lost machine. It
-# is excluded from the package in Cargo.toml, so it ships with nothing.
+/docs/
 
 # Pi session scratch: the todo store and its state. Never committed, never packaged.
 /.pi/
