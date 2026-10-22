@@ -9,7 +9,7 @@ The library. Five files, and the order they depend on:
 | `db.rs` | small | The salsa database and the one tracked input, `SourceFile::text` |
 | `syntax/` | 5,255 | Lexer, parser, syntax kinds. See `syntax/README.md` |
 | `semantics.rs` | 2,020 | `ModuleIndex`, `StructIndex`, `AliasTable`, `ImportGraph`, `Workspace` |
-| `features.rs` | 3,447 | What a consumer asks for: `references`, `reference_target`, `hover`, `document_symbols`, `diagnostics` |
+| `features.rs` | 3,547 | What a consumer asks for: `references`, `reference_target`, `hover`, `document_symbols`, `diagnostics` |
 
 ## The one rule the layering exists to enforce
 
