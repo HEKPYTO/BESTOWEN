@@ -66,3 +66,6 @@ ISSUES.md
 # document, not part of the project, and AGENTS.md allows only README.md,
 # LICENSE and CHANGELOG.md to ship as markdown.
 HANDOFF.md
+
+# Pi session scratch: the todo store and its state. Never committed, never packaged.
+/.pi/
