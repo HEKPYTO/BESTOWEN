@@ -240,6 +240,52 @@ fn a_file_that_does_not_parse_is_reported() {
     );
 }
 
+/// The index names the files it could not read.
+///
+/// The index counted the files that did not parse and threw the count away,
+/// so a file that does not parse looked exactly like a file with nothing
+/// wrong in it -- while the modules it holds were missing from the table the
+/// same command printed. `check` reports the same defect, so the index has to
+/// answer the same question about the same file.
+#[test]
+fn the_index_reports_the_files_that_did_not_parse() {
+    let (root, _) = fixture();
+    let broken = root.join("lib/broken.ex");
+    std::fs::write(&broken, "defmodule Broken do\n  def f(\n").expect("write the broken file");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_bestowen-cli"))
+        .arg("index")
+        .arg(&root)
+        .arg("--json")
+        .output()
+        .expect("run bestowen-cli index");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let value: serde_json::Value = serde_json::from_str(text.trim())
+        .unwrap_or_else(|e| panic!("index --json did not emit JSON: {e}\n{text}"));
+    let errors = value["parse_errors"]
+        .as_array()
+        .expect("the index names the files it could not parse");
+    assert!(
+        errors.iter().any(|e| e["file"]
+            .as_str()
+            .unwrap_or_default()
+            .ends_with("broken.ex")),
+        "the broken file is named: {errors:?}"
+    );
+
+    // The text form says it too.
+    let out = Command::new(env!("CARGO_BIN_EXE_bestowen-cli"))
+        .arg("index")
+        .arg(&root)
+        .output()
+        .expect("run bestowen-cli index");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("broken.ex"),
+        "the text form names the broken file: {text}"
+    );
+}
+
 /// A cursor on a definition's own name answers.
 ///
 /// `references` read the cursor as a call, and a `def` name is not one, so the

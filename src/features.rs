@@ -1308,12 +1308,6 @@ pub fn semantic_diagnostics_for(
             let Some(qualifier) = call.qualifier.as_deref() else {
                 continue;
             };
-            // A typespec is not a call site. `@spec fetch_metadata(binary()) ::`
-            // and `@type king_pos :: {Board.square() | nil}` name *types*, and a
-            // type the workspace has not read is not a missing function. 25 of
-            // the 112 findings on a seven-project workspace were this. The
-            // filter that decides it is the one both scans use, so the
-            // navigation scan and this one cannot disagree about a spec.
             let target = aliases.resolve_qualified(qualifier);
             // A type is referenced by calling it: `Areas.t()`. Deciding by
             // declaration rather than by lexical context is what makes this
@@ -1700,6 +1694,42 @@ pub struct FileIndexes {
     by_file: Vec<Vec<(String, String, u32)>>,
 }
 
+/// The union of what the files declare, per module.
+///
+/// A module's entry is the union of what every file that declares it defines.
+/// The whole-workspace build and the single-module rebuild an edit triggers
+/// must apply that rule the same way, so the rule lives here and both go
+/// through it: two copies of one rule drift, and the drift is invisible until
+/// a definition stops resolving.
+///
+/// `keep` names the modules to rebuild, so one pass over the files serves
+/// both: every module, or the one an edit touched.
+fn union_over_files(
+    by_file: &[Vec<(String, String, u32)>],
+    mut keep: impl FnMut(&str) -> bool,
+) -> std::collections::HashMap<
+    String,
+    std::collections::HashMap<String, std::collections::HashSet<u32>>,
+> {
+    let mut out: std::collections::HashMap<
+        String,
+        std::collections::HashMap<String, std::collections::HashSet<u32>>,
+    > = std::collections::HashMap::new();
+    for triples in by_file {
+        for (declared, name, arity) in triples {
+            if !keep(declared) {
+                continue;
+            }
+            out.entry(declared.clone())
+                .or_default()
+                .entry(name.clone())
+                .or_default()
+                .insert(*arity);
+        }
+    }
+    out
+}
+
 impl FileIndexes {
     /// Replace one file's index, leaving the rest alone.
     ///
@@ -1773,19 +1803,14 @@ impl FileIndexes {
     /// have declared the same name. The entry is therefore the union over the
     /// files, and it is rebuilt from them.
     fn rebuild_module(&mut self, module: &str) {
-        let mut names: std::collections::HashMap<String, std::collections::HashSet<u32>> =
-            std::collections::HashMap::new();
-        for triples in &self.by_file {
-            for (declared, name, arity) in triples {
-                if declared == module {
-                    names.entry(name.clone()).or_default().insert(*arity);
-                }
+        let mut union = union_over_files(&self.by_file, |declared| declared == module);
+        match union.remove(module) {
+            Some(names) => {
+                self.defines.insert(module.to_string(), names);
             }
-        }
-        if names.is_empty() {
-            self.defines.remove(module);
-        } else {
-            self.defines.insert(module.to_string(), names);
+            None => {
+                self.defines.remove(module);
+            }
         }
     }
 
@@ -1846,19 +1871,18 @@ impl FileIndexes {
     }
 
     fn rebuild_defines(&mut self) {
-        self.defines.clear();
         self.by_file.clear();
         for index in &self.indexes {
             let mut mine = Vec::new();
             for module in &index.modules {
-                let names = self.defines.entry(module.name.clone()).or_default();
                 for def in &module.defs {
-                    names.entry(def.name.clone()).or_default().insert(def.arity);
                     mine.push((module.name.clone(), def.name.clone(), def.arity));
                 }
             }
             self.by_file.push(mine);
         }
+        // The same rule the single-module rebuild applies, over every module.
+        self.defines = union_over_files(&self.by_file, |_| true);
     }
 }
 
@@ -2593,6 +2617,74 @@ mod tests {
         assert!(
             pre.defines("Shared", "from_first", 0),
             "the edited file's own definition is in the entry"
+        );
+    }
+
+    /// The whole build and the single-module rebuild apply one rule.
+    ///
+    /// A module's entry is the union of what every file that declares it
+    /// defines. The build and the rebuild an edit triggers each applied that
+    /// rule on their own, and two copies of one rule drift -- the drift is
+    /// invisible until a definition stops resolving. The test drives both
+    /// over the same files and asks for the same answer.
+    #[test]
+    fn the_build_and_the_rebuild_apply_the_same_union() {
+        let first = "defmodule Shared do\n  def from_first, do: :first\nend\n";
+        let second = "defmodule Shared do\n  def from_second, do: :second\nend\n";
+        let files = vec![
+            (
+                "first.ex".to_string(),
+                first.to_string(),
+                parse_str(first).syntax,
+            ),
+            (
+                "second.ex".to_string(),
+                second.to_string(),
+                parse_str(second).syntax,
+            ),
+        ];
+        let mut pre = FileIndexes::build(&files);
+
+        // The first file is edited. Its module keeps its name, so the entry is
+        // rebuilt, and one definition changes its arity.
+        let edited = "defmodule Shared do\n  def from_first(x), do: x\nend\n";
+        let tree = parse_str(edited).syntax;
+        let index = module_index(&tree, edited);
+        pre.replace(0, index, &tree);
+
+        // The same files, built from scratch.
+        let whole = FileIndexes::build(&[
+            (
+                "first.ex".to_string(),
+                edited.to_string(),
+                parse_str(edited).syntax,
+            ),
+            (
+                "second.ex".to_string(),
+                second.to_string(),
+                parse_str(second).syntax,
+            ),
+        ]);
+
+        for (name, arity) in [
+            ("from_first", 0),
+            ("from_first", 1),
+            ("from_second", 0),
+            ("from_second", 1),
+        ] {
+            assert_eq!(
+                pre.defines("Shared", name, arity),
+                whole.defines("Shared", name, arity),
+                "{name}/{arity} must resolve the same way after one rebuild and after a full build"
+            );
+        }
+        assert!(
+            pre.defines("Shared", "from_first", 1) && pre.defines("Shared", "from_second", 0),
+            "the entry is the union of what both files declare"
+        );
+        assert!(
+            !pre.defines("Shared", "from_first", 0),
+            "the arity the edit replaced is not in the entry"
         );
     }
 

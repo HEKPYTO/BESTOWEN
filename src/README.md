@@ -66,6 +66,9 @@ declare them, and not from the edited file alone. Rebuilding from that file
 alone dropped the other file's definitions, and a bare call to one of them
 stopped resolving after an edit to an unrelated file.
 
+The whole-workspace build applies the same rule through the same code, so the
+two cannot drift apart.
+
 ## One filter for the two call site scans
 
 `features::call_sites` answers for navigation and `features::all_call_sites`

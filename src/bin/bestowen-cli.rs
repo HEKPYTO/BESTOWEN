@@ -346,15 +346,25 @@ fn index_command(args: &[String]) -> Result<ExitCode, std::string::String> {
     let mut modules = Vec::new();
     let mut definitions = Vec::new();
     let mut defs = 0usize;
-    let mut files_with_errors = 0usize;
+    let mut parse_errors: Vec<Value> = Vec::new();
     for path in &files {
         let Ok(source) = std::fs::read_to_string(path) else {
             continue;
         };
         let parse = parse_str(&source);
         let index = module_index(&parse.syntax, &source);
-        if index.modules.is_empty() && !parse.diagnostics.is_empty() {
-            files_with_errors += 1;
+        // A file that does not parse is a finding here too. The count of these
+        // was taken and thrown away, so the index said nothing about the files
+        // it could not read -- and a file it could not read is a file whose
+        // modules are missing from the table below.
+        for d in bestowen::features::diagnostics(&source, &parse.diagnostics) {
+            parse_errors.push(json!({
+                "file": path.display().to_string(),
+                "line": d.line,
+                "column": d.column,
+                "severity": level(d.severity),
+                "message": d.message,
+            }));
         }
         defs += index.defs().count();
         for module in &index.modules {
@@ -399,6 +409,7 @@ fn index_command(args: &[String]) -> Result<ExitCode, std::string::String> {
             "defs": defs,
             "table": modules,
             "definitions": definitions,
+            "parse_errors": parse_errors,
             "refused": refused,
         });
         println!(
@@ -417,13 +428,25 @@ fn index_command(args: &[String]) -> Result<ExitCode, std::string::String> {
                 m["line"].as_u64().unwrap_or_default()
             );
         }
+        if !parse_errors.is_empty() {
+            println!();
+            for e in &parse_errors {
+                println!(
+                    "{}:{}:{}: {} {}",
+                    e["file"].as_str().unwrap_or_default(),
+                    e["line"].as_u64().unwrap_or_default(),
+                    e["column"].as_u64().unwrap_or_default(),
+                    e["severity"].as_str().unwrap_or_default(),
+                    e["message"].as_str().unwrap_or_default()
+                );
+            }
+        }
         println!(
             "\n{} files, {} modules, {defs} definitions",
             files.len(),
             modules.len()
         );
     }
-    let _ = files_with_errors;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -486,6 +509,18 @@ fn kind_name(kind: SyntaxKind) -> String {
         format!("token:{base}")
     } else {
         format!("node:{base}")
+    }
+}
+
+/// The name a severity is published under.
+///
+/// One spelling for every form: the SARIF level, the JSON severity and the
+/// text prefix all say the same word for the same severity.
+fn level(s: Severity) -> &'static str {
+    match s {
+        Severity::Error => "error",
+        Severity::Warning => "warning",
+        Severity::Information => "note",
     }
 }
 
@@ -621,11 +656,6 @@ fn check_command(args: &[String]) -> Result<ExitCode, std::string::String> {
         .map(|(path, src, _)| (path.as_str(), src.as_str()))
         .collect();
 
-    let level = |s: Severity| match s {
-        Severity::Error => "error",
-        Severity::Warning => "warning",
-        Severity::Information => "note",
-    };
     let rank = |s: Severity| match s {
         Severity::Error => 0u8,
         Severity::Warning => 1,

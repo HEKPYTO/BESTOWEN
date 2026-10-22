@@ -56,7 +56,7 @@ minutes. The dead call is the kind a reader skips past.
 |---|---|
 | `bestowen-cli parse <file>` | The tree, as indented text, or the diagnostics |
 | `bestowen-cli index <dir>` | The module table; `--json` for the machine form |
-| `bestowen-cli check <dir>` | Every finding as SARIF 2.1.0, `--fail-on-error` for CI |
+| `bestowen-cli check <dir>` | Every finding as SARIF 2.1.0, `--fail-on error` for CI |
 | `bestowen-cli references <dir> <file>:<line>:<char>` | Every call site of one function; `--json` for the machine form |
 | `bestowen-cli sites <dir>` | Every call site in the tree, one per line |
 
@@ -91,6 +91,14 @@ exclusions (`.git`, `deps`, `_build`, `node_modules`, `.elixir_ls`, `.muse`,
 hand-written walk that skipped only `_build` and `deps` counted 2,680 files for
 a project whose source is 120, because `.muse` holds agent worktrees with
 byte-identical copies.
+
+The files that did not parse are named in the same output, under
+`parse_errors`, with the fields `check` publishes: the file, the line and
+column, the severity and the parser's message. A file that does not parse
+contributes no modules to the table the same command prints, so the count
+alone did not say the table was short. `index` used to count those files and
+throw the count away, and `check` reported the same defect, so the two
+answered different questions about the same file.
 
 ## The walk both binaries share
 
