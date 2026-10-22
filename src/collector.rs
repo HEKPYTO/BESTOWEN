@@ -20,6 +20,11 @@
 //! project is ordinary. A link that points at nothing is named and not
 //! followed.
 //!
+//! A file reached through a link is reported under its own path and not under
+//! the link's. The editor knows the real file, and a file indexed under the
+//! name of a link is a file the editor never asked about: it has no symbols
+//! and no diagnostics, and nothing says so.
+//!
 //! The rule lives here because both binaries walk the same tree and must
 //! agree about it.
 
@@ -99,6 +104,7 @@ pub fn collect(root: &Path) -> Collector {
         root,
         &canonical_root,
         &canonical_root,
+        root,
         &mut seen,
         &mut collector,
     );
@@ -111,10 +117,16 @@ pub fn collect(root: &Path) -> Collector {
 /// directory's canonical path. The two differ when the root itself sits
 /// behind a link, and the paths handed back must be the caller's: the server
 /// matches them against the URIs the editor sends.
+///
+/// `canonical_root` is the root as the filesystem sees it and `caller_root`
+/// is the root as the caller named it. A file under the root is reported
+/// under the caller's root, whichever of the two the file was reached
+/// through.
 fn walk(
     dir: &Path,
     canonical: &Path,
-    root: &Path,
+    canonical_root: &Path,
+    caller_root: &Path,
     seen: &mut HashSet<PathBuf>,
     out: &mut Collector,
 ) {
@@ -157,8 +169,21 @@ fn walk(
         } else {
             metadata.is_dir()
         };
+        // The path the walk reports. A link is a name the editor never
+        // sends, so a file reached through one is reported under the
+        // target's own path, rooted at the root the caller named. A target
+        // outside the root has no path of its own here, and the link's own
+        // name is the only one it can be reported under.
+        let reported = if is_link {
+            match target.strip_prefix(canonical_root) {
+                Ok(relative) => caller_root.join(relative),
+                Err(_) => path.clone(),
+            }
+        } else {
+            path.clone()
+        };
         if is_dir {
-            if !target.starts_with(root) {
+            if !target.starts_with(canonical_root) {
                 if is_link {
                     out.refused.push(RefusedLink {
                         link: path,
@@ -176,7 +201,7 @@ fn walk(
                 }
                 continue;
             }
-            walk(&path, &target, root, seen, out);
+            walk(&reported, &target, canonical_root, caller_root, seen, out);
         } else {
             if !seen.insert(target) {
                 if is_link {
@@ -187,8 +212,11 @@ fn walk(
                 }
                 continue;
             }
-            if path.extension().is_some_and(|e| e == "ex" || e == "exs") {
-                out.files.push(path);
+            if reported
+                .extension()
+                .is_some_and(|e| e == "ex" || e == "exs")
+            {
+                out.files.push(reported);
             }
         }
     }
@@ -208,6 +236,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("lib")).expect("create the fixture root");
         std::fs::write(root.join("lib/x.ex"), "defmodule X do\nend\n").expect("write the fixture");
+        root
+    }
+
+    /// A root whose real files sit under `deps`, which the walk skips.
+    ///
+    /// A link is then the only route to them, so the order the walk reads the
+    /// root in cannot change the answer.
+    fn linked_fixture(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "bestowen-collector-{}-{name}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("deps/lib")).expect("create the fixture root");
+        std::fs::write(root.join("deps/lib/x.ex"), "defmodule X do\nend\n")
+            .expect("write the fixture");
+        std::fs::write(root.join("deps/real.ex"), "defmodule R do\nend\n")
+            .expect("write the fixture");
         root
     }
 
@@ -289,6 +336,37 @@ mod tests {
             collected.refused.is_empty(),
             "a link to a file is followed, not refused: {:?}",
             collected.refused
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_directory_reports_the_real_path() {
+        let root = linked_fixture("dirlink");
+        std::os::unix::fs::symlink(root.join("deps/lib"), root.join("cur")).expect("make the link");
+
+        let collected = collect(&root);
+
+        assert_eq!(
+            collected.files,
+            vec![root.join("deps/lib/x.ex")],
+            "the file is reported under its own path, not under the link's"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_file_reports_the_real_path() {
+        let root = linked_fixture("filelink");
+        std::os::unix::fs::symlink(root.join("deps/real.ex"), root.join("alias.ex"))
+            .expect("make the link");
+
+        let collected = collect(&root);
+
+        assert_eq!(
+            collected.files,
+            vec![root.join("deps/real.ex")],
+            "the file is reported under its own path, not under the link's"
         );
     }
 }
