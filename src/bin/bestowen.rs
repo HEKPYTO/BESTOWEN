@@ -816,12 +816,14 @@ fn references(
     line: u32,
     column: u32,
 ) -> Value {
-    let Some((site, _)) = site_at(files, path, line, column) else {
+    let Some((_, src, tree)) = files.iter().find(|(p, _, _)| p == path) else {
         return Value::Null;
     };
-    let Some((module, name, arity)) =
-        features::definition_target_in(files, pre, tree_of(files, path), &site)
-    else {
+    let offset = LineIndex::new(src).offset_of(src, line, column);
+    // A call site under the cursor is the call site; a definition's own name
+    // is the fallback. `features::reference_target` is the one answer, so the
+    // server, the CLI and the differential harness cannot disagree.
+    let Some((module, name, arity)) = features::reference_target(files, pre, tree, offset) else {
         return Value::Null;
     };
     let found = index.references(&module, &name, arity);

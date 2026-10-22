@@ -1500,6 +1500,44 @@ fn piped_before(
         .is_some_and(|t| t.kind() == SyntaxKind::Pipe)
 }
 
+/// The token at `offset`, and the last non-trivia token before it.
+///
+/// The tree keeps trivia, so the token before `add` in `def add(a, b)` is the
+/// whitespace after the keyword. A scan that looks backwards has to drop
+/// trivia first, or it never sees the keyword -- and a definition head is
+/// exactly where that matters.
+///
+/// One helper for both the call path and the definition path, so the two
+/// cannot drift about which token a position names.
+fn token_under(
+    tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+    offset: u32,
+) -> Option<(
+    rowan::SyntaxToken<crate::syntax::kind::Bestowen>,
+    Option<rowan::SyntaxToken<crate::syntax::kind::Bestowen>>,
+)> {
+    let mut found: Option<rowan::SyntaxToken<crate::syntax::kind::Bestowen>> = None;
+    let mut previous: Option<rowan::SyntaxToken<crate::syntax::kind::Bestowen>> = None;
+    for token in tree
+        .descendants_with_tokens()
+        .filter_map(|c| c.into_token())
+    {
+        // The last token that *starts* at or before the offset. An
+        // end-inclusive `find` would match the preceding token's end boundary
+        // first -- at the `Helper.run` call the `.` ends exactly where `run`
+        // starts, and taking it made every dot-call unresolvable.
+        if u32::from(token.text_range().start()) > offset {
+            break;
+        }
+        if let Some(earlier) = found.replace(token) {
+            if !earlier.kind().is_trivia() {
+                previous = Some(earlier);
+            }
+        }
+    }
+    Some((found?, previous))
+}
+
 /// The call site whose name token covers `offset`, if there is one.
 ///
 /// The entry point an editor needs: it has a position and wants to know what
@@ -1508,15 +1546,7 @@ pub fn site_under(
     tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
     offset: u32,
 ) -> Option<CallSite> {
-    // The last token that *starts* at or before the offset. An end-inclusive
-    // `find` would match the preceding token's end boundary first -- at the
-    // `Helper.run` call the `.` ends exactly where `run` starts, and taking it
-    // made every dot-call unresolvable.
-    let token = tree
-        .descendants_with_tokens()
-        .filter_map(|c| c.into_token())
-        .filter(|t| u32::from(t.text_range().start()) <= offset)
-        .last()?;
+    let (token, _) = token_under(tree, offset)?;
     if token.kind() != SyntaxKind::Identifier {
         return None;
     }
@@ -1526,6 +1556,80 @@ pub fn site_under(
     call_sites(tree, Some(token.text()), None)
         .into_iter()
         .find(|s| u32::from(s.range.start()) == u32::from(token.text_range().start()))
+}
+
+/// The `(module, name, arity)` a definition head declares at `offset`.
+///
+/// `site_under` reads the cursor as a *call*, which is right for a call and
+/// wrong for the request an editor sends most often: "where is this function
+/// used" starts by clicking the function's **name**, not a call to it.
+///
+/// The name is the identifier written right after a definition keyword, and
+/// the arity is the one **as written**: a `\\` default makes the function
+/// exist at every arity from the required count up, and the written one is
+/// the largest. `defdelegate` answers with the delegating module's own
+/// function, which is how the index records it -- the delegate target is a
+/// different function in a different module.
+pub fn definition_head_under(
+    pre: &FileIndexes,
+    tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+    offset: u32,
+) -> Option<(String, String, u32)> {
+    // Pin it to the *name*, not the body: an identifier written right after a
+    // definition keyword is a declaration, and the module below says who
+    // declares it.
+    let (name_token, previous) = token_under(tree, offset)?;
+    if name_token.kind() != SyntaxKind::Identifier {
+        return None;
+    }
+    let keyword = previous?;
+    if !is_definition_keyword(keyword.text()) {
+        return None;
+    }
+    // The definition this name heads, and the clause that spells it out.
+    let def = name_token
+        .parent_ancestors()
+        .find(|n| n.kind() == SyntaxKind::Def)?;
+    let clause = def
+        .children_with_tokens()
+        .filter_map(|c| c.into_node())
+        .find(|n| n.kind() == SyntaxKind::FunctionClause)?;
+    // The arity as written, read from the clause under the cursor. The index
+    // reads the same clause, so the answer names a function the index knows,
+    // and each clause answers with its own arity.
+    let (_, written) = crate::semantics::arity_range(&clause);
+    let index = pre.index_for(tree)?;
+    // The module that declares it: the innermost one holding the name.
+    let module = crate::semantics::nearest_module_of(name_token.text_range(), index)?;
+    Some((module, name_token.text().to_string(), written))
+}
+
+/// The `(module, name, arity)` a position resolves to.
+///
+/// A call site under the cursor is the call site, as it always was. When the
+/// cursor is on a definition's own **name**, the answer is that definition:
+/// "where is this used" begins by clicking the function, and this path used
+/// to return nothing there. `expert` answered 33 of 33 such requests and this
+/// engine answered 0.
+///
+/// The definition head is a fallback, never a replacement: a definition's
+/// range also covers its body, so a call inside a body stays a call.
+pub fn reference_target(
+    files: &[(
+        String,
+        String,
+        rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+    )],
+    pre: &FileIndexes,
+    tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+    offset: u32,
+) -> Option<(String, String, u32)> {
+    if let Some(site) = site_under(tree, offset) {
+        if let Some(target) = definition_target_in(files, pre, tree, &site) {
+            return Some(target);
+        }
+    }
+    definition_head_under(pre, tree, offset)
 }
 
 /// What a call site resolves to: the module, name and arity it names.
@@ -1679,6 +1783,19 @@ impl FileIndexes {
     /// The per-file indexes, for callers that already hold this set.
     pub fn all(&self) -> &[crate::semantics::ModuleIndex] {
         &self.indexes
+    }
+
+    /// The index built for `tree`, if that tree has one.
+    ///
+    /// `all()` spans every file, so a byte offset means nothing without the
+    /// file it came from -- two files routinely put a `def` at the same
+    /// offset. `by_tree` is what ties an offset back to its own file.
+    pub fn index_for(
+        &self,
+        tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+    ) -> Option<&crate::semantics::ModuleIndex> {
+        let at = *self.by_tree.get(&tree_key(tree))?;
+        self.indexes.get(at)
     }
 
     /// Whether `module` defines `name/arity` anywhere in the workspace.
@@ -2595,6 +2712,115 @@ mod tests {
         assert_eq!(found.len(), 1, "one call site in caller.ex");
         assert_eq!(found[0].location.file, "caller.ex");
         assert_eq!(found[0].written, "run");
+    }
+
+    // ---- what a position resolves to ------------------------------------
+
+    /// The answer at a position, the way an editor asks for it.
+    fn target_at(src: &str, at: u32) -> Option<(String, String, u32)> {
+        let files = vec![("math.ex".to_string(), src.to_string(), tree_of(src))];
+        let pre = FileIndexes::build(&files);
+        reference_target(&files, &pre, &files[0].2, at)
+    }
+
+    /// The byte offset of the `n`th occurrence of `needle`.
+    fn nth(src: &str, needle: &str, n: usize) -> u32 {
+        src.match_indices(needle)
+            .nth(n)
+            .unwrap_or_else(|| panic!("{needle:?} does not appear {n} time(s) in {src:?}"))
+            .0 as u32
+    }
+
+    /// A cursor on a definition's own name resolves to that definition.
+    ///
+    /// "Where is this used" starts by clicking the function, not by clicking
+    /// a call to it, and this used to answer nothing there: the differential
+    /// harness measured the expert tool answering 33 of 33 such requests and
+    /// this engine answering 0.
+    #[test]
+    fn a_definition_name_resolves_to_its_own_definition() {
+        let src = "defmodule Math do\n  def add(a, b), do: a + b\nend\n";
+        assert_eq!(
+            target_at(src, nth(src, "add", 0)),
+            Some(("Math".to_string(), "add".to_string(), 2)),
+            "the cursor is on the name of `def add(a, b)`"
+        );
+    }
+
+    /// A cursor on a call resolves to the called function, not to a definition
+    /// that happens to share its name.
+    ///
+    /// The call path comes first and stays first: the definition head is only
+    /// a fallback for a position that names no call.
+    #[test]
+    fn a_call_resolves_to_the_called_function() {
+        let src = "defmodule Math do\n  def add(a, b), do: a + b\nend\n\ndefmodule Caller do\n  def add(a, b), do: a + b\n  def go, do: Math.add(1, 2)\nend\n";
+        assert_eq!(
+            target_at(src, nth(src, "add", 2)),
+            Some(("Math".to_string(), "add".to_string(), 2)),
+            "the cursor is on the call `Math.add(1, 2)`, not on `Caller.add/2`"
+        );
+    }
+
+    /// A cursor on the name of a second clause resolves to that clause's own
+    /// arity.
+    ///
+    /// The definition index groups a function's clauses into one entry, and
+    /// that entry covers the first clause's name only. The second clause's
+    /// name still has to resolve.
+    #[test]
+    fn a_second_clause_resolves_to_its_own_arity() {
+        let src = "defmodule Math do\n  def add(a), do: a\n  def add(a, b), do: a + b\nend\n";
+        assert_eq!(
+            target_at(src, nth(src, "add", 1)),
+            Some(("Math".to_string(), "add".to_string(), 2)),
+            "the cursor is on the name of the second clause"
+        );
+    }
+
+    /// A default argument does not lower the arity a definition answers with.
+    ///
+    /// `def sub(a, b \\ 1)` defines `sub/1` and `sub/2`. The arity as written
+    /// is 2, and that is the one the cursor resolves to.
+    #[test]
+    fn a_default_argument_resolves_to_the_arity_as_written() {
+        let src = "defmodule Math do\n  def sub(a, b \\\\ 1), do: a - b\nend\n";
+        assert_eq!(
+            target_at(src, nth(src, "sub", 0)),
+            Some(("Math".to_string(), "sub".to_string(), 2)),
+            "the cursor is on the name of `def sub(a, b \\\\ 1)`"
+        );
+    }
+
+    /// A delegate resolves to the delegating module's own function.
+    ///
+    /// `defdelegate foo(a), to: Bar` declares `foo/1` in the module that
+    /// writes it, which is how the index records it. The delegate target is a
+    /// different function in a different module, and the cursor does not name
+    /// it.
+    #[test]
+    fn a_delegate_resolves_to_the_delegating_module() {
+        let src = "defmodule Math do\n  defdelegate foo(a), to: Bar\nend\n";
+        assert_eq!(
+            target_at(src, nth(src, "foo", 0)),
+            Some(("Math".to_string(), "foo".to_string(), 1)),
+            "the cursor is on the name of `defdelegate foo(a), to: Bar`"
+        );
+    }
+
+    /// An identifier that names neither a call nor a definition head resolves
+    /// to nothing.
+    ///
+    /// The fallback is for a definition's own name, not for every identifier
+    /// in the file.
+    #[test]
+    fn an_ordinary_identifier_resolves_to_nothing() {
+        let src = "defmodule Math do\n  def add(a, b), do: a + b\nend\n";
+        assert_eq!(
+            target_at(src, nth(src, "a, b", 0)),
+            None,
+            "the cursor is on the parameter `a`"
+        );
     }
 
     #[test]

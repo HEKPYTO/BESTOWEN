@@ -113,3 +113,24 @@ fn the_text_form_agrees_with_the_json_form() {
         "the two forms should agree, json says {json}"
     );
 }
+
+/// A cursor on a definition's own name answers.
+///
+/// `references` read the cursor as a call, and a `def` name is not one, so the
+/// CLI answered nothing where the server answered the same nothing -- and the
+/// two binaries disagreed about the same file.
+#[test]
+fn references_on_a_definition_name_answer() {
+    let (root, _) = fixture();
+    let out = Command::new(env!("CARGO_BIN_EXE_bestowen-cli"))
+        .arg("references")
+        .arg(&root)
+        .arg("lib/x.ex:1:6")
+        .output()
+        .expect("run bestowen-cli references");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("lib/x.ex:11:11"),
+        "the one call of `Helper.run/1` is at 11:11, got {text}"
+    );
+}

@@ -390,8 +390,9 @@ fn walk(dir: &Path, skip: &[&str]) -> Vec<PathBuf> {
 /// What we answer at one position, through the library.
 ///
 /// This is the exact chain `bestowen --stdio` runs: position to call site,
-/// call site to definition target, target to result set. Driving the library
-/// rather than a subprocess buys a test that runs in milliseconds; the
+/// call site to definition target, target to result set -- and, when there is
+/// no call site, position to definition head to result set. Driving the
+/// library rather than a subprocess buys a test that runs in milliseconds; the
 /// subprocess path is covered by `tests/lsp.rs` and by `capture.py`, whose
 /// recorded `bestowen` answers are asserted against this one below.
 fn ours(files: &Workspace, root: &Path, hit: &Hit) -> Option<BTreeSet<Hit>> {
@@ -401,8 +402,8 @@ fn ours(files: &Workspace, root: &Path, hit: &Hit) -> Option<BTreeSet<Hit>> {
     let (_, src, tree) = files.iter().find(|(path, _, _)| *path == wanted)?;
     // `LineIndex` is 1-based; LSP positions are 0-based.
     let offset = LineIndex::new(src).offset_of(src, line + 1, char + 1);
-    let site = features::site_under(tree, offset)?;
-    let (module, name, arity) = features::definition_target(files, tree, &site)?;
+    let pre = features::FileIndexes::build(files);
+    let (module, name, arity) = features::reference_target(files, &pre, tree, offset)?;
     Some(
         features::references(files, &module, &name, arity)
             .iter()
@@ -694,8 +695,8 @@ fn references_parity_against_expert() {
     println!(
         "\nrequests with the cursor on the definition itself, which is what an editor sends:\n  \
          expert answered {} of {} ({} of them empty: the definition has no callers); we \
-         answered {} of {}.\n  That is a support gap, not a result-set gap -- `site_under` \
-         reads the cursor as a call\n  and a `def` name is not one. Reported, not counted.",
+         answered {} of {}.\n  A definition's own name resolves to that definition, so these \
+         are answered like any other request.",
         expert_definitions.len(),
         definitions_total,
         expert_empty,

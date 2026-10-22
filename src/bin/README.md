@@ -11,7 +11,7 @@ public API; both are thin over `bestowen::` and `bestowen::features`.
 |---|---|
 | `initialize`, `shutdown` | capability table; `referencesProvider`, `hoverProvider`, `documentSymbolProvider` |
 | `textDocument/didOpen`, `didChange`, `didSave`, `didClose` | `Server` state, then `publishDiagnostics` |
-| `textDocument/references` | `features::revalidate`'s index, not a scan |
+| `textDocument/references` | `features::reference_target`, then `features::revalidate`'s index, not a scan |
 | `textDocument/definition` | `features::definition_target_in` |
 | `textDocument/hover` | signature plus the first line of `@doc` |
 | `textDocument/documentSymbol` | `features::document_symbols` |
@@ -56,6 +56,11 @@ minutes. The dead call is the kind a reader skips past.
 Positions in both are **0-based** on line and column. `references` adds one
 before calling `LineIndex::offset_of`, so `<line>:<char>` is what `sites` prints
 and what either command accepts back.
+
+`references` takes a position, and the position may name a call or a
+definition's own name. Both resolve to the function they name, through
+`features::reference_target` -- the same answer the server gives, so the two
+binaries cannot disagree about the same file.
 
 `sites` is the call-site oracle, the way `index` is the file-count oracle. It
 runs the same `features::call_sites` the features run, so a checker that wants

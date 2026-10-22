@@ -406,7 +406,10 @@ fn read_def(def: &SyntaxNode<Bestowen>, lines: &LineIndex, src: &str) -> Vec<Def
 ///
 /// A `\\` default is not a parameter. `def f(a, b \\ 1)` has two written
 /// parameters and one required, so it defines `f/1` and `f/2`.
-fn arity_range(clause: &SyntaxNode<Bestowen>) -> (u32, u32) {
+///
+/// The features layer reads the same clause to answer "what arity is this
+/// definition written at", so the two cannot disagree about it.
+pub(crate) fn arity_range(clause: &SyntaxNode<Bestowen>) -> (u32, u32) {
     let mut depth = 0i32;
     let mut commas = 0u32;
     let mut defaults = 0u32;

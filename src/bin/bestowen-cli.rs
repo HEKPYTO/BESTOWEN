@@ -264,10 +264,6 @@ fn references_command(args: &[String]) -> Result<ExitCode, std::string::String> 
         return Err(format!("{} is not in the corpus", abs.display()));
     };
     let offset = bestowen::syntax::LineIndex::new(src).offset_of(src, line + 1, char + 1);
-    let Some(site) = bestowen::features::site_under(tree, offset) else {
-        return Err(format!("no call site at {file}:{line}:{char}"));
-    };
-    let name = site.name.clone();
     // The same path the server takes: indexes built once, then looked up. The
     // free `definition_target` and `references` rebuilt the module index, the
     // alias table and the import graph for every file on every call, which
@@ -275,11 +271,14 @@ fn references_command(args: &[String]) -> Result<ExitCode, std::string::String> 
     // 120-file project against the server's 0.81-1.85 ms, and growing with the
     // project while the indexed path does not.
     let pre = bestowen::features::FileIndexes::build(&trees);
+    // A call site under the cursor is the call site; a definition's own name
+    // is the fallback. `features::reference_target` is the one answer, so the
+    // CLI and the server cannot disagree.
     let Some((module, name, arity)) =
-        bestowen::features::definition_target_in(&trees, &pre, tree, &site)
+        bestowen::features::reference_target(&trees, &pre, tree, offset)
     else {
         return Err(format!(
-            "{name} does not resolve to a definition in this corpus"
+            "nothing resolves at {file}:{line}:{char}: no call site, and no definition head"
         ));
     };
     let index = bestowen::features::ReferenceIndex::build_with(&trees, &pre);

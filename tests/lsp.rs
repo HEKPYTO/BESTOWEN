@@ -344,6 +344,40 @@ fn positions_are_utf16_columns_within_their_line() {
     session.notify("exit", json!(null));
 }
 
+/// A cursor on a definition's own name answers.
+///
+/// The request an editor sends most often is "where is this used", and it
+/// starts by clicking the function, not a call to it. The server used to
+/// answer nothing there -- and the CLI answered the same nothing, so the two
+/// binaries disagreed about the same file.
+#[test]
+fn references_on_a_definition_name_answer() {
+    let root = fixture("definition");
+    let mut session = Session::start();
+    session.initialize(&root);
+    let helper = path_to_uri(&root.join("lib/helper.ex").to_string_lossy());
+
+    // `  def run(x), do: x` is the fourth line of helper.ex, and `run` starts
+    // at the seventh character.
+    let found = session.request(
+        2,
+        "textDocument/references",
+        json!({
+            "textDocument": {"uri": helper},
+            "position": {"line": 3, "character": 6},
+            "context": {"includeDeclaration": false},
+        }),
+    );
+    let found = found["result"].as_array().expect("a reference array");
+    assert_eq!(found.len(), 1, "the one call of `Helper.run/1`: {found:?}");
+    assert!(
+        found[0]["uri"].as_str().unwrap().ends_with("caller.ex"),
+        "the only reference is in caller.ex, got {found:?}"
+    );
+    session.request(3, "shutdown", json!(null));
+    session.notify("exit", json!(null));
+}
+
 #[test]
 fn opening_broken_code_publishes_a_diagnostic() {
     // The whole product promise: keep answering while the file does not

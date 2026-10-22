@@ -7,8 +7,8 @@ The library. Four files, and the order they depend on:
 | `lib.rs` | small | Crate root and re-exports. Nothing else belongs here |
 | `db.rs` | small | The salsa database and the one tracked input, `SourceFile::text` |
 | `syntax/` | 4,858 | Lexer, parser, syntax kinds. See `syntax/README.md` |
-| `semantics.rs` | 1,765 | `ModuleIndex`, `StructIndex`, `AliasTable`, `ImportGraph`, `Workspace` |
-| `features.rs` | 2,278 | What a consumer asks for: `references`, `definition_target`, `hover`, `document_symbols`, `diagnostics` |
+| `semantics.rs` | 2,020 | `ModuleIndex`, `StructIndex`, `AliasTable`, `ImportGraph`, `Workspace` |
+| `features.rs` | 3,418 | What a consumer asks for: `references`, `reference_target`, `hover`, `document_symbols`, `diagnostics` |
 
 ## The one rule the layering exists to enforce
 
@@ -33,6 +33,29 @@ A `View` in `bin/bestowen.rs` holds the snapshot, the workspace, the per-file
 indexes and the reference index. It is built once and dropped when a file opens
 or its text changes. `FileIndexes::replace` folds one edited file back in
 without re-deriving the project.
+
+## What a position resolves to
+
+`features::reference_target` is the one answer to "what is at this position",
+and the LSP server, `bestowen-cli references` and the differential harness all
+go through it. They cannot disagree about the same file.
+
+A call site under the cursor is the call site, as it always was. A
+**definition's own name** is the fallback: "where is this used" starts by
+clicking the function, not a call to it, and that request used to answer
+nothing. The name is the identifier written right after a definition keyword,
+and the arity is the one **as written** -- a `\\` default makes the function
+exist at every arity from the required count up, and the written one is the
+largest. A `defdelegate` answers with the delegating module's own function,
+which is how the index records it; the delegate target is a different function
+in a different module.
+
+`src/features.rs` tests pin each of those: `a_definition_name_resolves_to_its_own_definition`,
+`a_call_resolves_to_the_called_function`, `a_second_clause_resolves_to_its_own_arity`,
+`a_default_argument_resolves_to_the_arity_as_written`,
+`a_delegate_resolves_to_the_delegating_module` and
+`an_ordinary_identifier_resolves_to_nothing`. `tests/lsp.rs` and
+`tests/cli.rs` pin that the server and the CLI give the same answer.
 
 ## What is asserted, and where
 
