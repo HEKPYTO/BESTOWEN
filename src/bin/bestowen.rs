@@ -847,16 +847,13 @@ fn references(
     line: u32,
     column: u32,
 ) -> Value {
-    let Some((_, tree, offset)) = file_at(files, path, line, column) else {
+    // The one chain the server runs: position to call site, call site to
+    // definition target, target to result set. The differential harness
+    // answers through the same function, so the parity figure is measured on
+    // the path a client runs.
+    let Some(found) = features::references_at(files, index, pre, path, line, column) else {
         return Value::Null;
     };
-    // A call site under the cursor is the call site; a definition's own name
-    // is the fallback. `features::reference_target` is the one answer, so the
-    // server, the CLI and the differential harness cannot disagree.
-    let Some((module, name, arity)) = features::reference_target(files, pre, tree, offset) else {
-        return Value::Null;
-    };
-    let found = index.references(&module, &name, arity);
     Value::Array(
         found
             .iter()

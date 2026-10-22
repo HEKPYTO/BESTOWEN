@@ -9,7 +9,7 @@ The library. Five files, and the order they depend on:
 | `db.rs` | small | The salsa database and the one tracked input, `SourceFile::text` |
 | `syntax/` | 5,255 | Lexer, parser, syntax kinds. See `syntax/README.md` |
 | `semantics.rs` | 2,020 | `ModuleIndex`, `StructIndex`, `AliasTable`, `ImportGraph`, `Workspace` |
-| `features.rs` | 3,547 | What a consumer asks for: `references`, `reference_target`, `hover`, `document_symbols`, `diagnostics` |
+| `features.rs` | 3,533 | What a consumer asks for: `references_at`, `reference_target`, `hover`, `document_symbols`, `diagnostics` |
 
 ## The one rule the layering exists to enforce
 
@@ -20,8 +20,9 @@ own that is not already cached by the caller.
 That last clause is not a style preference. It was violated repeatedly and each
 time it cost a factor of ten or more on a real project:
 
-- `references()` walked every file and every token per query — 98-185 ms, against
-  a 50 ms bar. It is now `ReferenceIndex`, built once per edit.
+- The free scan walked every file and every token per query — 98-185 ms, against
+  a 50 ms bar. It is now `ReferenceIndex`, built once per edit, and the scan
+  itself is gone: nothing calls it any more.
 - `semantic_diagnostics()` rebuilt every file's `ModuleIndex` for every call site
   to answer "does M define name/arity" — one pass over `ecto` took 78 s. Now
   0.39 s.
@@ -87,6 +88,12 @@ and the LSP server for `references` and for `hover`, `bestowen-cli references`
 and the differential harness all go through it. They cannot disagree about the
 same file.
 
+`references` goes one step further: `features::references_at` is the whole
+chain — position to call site, call site to target, target to result set — and
+the server and the differential harness both answer through it. The parity
+figure the harness prints is therefore measured on the path a client runs, and
+not on a scan the product does not ship.
+
 A position reaches that answer as a **byte offset**. The protocol counts a
 position in characters, and the CLI counts one the same way, so the conversion
 happens once, in `syntax::LineIndex`, and no engine function takes a protocol
@@ -123,5 +130,6 @@ Every performance claim in the README has a test beside it, not a comment:
 | Claim | Test |
 |---|---|
 | A restricted diagnostics pass equals the whole workspace | `a_restricted_pass_agrees_with_the_whole_workspace` |
-| The reference index answers what the scan answers | `the_index_agrees_with_the_scan_on_every_definition` |
+| The harness and the server answer the same at every fixture position | `the_harness_and_the_server_answer_the_same_at_every_position` |
+| The free scan is gone and no caller is left | `the_free_scan_has_no_caller_left` |
 | The edit fast path cannot go stale | `the_fingerprint_moves_only_when_the_workspace_moves`, `a_renamed_definition_reaches_the_caller_that_uses_it` |

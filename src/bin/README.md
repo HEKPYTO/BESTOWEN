@@ -11,7 +11,7 @@ public API; both are thin over `bestowen::` and `bestowen::features`.
 |---|---|
 | `initialize`, `shutdown` | capability table; `referencesProvider`, `hoverProvider`, `documentSymbolProvider` |
 | `textDocument/didOpen`, `didChange`, `didSave`, `didClose` | `Server` state, then `publishDiagnostics` |
-| `textDocument/references` | `features::reference_target`, then the `ReferenceIndex` the `View` holds, not a scan |
+| `textDocument/references` | `features::references_at`: `features::reference_target`, then the `ReferenceIndex` the `View` holds, not a scan |
 | `textDocument/definition` | `features::goto_definition_in` |
 | `textDocument/hover` | `features::reference_target`, then the signature plus the first line of `@doc` |
 | `textDocument/documentSymbol` | `features::document_symbols` |
@@ -22,6 +22,11 @@ definition's own name otherwise. `textDocument/definition` stays call-site
 only and answers nothing on a definition's own name -- a goto asks where a
 call is defined, and a definition's name is not a call. That boundary is
 deliberate.
+
+The server answers `references` through `features::references_at`, the whole
+chain from a position to a result set. The differential harness answers
+through the same function, so the parity figure it prints is measured on the
+path a client runs.
 
 ### The cache, and when it is dropped
 

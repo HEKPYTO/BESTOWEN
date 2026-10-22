@@ -3,8 +3,8 @@
 //! `spec/testing.md` Part 4: every claim we make has to survive comparison
 //! with the official Elixir language server. This test is the comparison. It
 //! reads `tests/differential/expert-oracle.json` -- what `expert` answered for
-//! an identical request sequence -- answers the same sequence through
-//! `features::references`, and reports agreement.
+//! an identical request sequence -- answers the same sequence through the
+//! resolution the server ships, and reports agreement.
 //!
 //! The oracle is produced by `tests/differential/capture.py`, which drives
 //! both servers and needs the `expert` binary and Elixir. CI has neither, so
@@ -377,39 +377,86 @@ fn walk(dir: &Path, skip: &[&str]) -> Vec<PathBuf> {
     out
 }
 
+/// The workspace, and the two indexes the shipped path answers from.
+///
+/// The server holds a `FileIndexes` and a `ReferenceIndex` and answers every
+/// request from them. The harness holds the same two, so a parity figure
+/// describes the path a client runs.
+struct Engine<'a> {
+    files: &'a Workspace,
+    pre: features::FileIndexes,
+    index: features::ReferenceIndex,
+}
+
+impl<'a> Engine<'a> {
+    fn new(files: &'a Workspace) -> Self {
+        let pre = features::FileIndexes::build(files);
+        let index = features::ReferenceIndex::build_with(files, &pre);
+        Engine { files, pre, index }
+    }
+}
+
 /// What we answer at one position, through the library.
 ///
 /// This is the exact chain `bestowen --stdio` runs: position to call site,
 /// call site to definition target, target to result set -- and, when there is
-/// no call site, position to definition head to result set. Driving the
-/// library rather than a subprocess buys a test that runs in milliseconds; the
-/// subprocess path is covered by `tests/lsp.rs` and by `capture.py`, whose
-/// recorded `bestowen` answers are asserted against this one below.
-fn ours(files: &Workspace, root: &Path, hit: &Hit) -> Option<BTreeSet<Hit>> {
+/// no call site, position to definition head to result set. The result set
+/// comes from the `ReferenceIndex` the server holds, so the figure describes
+/// the path a client runs and not a scan the product does not ship. Driving
+/// the library rather than a subprocess buys a test that runs in
+/// milliseconds; the subprocess path is covered by `tests/lsp.rs` and by
+/// `capture.py`, whose recorded `bestowen` answers are asserted against this
+/// one below.
+fn ours(engine: &Engine, root: &Path, hit: &Hit) -> Option<BTreeSet<Hit>> {
     let (file, line, char) = hit;
     // `sites.json` is relative to the fixture; the workspace holds real paths.
     let wanted = root.join(file).to_string_lossy().to_string();
-    let (_, src, tree) = files.iter().find(|(path, _, _)| *path == wanted)?;
+    let (_, src, tree) = engine.files.iter().find(|(path, _, _)| *path == wanted)?;
     // `LineIndex` is 1-based; LSP positions are 0-based.
     let offset = LineIndex::new(src).offset_of(src, line + 1, char + 1);
-    let pre = features::FileIndexes::build(files);
-    let (module, name, arity) = features::reference_target(files, &pre, tree, offset)?;
-    Some(
-        features::references(files, &module, &name, arity)
-            .iter()
-            .map(|r| {
-                (
-                    Path::new(&r.location.file)
-                        .strip_prefix(root)
-                        .unwrap_or_else(|_| Path::new(&r.location.file))
-                        .to_string_lossy()
-                        .replace('\\', "/"),
-                    r.location.line - 1,
-                    r.location.column - 1,
-                )
-            })
-            .collect(),
-    )
+    let (module, name, arity) =
+        features::reference_target(engine.files, &engine.pre, tree, offset)?;
+    Some(hits_of(
+        engine.index.references(&module, &name, arity),
+        root,
+    ))
+}
+
+/// What the server answers at one position.
+///
+/// The same chain, through the function the server calls: the file under the
+/// position, the offset it names, the target it resolves to, and the index
+/// that holds the result set.
+fn server(engine: &Engine, root: &Path, hit: &Hit) -> Option<BTreeSet<Hit>> {
+    let (file, line, char) = hit;
+    let wanted = root.join(file).to_string_lossy().to_string();
+    let found = features::references_at(
+        engine.files,
+        &engine.index,
+        &engine.pre,
+        &wanted,
+        line + 1,
+        char + 1,
+    )?;
+    Some(hits_of(found, root))
+}
+
+/// The result set of a reference list, as the harness counts hits.
+fn hits_of(found: Vec<features::Reference>, root: &Path) -> BTreeSet<Hit> {
+    found
+        .iter()
+        .map(|r| {
+            (
+                Path::new(&r.location.file)
+                    .strip_prefix(root)
+                    .unwrap_or_else(|_| Path::new(&r.location.file))
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+                r.location.line - 1,
+                r.location.column - 1,
+            )
+        })
+        .collect()
 }
 
 /// How many definition positions `bestowen` can answer at all.
@@ -417,12 +464,12 @@ fn ours(files: &Workspace, root: &Path, hit: &Hit) -> Option<BTreeSet<Hit>> {
 /// An editor asks for references with the cursor on the *definition*. That is
 /// not the parity metric; it is the separate question of whether that request
 /// is supported at all.
-fn definition_sites_we_answer(files: &Workspace, root: &Path, sites: &Value) -> usize {
+fn definition_sites_we_answer(engine: &Engine, root: &Path, sites: &Value) -> usize {
     sites["definitions"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|definition| ours(files, root, &position(definition)).is_some())
+        .filter(|definition| ours(engine, root, &position(definition)).is_some())
         .count()
 }
 
@@ -488,6 +535,7 @@ fn references_parity_against_expert() {
     let sites = json(&sites_path());
     let oracle = json(&oracle_file);
     let files = workspace(root);
+    let engine = Engine::new(&files);
     let mut tally = Tally::new();
 
     // The fixture names its macro sites by hand. A corpus cannot, so the key
@@ -547,7 +595,7 @@ fn references_parity_against_expert() {
             .collect();
         let expected_plain: BTreeSet<Hit> = expected.difference(&macro_sites).cloned().collect();
 
-        let found = ours(&files, root, &position(probe));
+        let found = ours(&engine, root, &position(probe));
         // The library call must be the same thing the server does, or the
         // number describes code no client ever runs.
         if let Some(served) = hits(record.get("bestowen"), root) {
@@ -637,6 +685,10 @@ fn references_parity_against_expert() {
     if let Some(files) = oracle.get("source_files").and_then(Value::as_u64) {
         println!("  source files: {files}");
     }
+    // Where the figure comes from. The harness answers through the same
+    // resolution the server ships, so the number describes a path a client
+    // runs rather than one the product does not.
+    println!("  measured path: features::reference_target + ReferenceIndex (the server's path)");
     println!("\n  full result set: {agree}/{measured} = {percent:.1}%");
     println!(
         "  spec-defined:    {spec_agree}/{spec_measured} = {spec_percent:.1}%  \
@@ -690,7 +742,7 @@ fn references_parity_against_expert() {
         expert_definitions.len(),
         definitions_total,
         expert_empty,
-        definition_sites_we_answer(&files, root, &sites),
+        definition_sites_we_answer(&engine, root, &sites),
         definitions_total,
     );
 
@@ -800,4 +852,111 @@ fn byte_offset_counts_utf16_code_units() {
         22,
         "the column must survive the round trip"
     );
+}
+
+/// The harness and the server answer the same question the same way.
+///
+/// The harness measured its parity figure through a free scan the product
+/// does not ship, so the figure described a path no client runs and the two
+/// could disagree about the same position. They answer through one
+/// resolution now, and this pins that: every position the committed fixture
+/// names, asked both ways, one answer.
+///
+/// The committed fixture, whatever corpus the parity test is pointed at: this
+/// asks whether the two paths agree, and the fixture is where the positions
+/// are.
+#[test]
+fn the_harness_and_the_server_answer_the_same_at_every_position() {
+    let root = Path::new(FIXTURE);
+    let files = workspace(root);
+    let engine = Engine::new(&files);
+    let sites = json(SITES);
+
+    let mut checked = 0usize;
+    for probe in sites["probes"]
+        .as_array()
+        .expect("probes")
+        .iter()
+        .chain(sites["definitions"].as_array().expect("definitions"))
+    {
+        let hit = position(probe);
+        assert_eq!(
+            ours(&engine, root, &hit),
+            server(&engine, root, &hit),
+            "{}: the harness and the server answered differently",
+            show(&hit),
+        );
+        checked += 1;
+    }
+    assert!(
+        checked >= 50,
+        "the fixture holds enough positions to be worth checking: {checked}"
+    );
+}
+
+/// The free scan is gone, and no caller is left behind.
+///
+/// `features::references` walked every file for every query. The server
+/// answers through the `ReferenceIndex`, the harness answers through the
+/// server's path, and nothing needs the scan any more.
+#[test]
+fn the_free_scan_has_no_caller_left() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut sources = Vec::new();
+    for dir in ["src", "tests", "examples"] {
+        rust_sources(&root.join(dir), &mut sources);
+    }
+    assert!(!sources.is_empty(), "the repository holds Rust sources");
+
+    // The needle is assembled rather than written out, so this file does not
+    // match itself.
+    let needle = ["features", "::references("].concat();
+    for file in &sources {
+        let text = std::fs::read_to_string(file).expect("a source file");
+        for (n, line) in text.lines().enumerate() {
+            let code = line.trim_start();
+            // A comment may name the scan it replaced; code may not call it.
+            if code.starts_with("//") {
+                continue;
+            }
+            assert!(
+                !code.contains(&needle),
+                "{}:{} still calls the free scan: {}",
+                file.display(),
+                n + 1,
+                code,
+            );
+        }
+    }
+
+    // The one `references` the crate defines is the index's method, which
+    // takes `&self`. A free function of that name is the scan, and it is
+    // gone.
+    let features = std::fs::read_to_string(root.join("src/features.rs")).expect("features.rs");
+    let mut at = 0usize;
+    while let Some(found) = features[at..].find("pub fn references(") {
+        let start = at + found;
+        let signature = &features[start..(start + 120).min(features.len())];
+        assert!(
+            signature.contains("&self"),
+            "src/features.rs defines a free `references` again: {}",
+            signature.lines().next().unwrap_or(""),
+        );
+        at = start + 1;
+    }
+}
+
+/// Every Rust source under a directory.
+fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            rust_sources(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
 }

@@ -297,8 +297,8 @@ pub enum ReferenceKind {
 /// alternatives were evaluated and rejected on the record.
 /// Every call site in the workspace, resolved to the definition it names.
 ///
-/// `references` answered one question by walking every file and every token in
-/// it, so a lookup cost a full-workspace scan: 98-185 ms on a real project,
+/// The free scan answered one question by walking every file and every token
+/// in it, so a lookup cost a full-workspace scan: 98-185 ms on a real project,
 /// against a 50 ms bar, and the cost tracked how much resolution a tree needed
 /// rather than how many files it held. `architecture.md` C2 asks for the
 /// opposite -- a fact derived once and re-derived only when an input changes --
@@ -545,77 +545,6 @@ fn bare_owner(
                 && defines.defines(&e.target, name, arity)
         })
         .map(|e| e.target.clone())
-}
-
-pub fn references(
-    files: &[(
-        String,
-        String,
-        rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
-    )],
-    module: &str,
-    name: &str,
-    arity: u32,
-) -> Vec<Reference> {
-    let mut out = Vec::new();
-
-    for (path, src, tree) in files {
-        let index = module_index(tree, src);
-        let aliases = crate::semantics::AliasTable::from_index(&index);
-        let lines = LineIndex::new(src);
-        let local_module = owns_module(&index, module);
-        // A bare call also reaches a module this file imports, not just the
-        // one it defines. `Mix.Tasks.Ecto.Create` does `import Mix.Ecto` and
-        // then calls `ensure_implements/3` bare; `definition_target` resolves
-        // that, but a bare call gated on `local_module` alone reported zero
-        // references for a function with two call sites.
-        let imported = crate::semantics::ImportGraph::from_index(&index)
-            .importers_of(module)
-            .iter()
-            .any(|e| matches!(e.kind, crate::semantics::DirectiveKind::Import));
-
-        for call in call_sites(tree, Some(name), Some(arity)) {
-            let written = call.name.clone();
-            // Decide whether this call site means the module asked about.
-            let target = match call.qualifier.as_deref() {
-                // `Foo.run(x)`
-                Some(qualifier) => {
-                    if aliases.resolve_qualified(qualifier) == module {
-                        Some(module.to_string())
-                    } else {
-                        None
-                    }
-                }
-                // Bare `run(x)`: inside the defining module, or in a file
-                // that imports it.
-                None => (local_module || imported).then(|| module.to_string()),
-            };
-            if target.is_none() {
-                continue;
-            }
-            out.push(Reference {
-                location: Location::new(path, src, &lines, call.range),
-                written,
-                kind: ReferenceKind::Call,
-            });
-        }
-
-        // A module is also referenced by being imported or required.
-        if name.is_empty() {
-            for edge in crate::semantics::ImportGraph::from_index(&index).importers_of(module) {
-                let _ = edge;
-            }
-        }
-    }
-
-    out.sort_by(|a, b| {
-        a.location
-            .file
-            .cmp(&b.location.file)
-            .then(a.location.start.cmp(&b.location.start))
-    });
-    out.dedup();
-    out
 }
 
 /// A call site found by name and arity, before it is resolved to a module.
@@ -1626,6 +1555,33 @@ pub fn reference_target(
     definition_head_under(pre, tree, offset)
 }
 
+/// The references at one position, the way the server answers them.
+///
+/// Position to call site, call site to target, target to result set: the one
+/// chain `bestowen --stdio` runs. The server and the differential harness
+/// answer through this, so the parity figure is measured on the path a
+/// client runs rather than on a scan the product does not ship.
+///
+/// `line` and `column` are 1-based, the convention the protocol adapter
+/// hands over.
+pub fn references_at(
+    files: &[(
+        String,
+        String,
+        rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+    )],
+    index: &ReferenceIndex,
+    pre: &FileIndexes,
+    path: &str,
+    line: u32,
+    column: u32,
+) -> Option<Vec<Reference>> {
+    let (_, src, tree) = files.iter().find(|(p, _, _)| p == path)?;
+    let offset = LineIndex::new(src).offset_of(src, line, column);
+    let (module, name, arity) = reference_target(files, pre, tree, offset)?;
+    Some(index.references(&module, &name, arity))
+}
+
 /// What a call site resolves to: the module, name and arity it names.
 pub fn definition_target(
     files: &[(
@@ -2464,70 +2420,6 @@ mod tests {
         }
     }
 
-    /// The index must answer exactly what the scan answers.
-    ///
-    /// The scan is the older code and the differential's oracle check runs
-    /// through the library; if the index disagreed anywhere, swapping the
-    /// server onto it would change what an editor sees without any test
-    /// noticing. Every `name/arity` the fixture defines is compared, not a
-    /// hand-picked few.
-    #[test]
-    fn the_index_agrees_with_the_scan_on_every_definition() {
-        let root =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differential/fixture");
-        let mut files = Vec::new();
-        let mut stack = vec![root.clone()];
-        while let Some(dir) = stack.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.is_dir() {
-                    stack.push(p);
-                } else if p.extension().is_some_and(|e| e == "ex" || e == "exs") {
-                    let src = std::fs::read_to_string(&p).unwrap();
-                    files.push((
-                        p.to_string_lossy().to_string(),
-                        src.clone(),
-                        parse_str(&src).syntax,
-                    ));
-                }
-            }
-        }
-        files.sort_by(|a, b| a.0.cmp(&b.0));
-        let index = ReferenceIndex::build(&files);
-
-        let mut checked = 0usize;
-        for (_, src, tree) in &files {
-            let mi = module_index(tree, src);
-            for module in &mi.modules {
-                for def in &module.defs {
-                    let want = references(&files, &module.name, &def.name, def.arity);
-                    let got = index.references(&module.name, &def.name, def.arity);
-                    let key = |v: &[Reference]| -> Vec<(String, u32, u32)> {
-                        v.iter()
-                            .map(|r| (r.location.file.clone(), r.location.start, r.location.end))
-                            .collect()
-                    };
-                    assert_eq!(
-                        key(&got),
-                        key(&want),
-                        "{} . {}/{}: index and scan disagree",
-                        module.name,
-                        def.name,
-                        def.arity
-                    );
-                    checked += 1;
-                }
-            }
-        }
-        assert!(
-            checked > 20,
-            "the fixture defines enough to be worth checking"
-        );
-    }
-
     /// The two call site scans must agree about what sits inside an attribute.
     ///
     /// One scan read every token inside an attribute as not a call. The other
@@ -2906,7 +2798,8 @@ mod tests {
         let workspace = Workspace::from_files(&per_file);
         assert!(workspace.declares("MyApp.Worker"));
 
-        let found = references(&files, "MyApp.Worker", "run", 1);
+        let index = ReferenceIndex::build(&files);
+        let found = index.references("MyApp.Worker", "run", 1);
         assert_eq!(found.len(), 1, "one call site in caller.ex");
         assert_eq!(found[0].location.file, "caller.ex");
         assert_eq!(found[0].written, "run");
@@ -3044,7 +2937,7 @@ mod tests {
             ("lib.ex".to_string(), lib.to_string(), tree_of(lib)),
             ("other.ex".to_string(), other.to_string(), tree_of(other)),
         ];
-        let found = references(&files, "W", "run", 1);
+        let found = ReferenceIndex::build(&files).references("W", "run", 1);
         // Only the bare call inside `W`; the one in `Other` is a different
         // function that happens to share a name.
         assert_eq!(found.len(), 1);
@@ -3181,8 +3074,9 @@ mod tests {
         ] {
             let src = format!("defmodule P do\n  def f(x), do: x\n  def g(y), do: {body}\nend\n");
             let files = vec![("p.ex".to_string(), src.clone(), parse_str(&src).syntax)];
+            let index = ReferenceIndex::build(&files);
             assert_eq!(
-                references(&files, "P", "f", 1).len(),
+                index.references("P", "f", 1).len(),
                 expected,
                 "{label}: {body}"
             );
