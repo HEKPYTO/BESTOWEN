@@ -849,12 +849,14 @@ fn hover(
     line: u32,
     column: u32,
 ) -> Value {
-    let Some((site, _)) = site_at(files, path, line, column) else {
+    let Some((_, src, tree)) = files.iter().find(|(p, _, _)| p == path) else {
         return Value::Null;
     };
-    let Some((module, name, arity)) =
-        features::definition_target_in(files, pre, tree_of(files, path), &site)
-    else {
+    let offset = LineIndex::new(src).offset_of(src, line, column);
+    // The same answer `references` gives: the call site under the cursor, or
+    // the definition's own name when the cursor names no call. One shared
+    // resolution, so the two requests cannot disagree about the same position.
+    let Some((module, name, arity)) = features::reference_target(files, pre, tree, offset) else {
         return Value::Null;
     };
     let Some(owner) = workspace.file_of(&module) else {
@@ -875,17 +877,6 @@ fn hover(
         }
         None => Value::Null,
     }
-}
-
-fn tree_of<'a>(
-    files: &'a [(String, String, rowan::SyntaxNode<Bestowen>)],
-    path: &str,
-) -> &'a rowan::SyntaxNode<Bestowen> {
-    files
-        .iter()
-        .find(|(p, _, _)| p == path)
-        .map(|(_, _, t)| t)
-        .expect("caller checked the file exists")
 }
 
 /// An LSP position for a byte offset.

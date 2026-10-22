@@ -1507,6 +1507,10 @@ fn piped_before(
 /// trivia first, or it never sees the keyword -- and a definition head is
 /// exactly where that matters.
 ///
+/// The token at `offset` may itself be trivia: a position on whitespace or on
+/// a comment names that trivia, and neither the call path nor the definition
+/// path accepts trivia, so such a position resolves to nothing.
+///
 /// One helper for both the call path and the definition path, so the two
 /// cannot drift about which token a position names.
 fn token_under(
@@ -1570,7 +1574,7 @@ pub fn site_under(
 /// the largest. `defdelegate` answers with the delegating module's own
 /// function, which is how the index records it -- the delegate target is a
 /// different function in a different module.
-pub fn definition_head_under(
+fn definition_head_under(
     pre: &FileIndexes,
     tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
     offset: u32,
@@ -1586,13 +1590,11 @@ pub fn definition_head_under(
     if !is_definition_keyword(keyword.text()) {
         return None;
     }
-    // The definition this name heads, and the clause that spells it out.
-    let def = name_token
+    // The clause that spells it out: the one the name token sits in. A `Def`
+    // wraps a loop of clauses, so the first clause of the definition is not
+    // necessarily the one under the cursor.
+    let clause = name_token
         .parent_ancestors()
-        .find(|n| n.kind() == SyntaxKind::Def)?;
-    let clause = def
-        .children_with_tokens()
-        .filter_map(|c| c.into_node())
         .find(|n| n.kind() == SyntaxKind::FunctionClause)?;
     // The arity as written, read from the clause under the cursor. The index
     // reads the same clause, so the answer names a function the index knows,
@@ -2820,6 +2822,21 @@ mod tests {
             target_at(src, nth(src, "a, b", 0)),
             None,
             "the cursor is on the parameter `a`"
+        );
+    }
+
+    /// A position on whitespace resolves to nothing.
+    ///
+    /// The scan keeps trivia, so a position between two tokens names the
+    /// whitespace, and neither the call path nor the definition path accepts
+    /// trivia. Pinned here so the rule is a decision and not an accident.
+    #[test]
+    fn a_position_on_whitespace_resolves_to_nothing() {
+        let src = "defmodule Math do\n  def add(a, b), do: a + b\nend\n";
+        assert_eq!(
+            target_at(src, nth(src, "add", 0) - 1),
+            None,
+            "the cursor is on the space between `def` and `add`"
         );
     }
 

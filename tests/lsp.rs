@@ -348,8 +348,8 @@ fn positions_are_utf16_columns_within_their_line() {
 ///
 /// The request an editor sends most often is "where is this used", and it
 /// starts by clicking the function, not a call to it. The server used to
-/// answer nothing there -- and the CLI answered the same nothing, so the two
-/// binaries disagreed about the same file.
+/// answer nothing there. It now resolves the definition the cursor names and
+/// answers its call sites.
 #[test]
 fn references_on_a_definition_name_answer() {
     let root = fixture("definition");
@@ -374,6 +374,36 @@ fn references_on_a_definition_name_answer() {
         found[0]["uri"].as_str().unwrap().ends_with("caller.ex"),
         "the only reference is in caller.ex, got {found:?}"
     );
+    session.request(3, "shutdown", json!(null));
+    session.notify("exit", json!(null));
+}
+
+/// A hover on a definition's own name answers.
+///
+/// Hover read the cursor as a call, so it answered nothing on the name of a
+/// definition while `references` answered there. The two requests ask the same
+/// question of the same position, so they now share one resolution.
+#[test]
+fn hover_on_a_definition_name_answers() {
+    let root = fixture("hover");
+    let mut session = Session::start();
+    session.initialize(&root);
+    let helper = path_to_uri(&root.join("lib/helper.ex").to_string_lossy());
+
+    // `  def run(x), do: x` is the fourth line of helper.ex, and `run` starts
+    // at the seventh character.
+    let hover = session.request(
+        2,
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": helper},
+            "position": {"line": 3, "character": 6},
+        }),
+    );
+    let text = hover["result"]["contents"]["value"]
+        .as_str()
+        .expect("hover text");
+    assert!(text.contains("Helper.run/1"), "hover text was {text:?}");
     session.request(3, "shutdown", json!(null));
     session.notify("exit", json!(null));
 }

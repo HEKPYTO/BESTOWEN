@@ -117,8 +117,8 @@ fn the_text_form_agrees_with_the_json_form() {
 /// A cursor on a definition's own name answers.
 ///
 /// `references` read the cursor as a call, and a `def` name is not one, so the
-/// CLI answered nothing where the server answered the same nothing -- and the
-/// two binaries disagreed about the same file.
+/// CLI answered nothing there. It now resolves the definition the cursor names
+/// and prints the call sites of that function.
 #[test]
 fn references_on_a_definition_name_answer() {
     let (root, _) = fixture();

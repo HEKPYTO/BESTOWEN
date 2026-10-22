@@ -11,10 +11,17 @@ public API; both are thin over `bestowen::` and `bestowen::features`.
 |---|---|
 | `initialize`, `shutdown` | capability table; `referencesProvider`, `hoverProvider`, `documentSymbolProvider` |
 | `textDocument/didOpen`, `didChange`, `didSave`, `didClose` | `Server` state, then `publishDiagnostics` |
-| `textDocument/references` | `features::reference_target`, then `features::revalidate`'s index, not a scan |
-| `textDocument/definition` | `features::definition_target_in` |
-| `textDocument/hover` | signature plus the first line of `@doc` |
+| `textDocument/references` | `features::reference_target`, then the `ReferenceIndex` the `View` holds, not a scan |
+| `textDocument/definition` | `features::goto_definition_in` |
+| `textDocument/hover` | `features::reference_target`, then the signature plus the first line of `@doc` |
 | `textDocument/documentSymbol` | `features::document_symbols` |
+
+`references` and `hover` resolve a position through
+`features::reference_target`: a call site when the cursor is on one, a
+definition's own name otherwise. `textDocument/definition` stays call-site
+only and answers nothing on a definition's own name -- a goto asks where a
+call is defined, and a definition's name is not a call. That boundary is
+deliberate.
 
 ### The cache, and when it is dropped
 
