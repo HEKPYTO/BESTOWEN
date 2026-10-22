@@ -435,11 +435,7 @@ fn index_command(args: &[String]) -> Result<ExitCode, std::string::String> {
 fn collect(root: &std::path::Path) -> bestowen::collector::Collector {
     let collected = bestowen::collector::collect(root);
     for refused in &collected.refused {
-        eprintln!(
-            "bestowen-cli: refused to follow {} ({})",
-            refused.link.display(),
-            refused.reason
-        );
+        eprintln!("bestowen-cli: refused to follow {refused}");
     }
     collected
 }

@@ -114,11 +114,7 @@ impl Server {
         // the project the editor asked about unless the run says so.
         let collected = bestowen::collector::collect(root);
         for refused in &collected.refused {
-            eprintln!(
-                "bestowen: refused to follow {} ({})",
-                refused.link.display(),
-                refused.reason
-            );
+            eprintln!("bestowen: refused to follow {refused}");
         }
         let mut found = collected.files;
         found.sort();

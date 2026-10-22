@@ -86,6 +86,12 @@ impl std::fmt::Display for Reason {
     }
 }
 
+impl std::fmt::Display for RefusedLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ({})", self.link.display(), self.reason)
+    }
+}
+
 /// Walk `root` and collect the `.ex` and `.exs` files under it.
 ///
 /// Every file comes back once, and every link the walk refused to follow is
@@ -128,7 +134,7 @@ fn walk(
     canonical_root: &Path,
     caller_root: &Path,
     seen: &mut HashSet<PathBuf>,
-    out: &mut Collector,
+    found: &mut Collector,
 ) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -154,10 +160,7 @@ fn walk(
                     // A link that points at nothing cannot be resolved, and a
                     // link that points at itself cannot either. Both are named
                     // and neither is followed.
-                    out.refused.push(RefusedLink {
-                        link: path,
-                        reason: Reason::Broken,
-                    });
+                    refuse(found, path, Reason::Broken);
                     continue;
                 }
             }
@@ -185,30 +188,21 @@ fn walk(
         if is_dir {
             if !target.starts_with(canonical_root) {
                 if is_link {
-                    out.refused.push(RefusedLink {
-                        link: path,
-                        reason: Reason::OutsideRoot,
-                    });
+                    refuse(found, path, Reason::OutsideRoot);
                 }
                 continue;
             }
             if !seen.insert(target.clone()) {
                 if is_link {
-                    out.refused.push(RefusedLink {
-                        link: path,
-                        reason: Reason::Cycle,
-                    });
+                    refuse(found, path, Reason::Cycle);
                 }
                 continue;
             }
-            walk(&reported, &target, canonical_root, caller_root, seen, out);
+            walk(&reported, &target, canonical_root, caller_root, seen, found);
         } else {
             if !seen.insert(target) {
                 if is_link {
-                    out.refused.push(RefusedLink {
-                        link: path,
-                        reason: Reason::AlreadyRead,
-                    });
+                    refuse(found, path, Reason::AlreadyRead);
                 }
                 continue;
             }
@@ -216,10 +210,15 @@ fn walk(
                 .extension()
                 .is_some_and(|e| e == "ex" || e == "exs")
             {
-                out.files.push(reported);
+                found.files.push(reported);
             }
         }
     }
+}
+
+/// Name a link the walk did not follow.
+fn refuse(found: &mut Collector, link: PathBuf, reason: Reason) {
+    found.refused.push(RefusedLink { link, reason });
 }
 
 #[cfg(test)]

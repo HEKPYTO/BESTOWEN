@@ -5,7 +5,7 @@ The library. Five files, and the order they depend on:
 | File | Lines | What it holds |
 |---|---:|---|
 | `lib.rs` | small | Crate root and re-exports. Nothing else belongs here |
-| `collector.rs` | small | The walk both binaries share: `.ex` and `.exs` under a root, and the links it refused |
+| `collector.rs` | 371 | The walk both binaries share: `.ex` and `.exs` under a root, and the links it refused |
 | `db.rs` | small | The salsa database and the one tracked input, `SourceFile::text` |
 | `syntax/` | 5,179 | Lexer, parser, syntax kinds. See `syntax/README.md` |
 | `semantics.rs` | 2,020 | `ModuleIndex`, `StructIndex`, `AliasTable`, `ImportGraph`, `Workspace` |
@@ -47,6 +47,11 @@ been entered before. A file is read only when its canonical path has not been
 read before. A link back to a parent therefore ends the walk instead of the
 process, a link outside the root is not followed, and a link to a file is
 followed, once, because a shared file linked into a project is ordinary.
+
+A file reached through a link is reported under its own path and not under the
+link's. The editor sends the real file, and a file indexed under the name of a
+link is a file the editor never asked about: it has no symbols and no
+diagnostics, and nothing says so.
 
 Every link the walk refused is named, with the reason. The CLI carries them
 under `refused` in `index --json` and prints them on stderr; the server prints

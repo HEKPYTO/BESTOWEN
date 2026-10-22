@@ -12,6 +12,10 @@
 # boundaries deliberately do not match: the workflow bundles the three checker
 # scripts under one named step, and this splits them so a failure names itself.
 #
+# One step here is local only: the collector walk over every corpus root, which
+# prints each root's file count beside its name. It needs a corpus and CI has
+# none, so mirroring it there would add a step that compares nothing.
+#
 # Thirteen checkers are NOT mirrored there: compare_compiler, zero_findings,
 # verify_definition, verify_hover, verify_document_symbol, recall_check,
 # verify_references, unclosed_brackets, bare_call_probe,

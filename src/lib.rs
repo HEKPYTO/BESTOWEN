@@ -7,6 +7,7 @@
 //!
 //! | Layer | Module | Contents |
 //! |---|---|---|
+//! | L0 walk | `collector` | the one walk both binaries share: the files under a root, and the links it refused |
 //! | L1 syntax | `syntax` | hand-written lexer and parser over a lossless `rowan` tree |
 //! | L2 queries | `db` | `salsa` database; one tracked query per derived fact |
 

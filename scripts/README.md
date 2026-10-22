@@ -5,7 +5,7 @@ shipped in the crate.
 
 | Script | What it does |
 |---|---|
-| `ci.sh` | Runs exactly what `.github/workflows/ci.yml` runs, in the same order: toolchain, format, clippy `-D warnings`, `cargo test --locked`, then the three checker scripts. There is a PR gate and no local runner for it, which makes "CI is green" a claim nobody can check without pushing -- and nothing has been pushed |
+| `ci.sh` | Runs what `.github/workflows/ci.yml` runs, in the same order: toolchain, format, clippy `-D warnings`, `cargo test --locked`, then the three checker scripts. It adds the collector walk over every corpus root, which prints each root's file count beside its name, and the corpus steps the workflow has no corpus for. There is a PR gate and no local runner for it, which makes "CI is green" a claim nobody can check without pushing -- and nothing has been pushed |
 | `validate-sarif.sh` | Runs `bestowen-cli check` over a project and validates the emitted log against the published SARIF 2.1.0 schema with `ajv`. |
 | `hooks/pre-commit` | The pre-commit gate. `cargo fmt --check`, then `cargo clippy -D warnings`. No tests. |
 | `benchmark.sh` | Measures Bestowen against `expert` on this machine, today: cold and warm separately, every figure a median with its spread, the load average printed, and the references parity figure printed next to the timings. |
