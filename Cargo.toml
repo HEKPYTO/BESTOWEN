@@ -12,7 +12,12 @@ license = "Apache-2.0"
 # names internal tooling and a subagent workflow that mean nothing to anyone
 # reading the published documentation, and it was the only markdown in the
 # package that `AGENTS.md` itself does not sanction shipping.
-exclude = ["AGENTS.md"]
+#
+# `docs/plans/` is the same kind of file. The forward program is the plan the
+# work runs to, it names the worktree workflow and the owner gates, and it
+# changes every time a unit lands. A crate reader needs the code and the docs
+# that describe it, not the schedule.
+exclude = ["AGENTS.md", "docs/plans/**"]
 
 [dependencies]
 lsp-server = "0.10.0"
