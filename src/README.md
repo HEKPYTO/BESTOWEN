@@ -37,9 +37,9 @@ without re-deriving the project.
 ## What a position resolves to
 
 `features::reference_target` is the one answer to "what is at this position",
-and the LSP server -- for `references` and for `hover` -- `bestowen-cli
-references` and the differential harness all go through it. They cannot
-disagree about the same file.
+and the LSP server for `references` and for `hover`, `bestowen-cli references`
+and the differential harness all go through it. They cannot disagree about the
+same file.
 
 A call site under the cursor is the call site, as it always was. A
 **definition's own name** is the fallback: "where is this used" starts by
@@ -55,7 +55,8 @@ Goto-definition is the one path that stays on the call site: a goto asks
 where a call is defined, so `features::goto_definition_in` answers nothing on
 a definition's own name. That boundary is deliberate.
 
-`src/features.rs` tests pin each of those: `a_definition_name_resolves_to_its_own_definition`,
+`src/features.rs` tests pin each resolution rule:
+`a_definition_name_resolves_to_its_own_definition`,
 `a_call_resolves_to_the_called_function`, `a_second_clause_resolves_to_its_own_arity`,
 `a_default_argument_resolves_to_the_arity_as_written`,
 `a_delegate_resolves_to_the_delegating_module`,

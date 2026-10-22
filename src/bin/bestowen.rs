@@ -770,6 +770,22 @@ fn src_ref<'a>(files: &'a [(String, String, rowan::SyntaxNode<Bestowen>)], path:
         .unwrap_or_default()
 }
 
+/// The file a request names, its tree, and the byte offset of the position.
+///
+/// Every request resolves a position the same way: the file by path, then the
+/// offset of the line and column in that file's own text. One place, so two
+/// requests cannot resolve the same position against different offsets.
+fn file_at<'a>(
+    files: &'a [(String, String, rowan::SyntaxNode<Bestowen>)],
+    path: &str,
+    line: u32,
+    column: u32,
+) -> Option<(&'a str, &'a rowan::SyntaxNode<Bestowen>, u32)> {
+    let (_, src, tree) = files.iter().find(|(p, _, _)| p == path)?;
+    let offset = LineIndex::new(src).offset_of(src, line, column);
+    Some((src.as_str(), tree, offset))
+}
+
 /// The call site at a position, and the offset it sits at.
 fn site_at(
     files: &[(String, String, rowan::SyntaxNode<Bestowen>)],
@@ -777,9 +793,8 @@ fn site_at(
     line: u32,
     column: u32,
 ) -> Option<(features::CallSite, String)> {
-    let (_, src, tree) = files.iter().find(|(p, _, _)| p == path)?;
-    let offset = LineIndex::new(src).offset_of(src, line, column);
-    Some((features::site_under(tree, offset)?, src.clone()))
+    let (src, tree, offset) = file_at(files, path, line, column)?;
+    Some((features::site_under(tree, offset)?, src.to_string()))
 }
 
 fn definition(
@@ -816,10 +831,9 @@ fn references(
     line: u32,
     column: u32,
 ) -> Value {
-    let Some((_, src, tree)) = files.iter().find(|(p, _, _)| p == path) else {
+    let Some((_, tree, offset)) = file_at(files, path, line, column) else {
         return Value::Null;
     };
-    let offset = LineIndex::new(src).offset_of(src, line, column);
     // A call site under the cursor is the call site; a definition's own name
     // is the fallback. `features::reference_target` is the one answer, so the
     // server, the CLI and the differential harness cannot disagree.
@@ -849,10 +863,9 @@ fn hover(
     line: u32,
     column: u32,
 ) -> Value {
-    let Some((_, src, tree)) = files.iter().find(|(p, _, _)| p == path) else {
+    let Some((_, tree, offset)) = file_at(files, path, line, column) else {
         return Value::Null;
     };
-    let offset = LineIndex::new(src).offset_of(src, line, column);
     // The same answer `references` gives: the call site under the cursor, or
     // the definition's own name when the cursor names no call. One shared
     // resolution, so the two requests cannot disagree about the same position.

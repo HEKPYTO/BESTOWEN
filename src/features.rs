@@ -1649,7 +1649,7 @@ pub fn definition_target(
 }
 
 /// `definition_target` over indexes the caller already holds.
-pub fn definition_target_in(
+fn definition_target_in(
     files: &[(
         String,
         String,
