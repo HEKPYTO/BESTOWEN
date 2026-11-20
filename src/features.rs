@@ -1358,7 +1358,7 @@ fn nearest_module(index: &ModuleIndex, offset: TextRange) -> Option<String> {
         .modules
         .iter()
         .filter(|m| m.range.contains_range(offset))
-        .max_by_key(|m| m.range.len())
+        .min_by_key(|m| m.range.len())
         .map(|m| m.name.clone())
 }
 
@@ -3627,6 +3627,25 @@ mod tests {
         ]);
         let found = semantic_diagnostics(&ws, &files);
         assert!(found.is_empty(), "typespecs name types; {found:?}");
+    }
+
+    #[test]
+    fn a_type_in_a_nested_module_belongs_to_the_innermost_module() {
+        let (ws, files) = workspace_of(&[
+            (
+                "lib.ex",
+                "defmodule Outer do\n  defmodule Inner do\n    @type t :: String.t()\n  end\nend\n",
+            ),
+            (
+                "caller.ex",
+                "defmodule Caller do\n  def go, do: Outer.Inner.t()\nend\n",
+            ),
+        ]);
+        let found = semantic_diagnostics(&ws, &files);
+        assert!(
+            found.is_empty(),
+            "a nested module's type is not a missing function; {found:?}"
+        );
     }
 
     /// A nested module is one token, not three: `Deep.Nested.Thing` lexes as a
