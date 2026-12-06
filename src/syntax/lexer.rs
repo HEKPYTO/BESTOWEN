@@ -34,8 +34,8 @@ pub fn lex(src: &str) -> Lexed<'_> {
         let start = lexer.pos;
         let kind = lexer.next_token();
         debug_assert!(
-            kind == Eof || lexer.pos > start,
-            "lexer stalled at byte {start}; every token must consume input"
+            kind == Eof || lexer.pos > start || (kind == Error && lexer.pos == src.len()),
+            "lexer stalled at byte {start}; every token must consume input or end at EOF"
         );
         offsets.push(lexer.pos);
         tokens.push(Token::new(kind, TextSize::from((lexer.pos - start) as u32)));
@@ -71,6 +71,7 @@ struct Lexer<'a> {
     resume: Vec<(u8, bool)>,
     /// Strings whose hole has closed and whose suffix is the next token.
     pending: Vec<(u8, bool)>,
+    eof_hole_reported: bool,
 }
 
 impl<'a> Lexer<'a> {
@@ -82,6 +83,7 @@ impl<'a> Lexer<'a> {
             brace_depth: 0,
             resume: Vec::new(),
             pending: Vec::new(),
+            eof_hole_reported: false,
             diagnostics: Vec::new(),
             lines: None,
         }
@@ -158,6 +160,11 @@ impl<'a> Lexer<'a> {
     fn next_token(&mut self) -> SyntaxKind {
         let start = self.pos;
         let Some(b) = self.peek() else {
+            if self.interp_depth > 0 && !self.eof_hole_reported {
+                self.eof_hole_reported = true;
+                self.error(self.pos, "unterminated interpolation");
+                return Error;
+            }
             self.pos = self.src.len();
             return Eof;
         };

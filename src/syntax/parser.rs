@@ -1738,13 +1738,23 @@ mod tests {
                     .any(|d| d.message.contains("unterminated interpolation")),
                 "expected unterminated interpolation for {src:?}"
             );
+            let errors: Vec<_> = parse
+                .syntax
+                .descendants()
+                .filter(|n| n.kind() == SyntaxKind::ErrorNode)
+                .collect();
             assert!(
-                parse
-                    .syntax
-                    .descendants()
-                    .any(|n| n.kind() == SyntaxKind::ErrorNode),
+                !errors.is_empty(),
                 "the unterminated hole must carry an ErrorNode for {src:?}"
             );
+            for span in errors.iter().map(|n| n.text_range()) {
+                assert!(
+                    parse.diagnostics.iter().any(|d| {
+                        d.range.start() <= span.start() && d.range.end() >= span.end()
+                    }),
+                    "ErrorNode at {span:?} has no covering diagnostic for {src:?}"
+                );
+            }
             assert_eq!(parse.green.to_string(), src, "tree lost bytes for {src:?}");
         }
         for src in ["\"#{foo}\"", "\"#{foo}bar\""] {
