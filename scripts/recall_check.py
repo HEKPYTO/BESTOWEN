@@ -29,6 +29,46 @@ import sys
 BIN = "target/release/bestowen-cli"
 
 
+def code_only(text: str) -> str:
+    out = list(text)
+
+    def blank(i: int) -> None:
+        if out[i] != "\n":
+            out[i] = " "
+
+    i = 0
+    while i != len(text):
+        if text[i] == "#":
+            while i != len(text) and text[i] != "\n":
+                blank(i)
+                i += 1
+            continue
+        heredoc = text[i:i + 3] if text[i:i + 3] in ('"""', "'''") else None
+        if heredoc or text[i] in "\"'":
+            quote = heredoc or text[i]
+            for _ in quote:
+                blank(i)
+                i += 1
+            while i != len(text):
+                if text[i] == "\\":
+                    blank(i)
+                    i += 1
+                    if i != len(text):
+                        blank(i)
+                        i += 1
+                    continue
+                if text.startswith(quote, i):
+                    for _ in quote:
+                        blank(i)
+                        i += 1
+                    break
+                blank(i)
+                i += 1
+            continue
+        i += 1
+    return "".join(out)
+
+
 def selftest() -> int:
     """The per-module scoping, on a fixture built to break a file-wide map.
 
@@ -66,6 +106,35 @@ def selftest() -> int:
     print(got)
     if "found in source: 1" not in got:
         print("selftest: the alias leaked across modules", file=sys.stderr)
+        failed += 1
+
+    nc_root = pathlib.Path(tempfile.mkdtemp()) / "nc"
+    (nc_root / "lib").mkdir(parents=True)
+    (nc_root / "lib/tool.ex").write_text("defmodule Tool do\n  def run(a, b), do: a\nend\n")
+    nc = (
+        "defmodule Caller do\n"
+        "  alias Tool, as: T\n"
+        "  @doc \"\"\"\n"
+        "  iex> T.run(v, v)\n"
+        "  \"\"\"\n"
+        "  def go(v) do\n"
+        "    # T.run(v, v)\n"
+        "    x = \"T.run(v, v)\"\n"
+        "    T.run(v, v)\n"
+        "  end\n"
+        "end\n"
+    )
+    (nc_root / "lib/caller.ex").write_text(nc)
+    nc_col = nc.split("\n")[8].index("T.run(") + len("T.")
+    nc_sites = root / "nc_sites.json"
+    nc_sites.write_text(json.dumps({"probes": [
+        {"id": "p", "file": "lib/caller.ex", "line": 8, "char": nc_col,
+         "target": "Tool.run/2"}
+    ]}))
+    nc_got = run(nc_root, nc_sites).stdout.strip()
+    print(nc_got)
+    if "found in source: 1" not in nc_got or "not reported: 0" not in nc_got:
+        print("selftest: a comment or string call was counted", file=sys.stderr)
         failed += 1
 
     # And the vacuous guard this script also carries: finding nothing must not
@@ -162,8 +231,10 @@ def main() -> int:
         }
         want_arity = int(arity)
         for rel, text in sources.items():
-            rows = spellings_by_line(text)
-            for row, line in enumerate(text.split("\n")):
+            clean = code_only(text)
+            rows = spellings_by_line(clean)
+            original = text.split("\n")
+            for row, line in enumerate(clean.split("\n")):
                 quals = sorted(rows[row], key=len, reverse=True)
                 if not quals:
                     continue
@@ -193,7 +264,7 @@ def main() -> int:
                     checked += 1
                     if (rel, row) not in reported:
                         missed += 1
-                        print(f"  missed: {rel}:{row}: {line.strip()[:64]}")
+                        print(f"  missed: {rel}:{row}: {original[row].strip()[:64]}")
     print(f"qualified references found in source: {checked}   not reported: {missed}")
     if checked == 0:
         print("found nothing to check; that is not a pass", file=sys.stderr)
