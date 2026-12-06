@@ -1379,7 +1379,8 @@ mod tests {
             "defmodule M do\n  def f(%^struct_name{}), do: match?(%^struct_name{}, 1)\nend\n",
             "defmodule M do\n  def inspect(%@for{redact: r} = error), do: r\nend\n",
             "defmodule M do\n  def f(%Alias{a: 1}), do: :ok\nend\n",
-            "defmodule M do\n  def f(%{a: 1}), do: :ok\nend\n",
+            "defmodule M do\n  def f(%^struct_name{a: 1} = s), do: s\nend\n",
+            "defmodule M do\n  def f({%@mod{}, %{a: 1}}), do: :ok\nend\n",
         ] {
             let parse = parse_str(src);
             assert!(
