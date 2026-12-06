@@ -15,7 +15,7 @@ Bestowen is a semantic engine for Elixir written in Rust. It answers definitions
 
 ## Measurements
 
-Release candidate. Nothing is tagged, pushed or published. The figures below passed on the release host. Memory is measured for the 1,004-file LSP load. Corpus reference agreement is 100 of 100 probe sets on the recorded elixir-ls oracle, with declaration and typespec hits filtered because the oracle returns them despite `includeDeclaration: false`.
+Release candidate. Nothing is tagged or published; main is on the remote. The figures below passed on the release host. Memory is measured for the 1,004-file LSP load. Corpus reference agreement is 100 of 100 probe sets on the recorded elixir-ls oracle, with declaration and typespec hits filtered because the oracle returns them despite `includeDeclaration: false`.
 
 ## Quick start
 
@@ -66,9 +66,9 @@ All figures come from the local release evidence set, which is not part of this 
 
 ## Packaging
 
-- `cargo package` builds and verifies a standalone tarball: 77 files, 1.1 MiB (299.8 KiB compressed). Release host. Load and cache state not recorded. Evidence from the package build.
-- `repository` and `homepage` are unset in `Cargo.toml`. The crate name is taken on crates.io. Both need owner inputs.
-- No tag, push or publication has happened.
+- `cargo package` builds and verifies a standalone tarball: 24 files, 404.0 KiB (86.7 KiB compressed). Release host. Load and cache state not recorded. Evidence from the package build.
+- `repository` and `homepage` point at the remote. `bestowen` is available on crates.io. Publication needs owner approval.
+- 
 
 ## Limits
 

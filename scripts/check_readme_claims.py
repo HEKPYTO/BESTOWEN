@@ -24,7 +24,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 README = ROOT / "README.md"
 CLI = ROOT / "target/release/bestowen-cli"
 INDEX_HEADER = "| Document | Contents |"
-PACKAGE = r"(\d+) files, ([\d.]+) MiB \(([\d.]+) KiB compressed\)"
+PACKAGE = r"(\d+) files, ([\d.]+) (?:MiB|KiB) \(([\d.]+) KiB compressed\)"
 SKIP_DIRS = {".git", "deps", "_build"}
 
 

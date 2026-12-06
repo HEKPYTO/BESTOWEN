@@ -6,8 +6,19 @@ rust-version = "1.98"
 description = "IDE-grade incremental semantic engine for Elixir"
 license = "Apache-2.0"
 # docs.rs derives this from the crate name, so it is not a guess about where
-# the source lives -- `repository` is, and that needs an HTTPS form.
+# the source lives. The repository and homepage are the GitHub project page.
 
+
+
+include = [
+    "Cargo.toml",
+    "Cargo.lock",
+    "LICENSE",
+    "/README.md",
+    "src/**",
+    "examples/**",
+    "rust-toolchain.toml",
+]
 
 [dependencies]
 lsp-server = "0.10.0"
