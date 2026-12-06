@@ -174,7 +174,7 @@ impl<'a> Lexer<'a> {
         // the next token.
         if let Some((quote, heredoc)) = self.pending.pop() {
             if heredoc {
-                let _ = self.scan_sigil_heredoc_interpolating(quote);
+                let _ = self.scan_sigil_heredoc_interpolating(quote, false);
                 return Heredoc;
             }
             let depth_before = self.interp_depth;
@@ -245,7 +245,7 @@ impl<'a> Lexer<'a> {
             b'\'' => self.lex_quoted(b'\''),
             b'?' => self.lex_char(),
             b':' => self.lex_atom(),
-            b'~' => self.lex_sigil(),
+            b'~' => self.lex_sigil(false),
             b'0'..=b'9' => self.lex_number(),
             _ if is_ident_start(b) => self.lex_identifier(),
             _ => self.lex_operator(),
@@ -728,7 +728,7 @@ impl<'a> Lexer<'a> {
             // docs put a conditional holding another heredoc inside one, and a
             // raw scanner terminates at the inner delimiter and then swallows
             // the rest of the file.
-            let closed = self.scan_sigil_heredoc_interpolating(quote);
+            let closed = self.scan_sigil_heredoc_interpolating(quote, false);
 
             if !closed {
                 self.error(start, "unterminated heredoc");
@@ -893,7 +893,7 @@ impl<'a> Lexer<'a> {
                     // closing delimiter sits on its own line, so stepping over
                     // it whole is the only way to keep the hole balanced.
                     self.pos += 3;
-                    if !self.scan_sigil_heredoc_interpolating(q) {
+                    if !self.scan_sigil_heredoc_interpolating(q, false) {
                         return false;
                     }
                 }
@@ -977,7 +977,7 @@ impl<'a> Lexer<'a> {
 
     // ---- sigils -------------------------------------------------------
 
-    fn lex_sigil(&mut self) -> SyntaxKind {
+    fn lex_sigil(&mut self, inline: bool) -> SyntaxKind {
         let start = self.pos;
         self.bump(); // '~'
 
@@ -1045,7 +1045,7 @@ impl<'a> Lexer<'a> {
             self.pos += 2;
             let depth_before = self.interp_depth;
             let closed = if interpolates {
-                self.scan_sigil_heredoc_interpolating(delim)
+                self.scan_sigil_heredoc_interpolating(delim, inline)
             } else {
                 self.scan_heredoc(delim)
             };
@@ -1139,7 +1139,7 @@ impl<'a> Lexer<'a> {
 
     /// The same terminator rule as `scan_heredoc`, plus interpolation, so a
     /// `#{...}` hole inside a `~r"""` heredoc is skipped as a unit.
-    fn scan_sigil_heredoc_interpolating(&mut self, quote: u8) -> bool {
+    fn scan_sigil_heredoc_interpolating(&mut self, quote: u8, inline: bool) -> bool {
         let delim = [quote, quote, quote];
         let mut at_line_start = false;
         let mut saw_newline = false;
@@ -1179,13 +1179,21 @@ impl<'a> Lexer<'a> {
                         continue;
                     }
                     if self.starts_with("#{") {
-                        let hole = self.pos;
-                        self.pos += 2;
-                        self.resume.push((quote, true, hole));
-                        self.interp_depth += 1;
-                        return true;
+                        if inline {
+                            self.pos += 2;
+                            if !self.scan_interpolation() {
+                                return false;
+                            }
+                        } else {
+                            let hole = self.pos;
+                            self.pos += 2;
+                            self.resume.push((quote, true, hole));
+                            self.interp_depth += 1;
+                            return true;
+                        }
+                    } else {
+                        self.bump_char();
                     }
-                    self.bump_char();
                 }
             }
         }
@@ -1196,7 +1204,7 @@ impl<'a> Lexer<'a> {
     fn skip_sigil(&mut self) -> bool {
         let save = self.pos;
         let save_diags = self.diagnostics.len();
-        let kind = self.lex_sigil();
+        let kind = self.lex_sigil(true);
         if kind == Error {
             self.pos = save;
             self.diagnostics.truncate(save_diags);
@@ -2108,8 +2116,7 @@ mod tests {
             "unexpected diagnostics: {:?}",
             lexed.diagnostics
         );
-        assert_eq!(significant(src), [(0, Atom), (1, After), (2, Eof)]);
-        assert_eq!(lexed.text(0), ":\"#{~s\"\"\"a#{x}b\"\"\"}\"");
-        assert_eq!(lexed.text(1), "after");
+        assert_eq!(kinds(src), [Atom, After]);
+        assert_eq!(texts(src), [":\"#{~s\"\"\"a#{x}b\"\"\"}\"", "after"]);
     }
 }
