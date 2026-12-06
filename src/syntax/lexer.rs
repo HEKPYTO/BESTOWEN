@@ -34,8 +34,8 @@ pub fn lex(src: &str) -> Lexed<'_> {
         let start = lexer.pos;
         let kind = lexer.next_token();
         debug_assert!(
-            kind == Eof || lexer.pos > start,
-            "lexer stalled at byte {start}; every token must consume input"
+            kind == Eof || lexer.pos > start || (kind == Error && lexer.pos == src.len()),
+            "lexer stalled at byte {start}; every token must consume input or end at EOF"
         );
         offsets.push(lexer.pos);
         tokens.push(Token::new(kind, TextSize::from((lexer.pos - start) as u32)));
@@ -68,9 +68,10 @@ struct Lexer<'a> {
     /// The strings that were interrupted, innermost last, so each can resume
     /// when its hole closes. A stack, not a slot: a hole inside a hole leaves
     /// the outer string waiting for the outer close.
-    resume: Vec<(u8, bool)>,
+    resume: Vec<(u8, bool, usize)>,
     /// Strings whose hole has closed and whose suffix is the next token.
     pending: Vec<(u8, bool)>,
+    eof_hole_reported: bool,
 }
 
 impl<'a> Lexer<'a> {
@@ -82,6 +83,7 @@ impl<'a> Lexer<'a> {
             brace_depth: 0,
             resume: Vec::new(),
             pending: Vec::new(),
+            eof_hole_reported: false,
             diagnostics: Vec::new(),
             lines: None,
         }
@@ -158,6 +160,12 @@ impl<'a> Lexer<'a> {
     fn next_token(&mut self) -> SyntaxKind {
         let start = self.pos;
         let Some(b) = self.peek() else {
+            if self.interp_depth > 0 && !self.eof_hole_reported {
+                self.eof_hole_reported = true;
+                let hole = self.resume.last().map_or(self.pos, |&(_, _, start)| start);
+                self.error(hole, "unterminated interpolation");
+                return Error;
+            }
             self.pos = self.src.len();
             return Eof;
         };
@@ -218,8 +226,8 @@ impl<'a> Lexer<'a> {
                     self.bump();
                     self.interp_depth -= 1;
                     self.brace_depth = 0;
-                    if let Some(state) = self.resume.pop() {
-                        self.pending.push(state);
+                    if let Some((quote, heredoc, _)) = self.resume.pop() {
+                        self.pending.push((quote, heredoc));
                     }
                     return InterpolationClose;
                 }
@@ -786,9 +794,10 @@ impl<'a> Lexer<'a> {
                         // token ends at the `#{` and the enclosed code is lexed
                         // normally; `resume` remembers the quote so the suffix
                         // can be scanned when the hole closes.
+                        let hole = self.pos;
                         self.bump();
                         self.bump();
-                        self.resume.push((quote, false));
+                        self.resume.push((quote, false, hole));
                         self.interp_depth += 1;
                         return true;
                     }
@@ -1170,8 +1179,9 @@ impl<'a> Lexer<'a> {
                         continue;
                     }
                     if self.starts_with("#{") {
+                        let hole = self.pos;
                         self.pos += 2;
-                        self.resume.push((quote, true));
+                        self.resume.push((quote, true, hole));
                         self.interp_depth += 1;
                         return true;
                     }
@@ -1690,6 +1700,39 @@ mod tests {
             r#" e""#,
             "the outer hole closed correctly and the rest is string content"
         );
+    }
+    #[test]
+    fn unterminated_interpolation_hole_is_diagnosed() {
+        for src in ["\"#{foo", "\"\"\"\n#{foo"] {
+            let lexed = lex(src);
+            let diag = lexed
+                .diagnostics
+                .iter()
+                .find(|d| d.message.contains("unterminated interpolation"))
+                .unwrap_or_else(|| panic!("expected unterminated interpolation for {src:?}"));
+            let hole = src.find("#{").unwrap();
+            assert!(
+                diag.range.start() < diag.range.end(),
+                "diagnostic range must be visible for {src:?}"
+            );
+            assert_eq!(
+                diag.range.start(),
+                TextSize::from(hole as u32),
+                "diagnostic must start at the hole opener for {src:?}"
+            );
+            assert_eq!(
+                diag.range.end(),
+                TextSize::from(src.len() as u32),
+                "diagnostic must run to EOF for {src:?}"
+            );
+        }
+        for src in ["\"#{foo}\"", "\"#{foo}bar\"", "\"\"\"\n#{foo}\n\"\"\""] {
+            let lexed = lex(src);
+            assert!(
+                lexed.diagnostics.is_empty(),
+                "valid interpolation reported for {src:?}"
+            );
+        }
     }
 
     #[test]

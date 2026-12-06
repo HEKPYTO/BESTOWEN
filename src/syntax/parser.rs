@@ -1727,6 +1727,64 @@ mod tests {
             "an error node without a diagnostic is invisible to the user"
         );
     }
+    #[test]
+    fn unterminated_interpolation_hole_produces_an_error_node() {
+        for src in ["\"#{foo", "\"\"\"\n#{foo"] {
+            let parse = parse_str(src);
+            let diag = parse
+                .diagnostics
+                .iter()
+                .find(|d| d.message.contains("unterminated interpolation"))
+                .unwrap_or_else(|| panic!("expected unterminated interpolation for {src:?}"));
+            let hole = src.find("#{").unwrap();
+            assert!(
+                diag.range.start() < diag.range.end(),
+                "diagnostic range must be visible for {src:?}"
+            );
+            assert_eq!(
+                diag.range.start(),
+                TextSize::from(hole as u32),
+                "diagnostic must start at the hole opener for {src:?}"
+            );
+            assert_eq!(
+                diag.range.end(),
+                TextSize::from(src.len() as u32),
+                "diagnostic must run to EOF for {src:?}"
+            );
+            let errors: Vec<_> = parse
+                .syntax
+                .descendants()
+                .filter(|n| n.kind() == SyntaxKind::ErrorNode)
+                .collect();
+            assert!(
+                !errors.is_empty(),
+                "the unterminated hole must carry an ErrorNode for {src:?}"
+            );
+            for span in errors.iter().map(|n| n.text_range()) {
+                assert!(
+                    parse.diagnostics.iter().any(|d| {
+                        d.range.start() <= span.start() && d.range.end() >= span.end()
+                    }),
+                    "ErrorNode at {span:?} has no covering diagnostic for {src:?}"
+                );
+            }
+            assert_eq!(parse.green.to_string(), src, "tree lost bytes for {src:?}");
+        }
+        for src in ["\"#{foo}\"", "\"#{foo}bar\""] {
+            let parse = parse_str(src);
+            assert!(
+                parse.diagnostics.is_empty(),
+                "valid interpolation reported for {src:?}"
+            );
+            assert!(
+                parse
+                    .syntax
+                    .descendants()
+                    .all(|n| n.kind() != SyntaxKind::ErrorNode),
+                "valid interpolation produced an ErrorNode for {src:?}"
+            );
+        }
+    }
 
     #[test]
     fn never_returns_an_empty_tree_for_non_empty_input() {
