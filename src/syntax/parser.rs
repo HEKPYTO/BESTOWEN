@@ -1731,12 +1731,25 @@ mod tests {
     fn unterminated_interpolation_hole_produces_an_error_node() {
         for src in ["\"#{foo", "\"\"\"\n#{foo"] {
             let parse = parse_str(src);
+            let diag = parse
+                .diagnostics
+                .iter()
+                .find(|d| d.message.contains("unterminated interpolation"))
+                .unwrap_or_else(|| panic!("expected unterminated interpolation for {src:?}"));
+            let hole = src.find("#{").unwrap();
             assert!(
-                parse
-                    .diagnostics
-                    .iter()
-                    .any(|d| d.message.contains("unterminated interpolation")),
-                "expected unterminated interpolation for {src:?}"
+                diag.range.start() < diag.range.end(),
+                "diagnostic range must be visible for {src:?}"
+            );
+            assert_eq!(
+                diag.range.start(),
+                TextSize::from(hole as u32),
+                "diagnostic must start at the hole opener for {src:?}"
+            );
+            assert_eq!(
+                diag.range.end(),
+                TextSize::from(src.len() as u32),
+                "diagnostic must run to EOF for {src:?}"
             );
             let errors: Vec<_> = parse
                 .syntax
