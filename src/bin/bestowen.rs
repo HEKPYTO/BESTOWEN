@@ -183,15 +183,6 @@ impl Server {
         })
     }
 
-    #[allow(dead_code)]
-    fn workspace(&self, files: &[(String, String, rowan::SyntaxNode<Bestowen>)]) -> Workspace {
-        let facts: Vec<_> = files
-            .iter()
-            .map(|(path, src, tree)| (path.clone(), file_facts(tree, src)))
-            .collect();
-        Workspace::from_files(&facts)
-    }
-
     /// Diagnostics for one file, given an already-built workspace view.
     ///
     /// The workspace is passed in rather than rebuilt. Rebuilding it per file
@@ -733,7 +724,7 @@ fn handle_notification(conn: &Connection, server: &mut Server, note: Notificatio
             // workspace pass runs once, when the first request arrives.
             //
             // Nothing here may build the workspace view: it is O(every file),
-            // so one call per didOpen is quadratic, and on `<example_project>`'s 2,680
+            // so one call per didOpen is quadratic, and on `Example`'s 2,680
             // files the server did not answer within five minutes. Parse
             // diagnostics come from the file's own salsa input.
             // One read of the text. This used to fetch it twice per file --
@@ -1162,7 +1153,7 @@ mod tests {
 
     #[test]
     fn a_uri_round_trips_through_a_path() {
-        let path = "/Users/someone/My App/worker.ex";
+        let path = "/Users/example/My App/worker.ex";
         let uri = path_to_uri(path);
         assert!(uri.starts_with("file:///"));
         assert!(uri.contains("%20"), "a space must be escaped");
