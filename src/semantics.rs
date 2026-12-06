@@ -201,6 +201,9 @@ fn read_module(
     let mut struct_lines = Vec::new();
     for def in body {
         for entry in read_def(&def, lines, src) {
+            if entry.name == "unquote" {
+                continue;
+            }
             if matches!(entry.kind, DefKind::Struct | DefKind::Defexception) {
                 if entry.kind == DefKind::Struct {
                     struct_declarations += 1;
