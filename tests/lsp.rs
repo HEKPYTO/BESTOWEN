@@ -8,6 +8,7 @@
 //! The fixture is two files that call each other, so a cross-file
 //! `definition` either resolves to the right file or the test fails.
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -48,6 +49,7 @@ struct Session {
     child: Child,
     stdin: ChildStdin,
     reader: BufReader<ChildStdout>,
+    pending: Vec<Value>,
 }
 
 impl Session {
@@ -65,6 +67,7 @@ impl Session {
             child,
             stdin,
             reader: BufReader::new(stdout),
+            pending: Vec::new(),
         }
     }
 
@@ -76,12 +79,19 @@ impl Session {
     /// Send a request and read until the matching response arrives.
     fn request(&mut self, id: i64, method: &str, params: Value) -> Value {
         self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        if let Some(at) = self
+            .pending
+            .iter()
+            .position(|m| m.get("id").and_then(Value::as_i64) == Some(id))
+        {
+            return self.pending.remove(at);
+        }
         loop {
             let message = read_message(&mut self.reader);
-            // Notifications arrive interleaved; only the response matters.
             if message.get("id").and_then(Value::as_i64) == Some(id) {
                 return message;
             }
+            self.pending.push(message);
         }
     }
 
@@ -97,6 +107,33 @@ impl Session {
                 return message;
             }
         }
+    }
+
+    fn published_diagnostics(&mut self, messages: usize) -> BTreeMap<String, Vec<Value>> {
+        let mut out = BTreeMap::new();
+        let mut seen = 0;
+        for message in std::mem::take(&mut self.pending) {
+            seen += 1;
+            if let Some(uri) = message["params"]["uri"].as_str() {
+                let items = message["params"]["diagnostics"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                out.insert(uri.to_string(), items);
+            }
+        }
+        while seen < messages {
+            let message = read_message(&mut self.reader);
+            seen += 1;
+            if let Some(uri) = message["params"]["uri"].as_str() {
+                let items = message["params"]["diagnostics"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                out.insert(uri.to_string(), items);
+            }
+        }
+        out
     }
 
     fn initialize(&mut self, root: &Path) -> Value {
@@ -881,5 +918,167 @@ fn renaming_a_definition_rebinds_other_files_references() {
         "both calls must follow the renamed target: {found:?}"
     );
     session.request(12, "shutdown", json!(null));
+    session.notify("exit", json!(null));
+}
+
+#[test]
+fn two_edits_before_a_request_are_both_visible() {
+    let root = fixture("two-edits");
+    let helper = root.join("lib/helper.ex");
+    let caller = root.join("lib/caller.ex");
+    let mut session = Session::start();
+    session.initialize(&root);
+    let helper_uri = path_to_uri(&helper.to_string_lossy());
+    let caller_uri = path_to_uri(&caller.to_string_lossy());
+
+    session.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": helper_uri, "version": 2},
+            "contentChanges": [{"text": "defmodule Helper do\n  def stroll(x), do: x\nend\n"}],
+        }),
+    );
+    session.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": caller_uri, "version": 2},
+            "contentChanges": [{"text": "defmodule Caller do\n  alias Helper\n  def go(v), do: Helper.stroll(v)\nend\n"}],
+        }),
+    );
+
+    let position = json!({"line": 2, "character": 24});
+    let definition = session.request(
+        2,
+        "textDocument/definition",
+        json!({"textDocument": {"uri": caller_uri}, "position": position}),
+    );
+    assert_eq!(
+        definition["result"]["uri"],
+        json!(helper_uri),
+        "{definition}"
+    );
+    let references = session.request(
+        3,
+        "textDocument/references",
+        json!({"textDocument": {"uri": caller_uri}, "position": position,
+               "context": {"includeDeclaration": false}}),
+    );
+    let found = references["result"].as_array().expect("a reference array");
+    assert_eq!(found.len(), 1, "{references}");
+    assert!(found[0]["uri"].as_str().unwrap().ends_with("caller.ex"));
+    session.request(4, "shutdown", json!(null));
+    session.notify("exit", json!(null));
+}
+
+#[test]
+fn a_didopen_rederives_diagnostics_for_the_new_workspace() {
+    let root = fixture("diag-refresh");
+    let caller = root.join("lib/caller.ex");
+    let newcomer = root.parent().unwrap().join(format!(
+        "{}.ex",
+        root.file_name().unwrap().to_string_lossy()
+    ));
+    let caller_text =
+        "defmodule Caller do\n  alias Helper\n  def go(v), do: Helper.missing(v)\nend\n";
+    let newcomer_text =
+        "defmodule Newcomer do\n  alias Helper\n  def ping(v), do: Helper.gone(v)\nend\n";
+    std::fs::write(&caller, caller_text).expect("writing caller.ex");
+    let mut session = Session::start();
+    session.initialize(&root);
+    let caller_uri = path_to_uri(&caller.to_string_lossy());
+    let newcomer_uri = path_to_uri(&newcomer.to_string_lossy());
+    std::fs::write(&newcomer, newcomer_text).expect("writing newcomer.ex");
+
+    session.notify(
+        "textDocument/didOpen",
+        json!({"textDocument": {"uri": caller_uri, "languageId": "elixir", "version": 1,
+                                "text": caller_text}}),
+    );
+    session.request(
+        2,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": caller_uri}}),
+    );
+    let before = session.published_diagnostics(4);
+    let before = before
+        .get(&caller_uri)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    assert!(
+        before.iter().any(|d| d["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("missing/1"))),
+        "the first pass must report the undefined call: {before:?}"
+    );
+
+    session.notify(
+        "textDocument/didChange",
+        json!({"textDocument": {"uri": caller_uri, "version": 2},
+               "contentChanges": [{"text": caller_text.replace("missing", "walk")}]}),
+    );
+    session.notify(
+        "textDocument/didOpen",
+        json!({"textDocument": {"uri": newcomer_uri, "languageId": "elixir", "version": 1,
+                                "text": newcomer_text}}),
+    );
+    session.request(
+        3,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": caller_uri}}),
+    );
+    let after = session.published_diagnostics(6);
+    let opened = after
+        .get(&newcomer_uri)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    assert!(
+        opened
+            .iter()
+            .any(|d| d["message"].as_str().is_some_and(|m| m.contains("gone/1"))),
+        "a newly opened file must get diagnostics from the new workspace: {opened:?}"
+    );
+    let caller = after
+        .get(&caller_uri)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    assert!(
+        !caller.iter().any(|d| d["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("missing/1"))),
+        "a fixed finding must not survive a view rebuild: {caller:?}"
+    );
+    session.request(4, "shutdown", json!(null));
+    session.notify("exit", json!(null));
+}
+
+#[test]
+fn a_panicking_request_returns_an_error_and_the_server_lives() {
+    let root = fixture("panic");
+    let mut session = Session::start();
+    session.initialize(&root);
+    let caller = path_to_uri(&root.join("lib/caller.ex").to_string_lossy());
+
+    let reply = session.request(
+        2,
+        "textDocument/definition",
+        json!({"textDocument": {"uri": caller},
+               "position": {"line": 2, "character": (u32::MAX as u64)}}),
+    );
+    let error = reply
+        .get("error")
+        .unwrap_or_else(|| panic!("the server died: {reply}"));
+    assert_eq!(error["code"].as_i64(), Some(-32603), "{reply}");
+    assert!(reply.get("result").is_none(), "{reply}");
+
+    let next = session.request(
+        3,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": caller}}),
+    );
+    assert!(
+        next["result"].is_array(),
+        "the next request must be answered: {next}"
+    );
+    session.request(4, "shutdown", json!(null));
     session.notify("exit", json!(null));
 }
