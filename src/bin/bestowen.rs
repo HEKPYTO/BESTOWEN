@@ -805,7 +805,7 @@ fn handle_request(conn: &Connection, server: &Server, request: Request) {
     let params = request.params.clone();
 
     let view = server.view_of();
-    let should_publish = server.unpublished.replace(false);
+    let should_publish = server.unpublished.get();
 
     match answer(method, &params, &view) {
         Ok(value) => reply(conn, id, value),
@@ -815,6 +815,7 @@ fn handle_request(conn: &Connection, server: &Server, request: Request) {
                 .send(Response::new_err(id, refusal.code, refusal.message).into());
         }
     }
+    server.unpublished.set(false);
 
     // Published *after* the reply, not before. Publishing walks the whole
     // workspace and takes longer than answering the request does, so doing it
@@ -827,6 +828,7 @@ fn handle_request(conn: &Connection, server: &Server, request: Request) {
         .is_err()
     {
         eprintln!("bestowen: publishing diagnostics panicked");
+        server.unpublished.set(true);
     }
 }
 
@@ -1195,5 +1197,31 @@ mod tests {
         );
         // And the round trip is what a caller actually does.
         assert_eq!(lines.line_col(src, offset), (1, 3));
+    }
+    #[test]
+    fn two_pending_edits_survive_until_the_next_view() {
+        let mut server = Server::new();
+        let old_a = "defmodule A do\n  def old_a, do: 1\nend\n";
+        let old_b = "defmodule B do\n  def old_b, do: 1\nend\n";
+        server.set_opened("a.ex", old_a.to_string());
+        server.set_opened("b.ex", old_b.to_string());
+        let _ = server.view_of();
+        server.set_text_edited(
+            "a.ex",
+            "defmodule A do\n  def new_a, do: 1\nend\n".to_string(),
+        );
+        server.set_text_edited(
+            "b.ex",
+            "defmodule B do\n  def new_b, do: 1\nend\n".to_string(),
+        );
+        let view = server.view_of();
+        assert!(
+            view.source_of("a.ex").unwrap().contains("new_a"),
+            "the first edit was dropped before the view was built"
+        );
+        assert!(
+            view.source_of("b.ex").unwrap().contains("new_b"),
+            "the second edit was dropped before the view was built"
+        );
     }
 }

@@ -405,11 +405,10 @@ impl ReferenceIndex {
         // number of call sites rather than with the number of files.
         let hits: Vec<Vec<(String, String, u32, Indexed)>> =
             per_file(files, |i, path, src, tree| {
-                let aliases = AliasTable::from_index(&pre.indexes[i]);
                 let mut out = Vec::new();
                 for call in call_sites(tree, None, None) {
                     let target = match call.qualifier.as_deref() {
-                        Some(q) => Some(aliases.resolve_qualified(q)),
+                        Some(q) => Some(qualifier_module(q, &call, &pre.indexes[i])),
                         None => bare_owner(&pre.indexes[i], &call, pre, Some(&pre.imports[i])),
                     };
                     let Some(target) = target else { continue };
@@ -2154,6 +2153,19 @@ pub fn goto_definition_in(
     Resolver::with_indexes(files, pre).goto(call, from_file)
 }
 
+fn qualifier_module(
+    qualifier: &str,
+    call: &CallSite,
+    caller: &crate::semantics::ModuleIndex,
+) -> String {
+    if qualifier == "__MODULE__" {
+        if let Some(here) = crate::semantics::nearest_module_of(call.range, caller) {
+            return here;
+        }
+    }
+    AliasTable::from_index(caller).resolve_qualified(qualifier)
+}
+
 /// The modules a call site could mean, most likely first.
 ///
 /// A qualified call names exactly one module. A bare call inside a module
@@ -2168,10 +2180,8 @@ pub fn candidate_modules(
     call: &CallSite,
     imports: Option<&crate::semantics::ImportGraph>,
 ) -> Vec<String> {
-    let aliases = AliasTable::from_index(caller);
-
     if let Some(qualifier) = call.qualifier.as_deref() {
-        return vec![aliases.resolve_qualified(qualifier)];
+        return vec![qualifier_module(qualifier, call, caller)];
     }
 
     let mut out: Vec<String> = Vec::new();
@@ -3347,6 +3357,31 @@ mod tests {
             refs.is_empty(),
             "the variable call must not be indexed as a local reference"
         );
+    }
+    #[test]
+    fn a_module_macro_qualifier_resolves_to_the_enclosing_module() {
+        let helper = "defmodule Helper do\n  def foo(x), do: x\nend\n";
+        let caller = "defmodule Caller do\n  import Helper\n  def foo(x), do: x\n  def go(x), do: __MODULE__.foo(x)\nend\n";
+        let files = vec![
+            ("helper.ex".to_string(), helper.to_string(), tree_of(helper)),
+            ("caller.ex".to_string(), caller.to_string(), tree_of(caller)),
+        ];
+        let tree = &files[1].2;
+        let offset = caller.rfind("foo(x)").unwrap() as u32;
+        let site = site_under(tree, offset).expect("a call site");
+        let pre = FileIndexes::build(&files);
+        assert_eq!(
+            Resolver::with_indexes(&files, &pre).target(tree, &site),
+            Some(("Caller".to_string(), "foo".to_string(), 1)),
+            "__MODULE__.foo is the local foo, not the imported Helper.foo"
+        );
+        let refs = ReferenceIndex::build(&files).references("Caller", "foo", 1);
+        assert_eq!(
+            refs.len(),
+            1,
+            "__MODULE__.foo must be indexed as a reference to the local foo"
+        );
+        assert_eq!(refs[0].location.file, "caller.ex");
     }
 
     #[test]
