@@ -1,6 +1,3 @@
-//! L1, the syntax layer. Dependencies point down only; nothing here resolves
-//! a name, and nothing here knows what a module is.
-
 pub mod attrs;
 pub mod kind;
 pub mod lexer;

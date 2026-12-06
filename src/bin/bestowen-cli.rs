@@ -1,12 +1,3 @@
-//! `bestowen-cli`: the batch and debug entry point.
-//!
-//! Separate from the `bestowen` server binary on purpose. CI wants a one-shot
-//! run that exits with a status; an editor wants a long-lived process. One
-//! thin `main` each, sharing L1 to L4, costs nothing and saves both from
-//! compromising.
-//!
-//! `parse <file> --json` prints a machine-readable tree.
-
 use std::collections::HashMap;
 use std::io::Write;
 use std::process::ExitCode;
@@ -86,13 +77,6 @@ fn run(args: &[String]) -> Result<ExitCode, std::string::String> {
     }
 }
 
-/// Every call site in a tree, one per line: `<relative path>\t<line>:<char>\t<name>/<arity>`.
-///
-/// `line` and `char` are 0-based, the same convention `references` takes as
-/// input, so a line printed here can be handed straight back. One process for a
-/// whole tree: a checker that wants to know what the engine considers a call
-/// site otherwise has to spawn a process per candidate position and re-walk the
-/// corpus each time.
 fn sites_command(args: &[String]) -> Result<ExitCode, std::string::String> {
     let root = args
         .first()
@@ -116,9 +100,6 @@ fn sites_command(args: &[String]) -> Result<ExitCode, std::string::String> {
         };
         for site in call_sites(&parse.syntax, None, None) {
             let (line, col) = lines.line_col(&source, u32::from(site.range.start()) as usize);
-            // The qualifier is what tells a bare call from a qualified one, and
-            // a checker measuring bare calls needs to tell them apart without
-            // re-reading the source.
             let called = match &site.qualifier {
                 Some(q) => format!("{q}.{}", site.name),
                 None => site.name.clone(),
@@ -174,7 +155,6 @@ fn parse_command(args: &[String]) -> Result<ExitCode, std::string::String> {
             })).collect::<Vec<_>>(),
             "root": node_to_json(&root, &source, trivia),
         });
-        // A broken pipe is normal when piping into `head`.
         if writeln!(
             std::io::stdout().lock(),
             "{}",
@@ -199,16 +179,6 @@ fn parse_command(args: &[String]) -> Result<ExitCode, std::string::String> {
     })
 }
 
-/// Walk a directory and report what it declares.
-///
-/// This is the same walk the LSP server does at startup, so a
-/// discrepancy between what it prints and what the server believes is a bug
-/// in exactly one place rather than two.
-/// `references` over one position, without the protocol.
-///
-/// The differential harness drives this through LSP. This exists so an answer can
-/// be checked by hand -- or by a script that does not speak LSP -- against the
-/// source it claims.
 fn references_command(args: &[String]) -> Result<ExitCode, std::string::String> {
     let mut json_out = false;
     let mut root: Option<&str> = None;
@@ -247,8 +217,6 @@ fn references_command(args: &[String]) -> Result<ExitCode, std::string::String> 
     let mut files = collect(&root).files;
     files.sort();
 
-    // `definition_target` and `references` both work from the trees; no
-    // `Workspace` is needed for a single position.
     let mut trees = Vec::new();
     for path in &files {
         let Ok(source) = std::fs::read_to_string(path) else {
@@ -263,16 +231,7 @@ fn references_command(args: &[String]) -> Result<ExitCode, std::string::String> 
         return Err(format!("{} is not in the corpus", abs.display()));
     };
     let offset = bestowen::syntax::LineIndex::new(src).offset_of(src, line + 1, char + 1);
-    // The same path the server takes: indexes built once, then looked up. The
-    // free `definition_target` and `references` rebuilt the module index, the
-    // alias table and the import graph for every file on every call, which
-    // measured at roughly 285 microseconds per file -- about 34 ms on a
-    // 120-file project against the server's 0.81-1.85 ms, and growing with the
-    // project while the indexed path does not.
     let pre = bestowen::features::FileIndexes::build(&trees);
-    // A call site under the cursor is the call site; a definition's own name
-    // is the fallback. `features::reference_target` is the one answer, so the
-    // CLI and the server cannot disagree.
     let Some((module, name, arity)) =
         bestowen::features::reference_target(&trees, &pre, tree, offset)
     else {
@@ -353,10 +312,6 @@ fn index_command(args: &[String]) -> Result<ExitCode, std::string::String> {
         };
         let parse = parse_str(&source);
         let index = module_index(&parse.syntax, &source);
-        // A file that does not parse is a finding here too. The count of these
-        // was taken and thrown away, so the index said nothing about the files
-        // it could not read -- and a file it could not read is a file whose
-        // modules are missing from the table below.
         for d in bestowen::features::diagnostics(&source, &parse.diagnostics) {
             parse_errors.push(json!({
                 "file": path.display().to_string(),
@@ -368,9 +323,6 @@ fn index_command(args: &[String]) -> Result<ExitCode, std::string::String> {
         }
         defs += index.defs().count();
         for module in &index.modules {
-            // Every `name/arity` the index holds, so the set can be compared
-            // against a compiler's own record rather than a count. A count
-            // agrees by coincidence often enough to be worth not trusting.
             for d in &module.defs {
                 definitions.push(json!({
                     "module": module.name,
@@ -389,9 +341,6 @@ fn index_command(args: &[String]) -> Result<ExitCode, std::string::String> {
     }
 
     if json_out {
-        // The links the walk refused, named. A run that read fewer files than
-        // the tree holds must say which links it did not follow, or the count
-        // is a count of what it happened to reach.
         let refused: Vec<Value> = collected
             .refused
             .iter()
@@ -450,12 +399,6 @@ fn index_command(args: &[String]) -> Result<ExitCode, std::string::String> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Collect `.ex` and `.exs` files, and name the links the walk refused.
-///
-/// The walk is `bestowen::collector`, the same one the server walks with. Two
-/// copies of it is how the two binaries came to disagree about which files a
-/// project holds. The refusal goes to stderr because a link the walk did not
-/// follow is something the caller asked about and did not get.
 fn collect(root: &std::path::Path) -> bestowen::collector::Collector {
     let collected = bestowen::collector::collect(root);
     for refused in &collected.refused {
@@ -494,15 +437,10 @@ fn token_to_json(token: &rowan::SyntaxToken<Bestowen>, src: &str) -> Value {
         "kind": kind_name(token.kind()),
         "start": u32::from(range.start()),
         "end": u32::from(range.end()),
-        // Tokens carry their text: they are the leaves, and without them the
-        // tree cannot be reconstructed. Nodes do not, because that would
-        // repeat every byte once per ancestor.
         "text": src.get(a..b).unwrap_or_default(),
     })
 }
 
-/// A readable name for a kind. Node and token kinds share a namespace, so the
-/// JSON says which is which rather than leaving a consumer to guess.
 fn kind_name(kind: SyntaxKind) -> String {
     let base = format!("{kind:?}");
     if kind.is_token() {
@@ -512,10 +450,6 @@ fn kind_name(kind: SyntaxKind) -> String {
     }
 }
 
-/// The name a severity is published under.
-///
-/// One spelling for every form: the SARIF level, the JSON severity and the
-/// text prefix all say the same word for the same severity.
 fn level(s: Severity) -> &'static str {
     match s {
         Severity::Error => "error",
@@ -524,16 +458,8 @@ fn level(s: Severity) -> &'static str {
     }
 }
 
-/// The end column of a finding, in the unit its start column uses.
-///
-/// The start column counts characters, so the end column has to as well: the
-/// byte length of a range is not the length of the text it names, and a range
-/// holding a non-ASCII character is longer in bytes than in characters. The
-/// end is read off the line index, like the start.
 fn end_column(src: &str, d: &LocatedDiagnostic) -> u32 {
     let (_, column) = LineIndex::new(src).line_col(src, d.end as usize);
-    // A range with no text of its own still has to end after it starts, or
-    // the region is empty and a consumer drops it.
     column.max(d.column + 1)
 }
 
@@ -557,22 +483,12 @@ fn print_node(node: &rowan::SyntaxNode<Bestowen>, depth: usize, trivia: bool) {
     }
 }
 
-/// One finding, with the rule that names it.
-///
-/// `check` reports two kinds: what the semantic layer found, and the parse
-/// errors the parser found. They are the same shape to a consumer, and they
-/// are not the same rule.
 struct Finding {
     path: String,
     diagnostic: LocatedDiagnostic,
     rule: &'static str,
 }
 
-/// `check`: every finding in a project, as SARIF by default.
-///
-/// The path travels with each finding so the log points at the file, which is
-/// what makes it ingestible; a SARIF log whose results carry no
-/// `artifactLocation` validates against the schema and is still useless.
 fn check_command(args: &[String]) -> Result<ExitCode, std::string::String> {
     let mut format = "sarif".to_string();
     let mut fail_on = "error".to_string();
@@ -632,9 +548,6 @@ fn check_command(args: &[String]) -> Result<ExitCode, std::string::String> {
             continue;
         };
         let parse = parse_str(&source);
-        // A file that does not parse is a finding. The count of these was
-        // taken and thrown away, so the log carried nothing for the broken
-        // file and only the exit code said that something was wrong.
         parse_findings.extend(
             bestowen::features::diagnostics(&source, &parse.diagnostics)
                 .into_iter()
@@ -648,9 +561,6 @@ fn check_command(args: &[String]) -> Result<ExitCode, std::string::String> {
     }
     let workspace = Workspace::from_files(&facts);
     let found = semantic_diagnostics(&workspace, &trees);
-    // The source of every file that was read, by path. The end column of a
-    // finding is read off its own file's line index, because the byte length
-    // of a range is not the length of the text it names.
     let sources: HashMap<&str, &str> = trees
         .iter()
         .map(|(path, src, _)| (path.as_str(), src.as_str()))
@@ -661,8 +571,6 @@ fn check_command(args: &[String]) -> Result<ExitCode, std::string::String> {
         Severity::Warning => 1,
         Severity::Information => 2,
     };
-    // Two checks exist today, so two rules. A rule is what a CI dashboard
-    // groups by, and one bucket per message string would be useless.
     let rule = |m: &str| {
         if m.contains("defined more than once") {
             "duplicate-definition"
@@ -673,7 +581,6 @@ fn check_command(args: &[String]) -> Result<ExitCode, std::string::String> {
         }
     };
 
-    // Both kinds of finding, in one list, ordered the way a reader reads.
     let mut findings: Vec<Finding> = found
         .into_iter()
         .map(|(path, diagnostic)| Finding {
@@ -730,11 +637,6 @@ fn check_command(args: &[String]) -> Result<ExitCode, std::string::String> {
                                         .display()
                                         .to_string()
                                 },
-                                // `LineIndex::line_col` is already 1-based, and
-                                // SARIF regions are 1-based. Adding one here
-                                // again put every published finding on the line
-                                // *below* the call it names -- an editor
-                                // squiggle under `end`.
                                 "region": {
                                     "startLine": d.line,
                                     "startColumn": d.column,
@@ -771,7 +673,6 @@ fn check_command(args: &[String]) -> Result<ExitCode, std::string::String> {
                     let d = &f.diagnostic;
                     json!({
                         "file": f.path,
-                        // Already 1-based; see the SARIF region above.
                         "line": d.line,
                         "column": d.column,
                         "severity": level(d.severity),
