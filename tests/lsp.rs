@@ -965,7 +965,8 @@ fn two_edits_before_a_request_are_both_visible() {
     );
     let found = references["result"].as_array().expect("a reference array");
     assert_eq!(found.len(), 1, "{references}");
-    assert!(found[0]["uri"].as_str().unwrap().ends_with("caller.ex"));
+    let uri = found[0]["uri"].as_str().expect("a reference uri");
+    assert!(uri.ends_with("caller.ex"), "{uri}");
     session.request(4, "shutdown", json!(null));
     session.notify("exit", json!(null));
 }
@@ -1011,6 +1012,7 @@ fn a_didopen_rederives_diagnostics_for_the_new_workspace() {
         "the first pass must report the undefined call: {before:?}"
     );
 
+    session.pending.clear();
     session.notify(
         "textDocument/didChange",
         json!({"textDocument": {"uri": caller_uri, "version": 2},

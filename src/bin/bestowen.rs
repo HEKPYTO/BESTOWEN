@@ -15,7 +15,7 @@
 //! crate moves between versions, and a minor bump should not be able to break
 //! the build of a server that needs four booleans and a sync kind.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -92,7 +92,7 @@ struct Server {
     /// this is how "something asked" is noticed.
     unpublished: std::cell::Cell<bool>,
     /// The file whose text changed, to be folded into the view in place.
-    pending_edit: std::cell::RefCell<Option<String>>,
+    pending_edit: std::cell::RefCell<BTreeSet<String>>,
 }
 
 impl Server {
@@ -103,7 +103,7 @@ impl Server {
             view: std::cell::RefCell::new(None),
             diag: std::cell::RefCell::new(None),
             unpublished: std::cell::Cell::new(false),
-            pending_edit: std::cell::RefCell::new(None),
+            pending_edit: std::cell::RefCell::new(BTreeSet::new()),
         }
     }
 
@@ -281,7 +281,7 @@ impl Server {
     fn set_opened(&mut self, path: &str, text: String) {
         self.set_text(path, text);
         *self.view.borrow_mut() = None;
-        *self.pending_edit.borrow_mut() = None;
+        self.pending_edit.borrow_mut().clear();
         self.unpublished.set(true);
     }
 
@@ -295,7 +295,7 @@ impl Server {
         // rebuilds only if the sets moved. Clearing them here made every
         // keystroke a full-project revalidation.
         self.set_text(path, text);
-        *self.pending_edit.borrow_mut() = Some(path.to_string());
+        self.pending_edit.borrow_mut().insert(path.to_string());
     }
 
     /// Republish every file from one workspace view.
@@ -326,10 +326,17 @@ impl Server {
     }
 
     fn view_of<'a>(&'a self) -> std::cell::Ref<'a, View> {
+        let pending = std::mem::take(&mut *self.pending_edit.borrow_mut());
         if self.view.borrow().is_none() {
             *self.view.borrow_mut() = Some(self.build_view());
-        } else if let Some(path) = self.pending_edit.borrow_mut().take() {
-            if !self.fold_edit(&path) {
+        } else if !pending.is_empty() {
+            let mut failed = false;
+            for path in pending {
+                if !self.fold_edit(&path) {
+                    failed = true;
+                }
+            }
+            if failed {
                 *self.view.borrow_mut() = Some(self.build_view());
             }
         }
@@ -346,6 +353,7 @@ impl Server {
     /// file work in 30 -- so the phases are named rather than the total guessed
     /// at.
     fn build_view(&self) -> View {
+        *self.diag.borrow_mut() = None;
         let timing = std::env::var_os("BESTOWEN_TIMING").is_some();
         let mut last = std::time::Instant::now();
         let mut mark = |what: &str| {
@@ -563,6 +571,7 @@ const INVALID_REQUEST: i32 = -32600;
 
 /// JSON-RPC's error for a method the server does not implement.
 const METHOD_NOT_FOUND: i32 = -32601;
+const INTERNAL_ERROR: i32 = -32603;
 
 /// A request the server refuses, and the protocol error it refuses with.
 struct Refusal {
@@ -645,7 +654,17 @@ fn main() {
                 }
                 let kind = request.method.as_str().to_string();
                 let at = std::time::Instant::now();
-                handle_request(&conn, &server, request);
+                let id = request.id.clone();
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    handle_request(&conn, &server, request)
+                }))
+                .is_err()
+                {
+                    eprintln!("bestowen: request {kind} panicked");
+                    let _ = conn.sender.send(
+                        Response::new_err(id, INTERNAL_ERROR, "internal error".to_string()).into(),
+                    );
+                }
                 if timing {
                     let e = spent.entry(kind).or_insert((0, 0.0));
                     e.0 += 1;
@@ -655,7 +674,13 @@ fn main() {
             Message::Notification(note) => {
                 let kind = note.method.as_str().to_string();
                 let at = std::time::Instant::now();
-                handle_notification(&conn, &mut server, note);
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    handle_notification(&conn, &mut server, note)
+                }))
+                .is_err()
+                {
+                    eprintln!("bestowen: notification {kind} panicked");
+                }
                 if timing {
                     let e = spent.entry(kind).or_insert((0, 0.0));
                     e.0 += 1;
@@ -804,8 +829,13 @@ fn handle_request(conn: &Connection, server: &Server, request: Request) {
     // workspace and takes longer than answering the request does, so doing it
     // first charged every navigation its latency to a diagnostics pass it did
     // not ask for. The diagnostics still arrive, one message later.
-    if should_publish {
-        server.publish_all(conn, &view);
+    if should_publish
+        && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            server.publish_all(conn, &view)
+        }))
+        .is_err()
+    {
+        eprintln!("bestowen: publishing diagnostics panicked");
     }
 }
 

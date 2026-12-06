@@ -140,7 +140,10 @@ where
             .collect();
         handles
             .into_iter()
-            .map(|h| h.join().expect("a per-file worker panicked"))
+            .map(|h| {
+                h.join()
+                    .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+            })
             .collect()
     });
 
