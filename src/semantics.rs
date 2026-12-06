@@ -409,7 +409,79 @@ fn read_def(def: &SyntaxNode<Bestowen>, lines: &LineIndex, src: &str) -> Vec<Def
 ///
 /// The features layer reads the same clause to answer "what arity is this
 /// definition written at", so the two cannot disagree about it.
+fn parenless_arity_range(clause: &SyntaxNode<Bestowen>) -> Option<(u32, u32)> {
+    let mut tokens = Vec::new();
+    let mut depth = 0i32;
+    for element in clause.descendants_with_tokens() {
+        if depth == 0 && matches!(element.kind(), SyntaxKind::Block | SyntaxKind::KeywordPair) {
+            break;
+        }
+        let Some(token) = element.into_token() else {
+            continue;
+        };
+        if token.kind().is_trivia() {
+            continue;
+        }
+        match token.kind() {
+            SyntaxKind::LParen if depth == 0 => return None,
+            SyntaxKind::When if depth == 0 => break,
+            SyntaxKind::LParen
+            | SyntaxKind::LBracket
+            | SyntaxKind::LCurly
+            | SyntaxKind::LBitstring => depth += 1,
+            SyntaxKind::RParen
+            | SyntaxKind::RBracket
+            | SyntaxKind::RCurly
+            | SyntaxKind::RBitstring => depth -= 1,
+            _ => {}
+        }
+        tokens.push(token);
+    }
+    let head = tokens.get(2..)?;
+    if head.is_empty() {
+        return Some((0, 0));
+    }
+    let mut end = head.len();
+    while end > 0 && head[end - 1].kind() == SyntaxKind::Comma {
+        end -= 1;
+    }
+    if end == 0 {
+        return Some((0, 0));
+    }
+    let mut depth = 0i32;
+    let mut commas = 0u32;
+    let mut defaults = 0u32;
+    let mut saw_parameter = false;
+    for token in &head[..end] {
+        match token.kind() {
+            SyntaxKind::LParen
+            | SyntaxKind::LBracket
+            | SyntaxKind::LCurly
+            | SyntaxKind::LBitstring => {
+                saw_parameter = true;
+                depth += 1;
+            }
+            SyntaxKind::RParen
+            | SyntaxKind::RBracket
+            | SyntaxKind::RCurly
+            | SyntaxKind::RBitstring => depth -= 1,
+            SyntaxKind::Comma if depth == 0 => commas += 1,
+            SyntaxKind::InMatch if depth == 0 => defaults += 1,
+            _ if depth == 0 => saw_parameter = true,
+            _ => {}
+        }
+    }
+    if !saw_parameter {
+        return Some((0, 0));
+    }
+    let written = commas + 1;
+    Some((written.saturating_sub(defaults), written))
+}
+
 pub(crate) fn arity_range(clause: &SyntaxNode<Bestowen>) -> (u32, u32) {
+    if let Some(range) = parenless_arity_range(clause) {
+        return range;
+    }
     let mut depth = 0i32;
     let mut commas = 0u32;
     let mut defaults = 0u32;
@@ -838,44 +910,47 @@ impl AliasTable {
         }
     }
 
-    /// Fully expand a short name to the module it finally refers to.
+    /// Fully expand a short name through every alias in its head chain.
     ///
-    /// `alias Foo.Bar` then `alias Bar.Baz` makes `Baz` mean `Foo.Bar.Baz`,
-    /// so expansion follows the chain.
-    ///
-    /// **A cycle is not representable here, and that is worth stating rather
-    /// than defending against.** An alias's short name is a single segment, so
-    /// `binding` only ever matches one. The first expansion either resolves
-    /// immediately or produces a dotted name, and a dotted name can never
-    /// match a single-segment short again. The iteration bound below is
-    /// therefore not guarding against a known cycle; it is the thing that
-    /// makes termination unconditional, which is what roadmap 2.8 asks for.
+    /// The bound is load-bearing: a target ending in '.' leaves a single
+    /// segment that can bind again, so the chain is not structurally acyclic.
     pub fn resolve(&self, short: &str) -> Resolution {
-        let mut current = short.to_string();
+        self.resolve_bounded(short, short, MAX_ALIAS_EXPANSION)
+    }
 
-        for _ in 0..MAX_ALIAS_EXPANSION {
-            let Some(entry) = self.binding(&current) else {
-                return Resolution::Resolved(current);
-            };
-            let (head, tail) = match entry.target.split_once('.') {
-                Some(parts) => parts,
-                None => return Resolution::Resolved(entry.target.clone()),
-            };
-
-            // Only the head can be rewritten; the tail is written literally.
-            let resolved_head = match self.binding(head) {
-                Some(next) => next.target.clone(),
-                None => return Resolution::Resolved(entry.target.clone()),
-            };
-            current = if tail.is_empty() {
-                resolved_head
-            } else {
-                format!("{resolved_head}.{tail}")
+    fn resolve_bounded(&self, current: &str, original: &str, budget: usize) -> Resolution {
+        if budget == 0 {
+            return Resolution::TooDeep {
+                name: original.to_string(),
             };
         }
-
-        Resolution::TooDeep {
-            name: short.to_string(),
+        let Some(entry) = self.binding(current) else {
+            return Resolution::Resolved(current.to_string());
+        };
+        let Some((head, tail)) = entry.target.split_once('.') else {
+            return Resolution::Resolved(entry.target.clone());
+        };
+        let remaining = budget - 1;
+        let resolved_head = match self.resolve_bounded(head, original, remaining) {
+            Resolution::Resolved(name) if name == head => {
+                return Resolution::Resolved(entry.target.clone())
+            }
+            Resolution::Resolved(name) => name,
+            Resolution::TooDeep { .. } => {
+                return Resolution::TooDeep {
+                    name: original.to_string(),
+                }
+            }
+        };
+        let expanded = if tail.is_empty() {
+            resolved_head
+        } else {
+            format!("{resolved_head}.{tail}")
+        };
+        if tail.is_empty() {
+            self.resolve_bounded(&expanded, original, remaining)
+        } else {
+            Resolution::Resolved(expanded)
         }
     }
 }
@@ -1021,6 +1096,8 @@ pub struct ImportEdge {
     pub kind: DirectiveKind,
     pub target: String,
     pub line: u32,
+    pub only: Option<Vec<(String, u32)>>,
+    pub except: Option<Vec<(String, u32)>>,
 }
 
 impl ImportEdge {
@@ -1033,11 +1110,62 @@ impl ImportEdge {
             DirectiveKind::Import | DirectiveKind::Require | DirectiveKind::Use
         )
     }
+
+    pub fn allows(&self, name: &str, arity: u32) -> bool {
+        if self
+            .only
+            .as_ref()
+            .is_some_and(|names| !names.iter().any(|(n, a)| n == name && *a == arity))
+        {
+            return false;
+        }
+        !self
+            .except
+            .as_ref()
+            .is_some_and(|names| names.iter().any(|(n, a)| n == name && *a == arity))
+    }
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct ImportGraph {
     pub edges: Vec<ImportEdge>,
+}
+
+type ImportRestrictions = (Option<Vec<(String, u32)>>, Option<Vec<(String, u32)>>);
+
+fn import_restrictions(options: &str) -> ImportRestrictions {
+    fn names(options: &str, key: &str) -> Option<Vec<(String, u32)>> {
+        let mut depth = 0i32;
+        let mut previous = ' ';
+        for (i, ch) in options.char_indices() {
+            match ch {
+                '[' => depth += 1,
+                ']' => depth -= 1,
+                _ => {}
+            }
+            if depth == 0
+                && options[i..].starts_with(key)
+                && (previous.is_whitespace() || previous == ',')
+            {
+                let rest = &options[i + key.len()..];
+                let open = rest.find('[')?;
+                let close = rest[open + 1..].find(']')? + open + 1;
+                return Some(
+                    rest[open + 1..close]
+                        .split(',')
+                        .filter_map(|entry| {
+                            let (name, arity) = entry.trim().split_once(':')?;
+                            let arity = arity.trim().parse().ok()?;
+                            Some((name.trim().to_string(), arity))
+                        })
+                        .collect(),
+                );
+            }
+            previous = ch;
+        }
+        None
+    }
+    (names(options, "only:"), names(options, "except:"))
 }
 
 impl ImportGraph {
@@ -1054,10 +1182,17 @@ impl ImportGraph {
                 if owned.as_deref() != Some(module.name.as_str()) {
                     continue;
                 }
+                let (only, except) = if directive.kind == DirectiveKind::Import {
+                    import_restrictions(&directive.options)
+                } else {
+                    (None, None)
+                };
                 edges.push(ImportEdge {
                     from: module.name.clone(),
                     kind: directive.kind,
                     target: directive.target.clone(),
+                    only,
+                    except,
                     line: directive.line,
                 });
             }
@@ -1322,6 +1457,17 @@ mod tests {
             ),
             [1, 2],
             "the comma inside g(x, y) belongs to g, not to f"
+        );
+    }
+    #[test]
+    fn a_parenless_def_head_counts_its_top_level_parameters() {
+        assert_eq!(
+            arities_of("defmodule A do\n  def f a, b do\n    a\n  end\nend\n", "f"),
+            [2]
+        );
+        assert_eq!(
+            arities_of("defmodule A do\n  def f a, b, do: a\nend\n", "f"),
+            [2]
         );
     }
 
