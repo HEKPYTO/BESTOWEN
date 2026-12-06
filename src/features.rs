@@ -1721,7 +1721,7 @@ pub struct FileIndexes {
 type FileSet = std::collections::BTreeSet<usize>;
 
 /// Every `(module, name, arity)` one file declares.
-fn definitions_of(index: &crate::semantics::ModuleIndex) -> Vec<(String, String, u32)> {
+pub fn definitions_of(index: &crate::semantics::ModuleIndex) -> Vec<(String, String, u32)> {
     let mut out = Vec::new();
     for module in &index.modules {
         for def in &module.defs {
