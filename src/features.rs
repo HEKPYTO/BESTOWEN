@@ -610,24 +610,35 @@ pub fn owns_module(index: &ModuleIndex, module: &str) -> bool {
     index.declares(module)
 }
 
-/// The offset of every token that sits inside an attribute.
+/// The offset of every token that sits inside a typespec attribute.
 ///
-/// An attribute's value is not a call. `@masks (for sq <- 0..63 do ... end)`
-/// was reported as a bare call to `castling_masks/1`, and `@spec
-/// open_v2(V2.t())` as a call to `t/0` -- so the index held callers that do
-/// not exist, and `references` reported a spec mention as a use of the
-/// function.
+/// A typespec body is type syntax, not a call: `@spec open_v2(V2.t())` was
+/// reported as a call to `t/0`, so the index held callers that do not exist
+/// and `references` reported a spec mention as a use of the function.
+/// Other attribute values run at compile time, so a qualified call in one
+/// is a real call site.
 ///
-/// Both scans that read call sites use this one filter. They did not agree
-/// before: this one read every attribute this way, and the other read only
-/// the typespecs, so the same attribute was a call site for one scan and not
-/// for the other, and the CLI and the server answered differently about the
-/// same line.
+/// Both scans that read call sites use this one filter, so they cannot
+/// disagree about the same attribute.
 fn attribute_tokens(
     tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
 ) -> std::collections::HashSet<u32> {
     tree.descendants()
         .filter(|n| n.kind() == SyntaxKind::Attribute)
+        .filter(|n| {
+            let mut tokens = n
+                .children_with_tokens()
+                .filter_map(|c| c.into_token())
+                .filter(|t| !t.kind().is_trivia());
+            let at_is_at = tokens.next().is_some_and(|t| t.kind() == SyntaxKind::At);
+            at_is_at
+                && tokens.next().is_some_and(|t| {
+                    matches!(
+                        t.text(),
+                        "spec" | "type" | "typep" | "opaque" | "callback" | "macrocallback"
+                    )
+                })
+        })
         .flat_map(|n| n.descendants_with_tokens())
         .filter_map(|c| c.into_token())
         .map(|t| u32::from(t.text_range().start()))
@@ -660,13 +671,13 @@ pub fn call_sites(
     // `references` would report a spec mention as a use of the function. 362 of
     // the 11,136 call sites on this corpus sat inside an attribute, nearly all
     // of them spec types.
-    let in_attribute = attribute_tokens(tree);
+    let in_typespec_attribute = attribute_tokens(tree);
 
     for (i, token) in tokens.iter().enumerate() {
         if token.kind() != SyntaxKind::Identifier || name.is_some_and(|want| token.text() != want) {
             continue;
         }
-        if in_attribute.contains(&u32::from(token.text_range().start())) {
+        if in_typespec_attribute.contains(&u32::from(token.text_range().start())) {
             continue;
         }
         // A definition is not a reference to itself.
@@ -1385,8 +1396,8 @@ fn nearest_module(index: &ModuleIndex, offset: TextRange) -> Option<String> {
 /// Changing one and not the other is how the CLI and the server came to answer
 /// differently; keep the rules here stated rather than inferred.
 ///
-/// The one rule they share is `attribute_tokens`: a token inside an attribute
-/// is not a call site for either scan.
+/// The one rule they share is `attribute_tokens`: a token inside a typespec
+/// attribute is not a call site for either scan.
 fn all_call_sites(tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>) -> Vec<CallSite> {
     let mut out = Vec::new();
     let tokens: Vec<_> = tree
@@ -1394,13 +1405,13 @@ fn all_call_sites(tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>) -> Ve
         .filter_map(|c| c.into_token())
         .filter(|t| !t.kind().is_trivia())
         .collect();
-    let in_attribute = attribute_tokens(tree);
+    let in_typespec_attribute = attribute_tokens(tree);
 
     for (i, token) in tokens.iter().enumerate() {
         if token.kind() != SyntaxKind::Identifier {
             continue;
         }
-        if in_attribute.contains(&u32::from(token.text_range().start())) {
+        if in_typespec_attribute.contains(&u32::from(token.text_range().start())) {
             continue;
         }
         let qualifier = if i >= 2
@@ -2597,26 +2608,45 @@ mod tests {
 
     /// The two call site scans must agree about what sits inside an attribute.
     ///
-    /// One scan read every token inside an attribute as not a call. The other
-    /// read only the typespec attributes that way, so a qualified call inside
-    /// any other attribute was a call for one scan and not for the other: the
-    /// same attribute was counted twice, or not at all, depending on which
-    /// scan asked. The CLI and the server then answered differently about the
-    /// same line of the same file.
+    /// A qualified call in a non-typespec attribute is a real call site for
+    /// both scans. Reading every attribute as not a call dropped it from
+    /// both.
     #[test]
     fn the_two_scans_agree_about_a_call_inside_an_attribute() {
         let src = "defmodule A do\n  @masks Helper.build()\n  def go, do: Helper.build()\nend\n";
         let tree = tree_of(src);
         assert_eq!(
             call_sites(&tree, Some("build"), None).len(),
-            1,
-            "the call inside the attribute is not a call site"
+            2,
+            "the call inside the attribute is a call site"
         );
         assert_eq!(
             all_call_sites(&tree).len(),
-            1,
+            2,
             "the diagnostics scan sees the same call sites the navigation scan does"
         );
+    }
+
+    #[test]
+    fn a_call_inside_a_non_typespec_attribute_is_indexed() {
+        let lib = "defmodule NimbleOptions do\n  def new!(opts), do: opts\nend\n";
+        let caller = "defmodule A do\n  @compile_time_wrapper NimbleOptions.new!(an_option: [])\n  def go, do: :ok\nend\n";
+        let files = vec![
+            ("lib.ex".to_string(), lib.to_string(), tree_of(lib)),
+            ("test.exs".to_string(), caller.to_string(), tree_of(caller)),
+        ];
+        let tree = &files[1].2;
+        let sites = call_sites(tree, Some("new!"), None);
+        assert_eq!(sites.len(), 1, "the attribute call is a call site");
+        assert_eq!(sites[0].qualifier.as_deref(), Some("NimbleOptions"));
+        assert_eq!(sites[0].arity, 1);
+        let refs = ReferenceIndex::build(&files).references("NimbleOptions", "new!", 1);
+        assert_eq!(
+            refs.len(),
+            1,
+            "the attribute call is indexed as a reference"
+        );
+        assert_eq!(refs[0].location.file, "test.exs");
     }
 
     /// The same agreement, for a type reference inside a spec.
