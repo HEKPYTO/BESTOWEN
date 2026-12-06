@@ -433,8 +433,10 @@ fn bare_owner(
         .iter()
         .rev()
         .find(|e| {
-            matches!(e.kind, crate::semantics::DirectiveKind::Import)
-                && e.allows(name, arity)
+            matches!(
+                e.kind,
+                crate::semantics::DirectiveKind::Import | crate::semantics::DirectiveKind::Use
+            ) && e.allows(name, arity)
                 && defines.defines(&e.target, name, arity)
         })
         .map(|e| e.target.clone())
@@ -2432,6 +2434,26 @@ mod tests {
             Some(("Helper".to_string(), "shared".to_string(), 1)),
             "a bare call with no local definition resolves through the import"
         );
+    }
+    #[test]
+    fn a_bare_call_falls_through_to_a_use_imported_macro() {
+        let helper = "defmodule Helper do\n  defmacro shared(x), do: x\nend\n";
+        let caller = "defmodule Caller do\n  use Helper\n  def go(x), do: shared(x)\nend\n";
+        let files = vec![
+            ("helper.ex".to_string(), helper.to_string(), tree_of(helper)),
+            ("caller.ex".to_string(), caller.to_string(), tree_of(caller)),
+        ];
+        let tree = &files[1].2;
+        let offset = caller.find("shared").unwrap() as u32;
+        let site = site_under(tree, offset).expect("a call site");
+        let pre = FileIndexes::build(&files);
+        assert_eq!(
+            Resolver::with_indexes(&files, &pre).target(tree, &site),
+            Some(("Helper".to_string(), "shared".to_string(), 1)),
+            "a bare macro call resolves through use"
+        );
+        let refs = ReferenceIndex::build(&files).references("Helper", "shared", 1);
+        assert_eq!(refs.len(), 1);
     }
     #[test]
     fn a_variable_dot_call_is_not_a_bare_call_to_a_local_function() {

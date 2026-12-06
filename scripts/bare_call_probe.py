@@ -162,7 +162,11 @@ def main() -> int:
           "params": {"rootUri": root.as_uri(), "capabilities": {}}})
     send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
 
+    opened = set()
     for path, i, col, _name, _a in wanted:
+        if path in opened:
+            continue
+        opened.add(path)
         send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
             "textDocument": {"uri": path.as_uri(), "languageId": "elixir",
                              "version": 1,
@@ -172,7 +176,7 @@ def main() -> int:
               "params": {"textDocument": {"uri": path.as_uri()},
                          "position": {"line": i, "character": col}}})
 
-    deadline = time.time() + 180
+    deadline = time.time() + 600
     while len(replies) < len(wanted) + 1 and time.time() < deadline:
         time.sleep(0.01)
     time.sleep(0.3)
@@ -304,9 +308,10 @@ def main() -> int:
     # site in a file that was never opened cannot be attributed and comes back
     # missing. Opening only the sampled files made this look like a recall gap
     # when it was a harness. Open everything first, then ask.
-    opened = set()
     for path in sorted(set(root.rglob("*.ex")) | set(root.rglob("*.exs"))):
         if any(pp.startswith(".") or pp in SKIP for pp in path.parts):
+            continue
+        if path in opened:
             continue
         opened.add(path)
         send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
@@ -342,13 +347,13 @@ def main() -> int:
     # recall failure and is not one -- so a timeout is stated as a timeout, with
     # the deadline and the shortfall, and never folded into the miss count.
     expected = len(probe_n) + len(wanted) + 1
-    deadline2 = time.time() + 180
+    deadline2 = time.time() + 600
     while len(replies) < expected and time.time() < deadline2:
         time.sleep(0.01)
-    waited = 180 - max(0.0, deadline2 - time.time())
+    waited = 600 - max(0.0, deadline2 - time.time())
     short = expected - len(replies)
     if short > 0:
-        print(f"  TIMED OUT after {waited:.0f}s of a 180s deadline: "
+        print(f"  TIMED OUT after {waited:.0f}s of a 600s deadline: "
               f"{len(replies)} of {expected} replies arrived, {short} missing")
     time.sleep(0.3)
     proc.kill()
@@ -408,14 +413,24 @@ def main() -> int:
         members = multi[key]
         by_line = {}
         for _n2, q, i, c, _a2 in members:
-            by_line.setdefault(i, []).append(c)
-        shared = [cols for cols in by_line.values() if len(cols) > 1]
+            by_line.setdefault((q.as_posix(), i), []).append(c)
+        shared = [(file, cols) for (file, _line), cols in by_line.items() if len(cols) > 1]
         if not shared:
             continue
         same_line_checked += 1
         result = (replies.get(5000 + n) or {}).get("result") or []
-        cols = {(r.get("range") or r).get("start", {}).get("character") for r in result}
-        same_line_distinct += 1 if len(cols & set(shared[0])) > 1 else 0
+        distinct = False
+        for file, cols in shared:
+            seen = {
+                (r.get("range") or r).get("start", {}).get("character")
+                for r in result
+                if pathlib.Path((r.get("uri") or r.get("targetUri") or "").replace("file://", "")).as_posix()
+                == file
+            }
+            if len(seen & set(cols)) > 1:
+                distinct = True
+                break
+        same_line_distinct += 1 if distinct else 0
     if same_line_checked and same_line_distinct < same_line_checked:
         print(f"  control FAILED: a group sharing one line returned a single "
               f"merged range ({same_line_distinct}/{same_line_checked}) -- the "

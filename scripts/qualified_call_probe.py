@@ -133,7 +133,11 @@ def main() -> int:
     send({"jsonrpc": "2.0", "id": 1, "method": "initialize",
           "params": {"rootUri": root.as_uri(), "capabilities": {}}})
     send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
+    opened = set()
     for path, i, _c, _n, _q, _a in wanted:
+        if path in opened:
+            continue
+        opened.add(path)
         send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
             "textDocument": {"uri": path.as_uri(), "languageId": "elixir",
                              "version": 1,
@@ -144,7 +148,7 @@ def main() -> int:
                          "position": {"line": i, "character": col}}})
 
     expected = len(wanted) + 1
-    deadline = time.time() + 180
+    deadline = time.time() + 600
     while len(replies) < expected and time.time() < deadline:
         time.sleep(0.01)
     short = expected - len(replies)
@@ -283,7 +287,7 @@ def main() -> int:
                          "context": {"includeDeclaration": False}}})
     if probes:
         want = len(probes) + len(wanted) + 1
-        dl = time.time() + 180
+        dl = time.time() + 600
         while len(replies) < want and time.time() < dl:
             time.sleep(0.01)
         time.sleep(0.3)
