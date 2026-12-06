@@ -1,174 +1,52 @@
 # `src/bin`
 
-The two binaries. Neither is a project dependency and neither is in the crate's
-public API; both are thin over `bestowen::` and `bestowen::features`.
+Two binaries, thin over `bestowen::` and `bestowen::features`. Neither is a library dependency.
 
-## `bestowen` — the LSP server
+## The LSP server
 
-`bestowen --stdio`, speaking LSP 3.17 over stdin and stdout.
+`bestowen` speaks LSP 3.17 over stdio.
 
 | Method | Answered by |
 |---|---|
-| `initialize`, `shutdown` | capability table; `referencesProvider`, `hoverProvider`, `documentSymbolProvider` |
+| `initialize`, `shutdown` | Capability table with `referencesProvider`, `hoverProvider` and `documentSymbolProvider` |
 | `textDocument/didOpen`, `didChange`, `didSave`, `didClose` | `Server` state, then `publishDiagnostics` |
-| `textDocument/references` | `features::references_at`: `features::reference_target`, then the `ReferenceIndex` the `View` holds, not a scan |
+| `textDocument/references` | `features::references_at`, then the `ReferenceIndex` in the `View` |
 | `textDocument/definition` | `features::goto_definition_in` |
-| `textDocument/hover` | `features::reference_target`, then the signature plus the first line of `@doc` |
+| `textDocument/hover` | `features::reference_target`, then the signature and the first line of `@doc` |
 | `textDocument/documentSymbol` | `features::document_symbols` |
 
-`references` and `hover` resolve a position through
-`features::reference_target`: a call site when the cursor is on one, a
-definition's own name otherwise. `textDocument/definition` stays call-site
-only and answers nothing on a definition's own name -- a goto asks where a
-call is defined, and a definition's name is not a call. That boundary is
-deliberate.
+`references` and `hover` resolve a position through `features::reference_target`. A call site resolves to its target. A definition's own name resolves to that definition. `definition` stays call-site only.
 
-The server answers `references` through `features::references_at`, the whole
-chain from a position to a result set. The differential harness answers
-through the same function, so the parity figure it prints is measured on the
-path a client runs.
+### Malformed requests
 
-### A malformed request gets the protocol's error
+A request the server cannot make sense of gets JSON-RPC error `-32600`. An unsupported method gets `-32601`. Neither returns a result. A broken handshake does not end the session.
 
-A request the server cannot make sense of -- no `textDocument.uri`, a uri
-that is not a `file://` one, a `position.character` that is a string, a line
-past the end of the file, `params` that is null -- is answered with
-JSON-RPC's invalid request error, `-32600`, and carries no result at all.
+### The view
 
-It used to be answered with `null`. A null result is a *valid* answer, so a
-client that sent something broken read "there is nothing there": a wrong
-answer, with no error in it. A method the server does not implement keeps
-its own error, `-32601`.
+A `View` holds the file snapshot, the `Workspace`, the per-file `ModuleIndex` set and the `ReferenceIndex`. It is built lazily on the first request after the file set changes.
 
-The handshake is refused the same way, and the server keeps serving: a broken
-client must not take the session down with it.
+Opening a file changes the file set, so the view is dropped. Editing a file leaves the set alone, so `fold_edit` applies the change on the next request. Diagnostics are rechecked for the edited file alone, guarded by a fingerprint over definitions and modules reached through `use`. If the fingerprint moves, the whole workspace is rechecked.
 
-### The cache, and when it is dropped
+A request reads the view and nothing else. Text, line indexes and import graphs come from the view, so an answer does not rebuild them per symbol or per result.
 
-A `View` holds the file snapshot, the `Workspace`, the per-file `ModuleIndex`
-set and the `ReferenceIndex`. It is built once, lazily, on the first request
-after the file set changes, and folded rather than rebuilt on an edit.
-
-Everything derived from it expires together, because the one way to be wrong
-here is to keep part of it:
-
-- **Opening a file** adds to the file set, so the view is dropped.
-- **Editing a file** leaves the set alone. The edit is recorded and folded in by
-  `fold_edit` on the next request.
-- **Diagnostics** are revalidated for the edited file alone, guarded by a
-  fingerprint over the workspace's definitions and `use`-derived modules. If that
-  moved, the whole workspace is re-checked, because then it genuinely might
-  have.
-
-Dropping the view on an edit was a 246 ms cost per keystroke. Not dropping it on
-an open left the index built from the first file to open for the rest of the
-session — a wrong answer delivered faster, which is worse.
-
-### What a request reads
-
-A request reads the view and nothing else. It used to read the database again:
-the file's text was copied out to answer a question that did not need it, the
-line index was built again for the file, and again for every symbol in the
-outline, and again for every location in the answer.
-
-The view holds the file's text, its line index and its import graph, and the
-request path reads them. The line index of a file is built once, with the
-file, and a reference hit is placed when the index is built rather than when
-it is asked for, so the cost of an answer no longer grows with the number of
-hits in it.
-
-### One bug worth remembering
-
-`didOpen` once called `view()` and discarded the result. One call per opened
-file is quadratic, and a project of 2,680 files did not answer within five
-minutes. The dead call is the kind a reader skips past.
-
-## `bestowen-cli` — one-shot commands
+## The batch CLI
 
 | Command | What it does |
 |---|---|
-| `bestowen-cli parse <file>` | The tree, as indented text, or the diagnostics |
-| `bestowen-cli index <dir>` | The module table; `--json` for the machine form |
-| `bestowen-cli check <dir>` | Every finding as SARIF 2.1.0, `--fail-on error` for CI |
-| `bestowen-cli references <dir> <file>:<line>:<char>` | Every call site of one function; `--json` for the machine form |
+| `bestowen-cli parse <file>` | The tree as indented text, or the diagnostics |
+| `bestowen-cli index <dir>` | The module table, with `--json` for the machine form |
+| `bestowen-cli check <dir>` | Every finding, SARIF by default, with `--json` and `--text` alternatives |
+| `bestowen-cli references <dir> <file>:<line>:<char>` | Every call site of one function, with `--json` for the machine form |
 | `bestowen-cli sites <dir>` | Every call site in the tree, one per line |
 
-Positions in both are **0-based** on line and column, and the column counts
-characters (UTF-16 code units), the unit the protocol speaks. `references` adds
-one before calling `LineIndex::offset_of`, so `<line>:<char>` is what `sites`
-prints and what either command accepts back.
+Positions are 0-based on line and column, and the column counts UTF-16 code units. Both binaries convert that unit to a byte offset once, at the protocol edge.
 
-The server speaks the same unit. A request's `character` arrives as a
-character count and is converted to the byte offset the engine works in at one
-place, `file_at`; every engine function takes a byte offset. The reply side
-counts the same way, so a multi-byte character before a position is counted
-once rather than twice.
+`references` accepts a call site or a definition name. Both go through `features::reference_target`, so the two binaries cannot disagree about the same file. `sites` is the call-site oracle for checkers. `index --json` is the population oracle, with hidden directories, `deps`, `_build` and `node_modules` excluded.
 
-`references` takes a position, and the position may name a call or a
-definition's own name. Both resolve to the function they name, through
-`features::reference_target` -- the same answer the server gives, so the two
-binaries cannot disagree about the same file.
+## The shared walk
 
-`sites` is the call-site oracle, the way `index` is the file-count oracle. It
-runs the same `features::call_sites` the features run, so a checker that wants
-to know what the engine considers a call should ask here rather than scan the
-text: `attr :name, :boolean` is not a call, `Mod.name(` is qualified, and a
-cons cell is not a pipe. One process covers a whole tree, where spawning
-`references` per candidate re-walked the corpus each time -- 91s against 8s over
-`private-workspace`'s engine.
-
-`index` is also the project's population oracle: `bestowen-cli index --json
-<root> | jq .files` reports how many files its own collector walked, with the
-exclusions (hidden directories, `deps`, `_build` and `node_modules`) applied.
-Any latency figure should be checked against it. A hand-written walk that
-skipped only `_build` and `deps` counted 2,680 files for a project whose source
-is 120, because it counted hidden tool directories as source.
-
-The files that did not parse are named in the same output, under
-`parse_errors`, with the fields `check` publishes: the file, the line and
-column, the severity and the parser's message. A file that does not parse
-contributes no modules to the table the same command prints, so the count
-alone did not say the table was short. `index` used to count those files and
-throw the count away, and `check` reported the same defect, so the two
-answered different questions about the same file.
-
-## The walk both binaries share
-
-Both binaries walk the same tree, so the walk is one function:
-`bestowen::collector::collect`. It used to be a copy in each binary, and each
-copy followed symbolic links with no memory of where it had been. A corpus
-holding a link back to its own parent was therefore walked over and over, and
-the walk only stopped when the path grew past the operating system's own
-limit.
-
-The rule now is one guard over the canonical path of every entry. A
-directory is entered only when its canonical path lies under the canonical
-root and has not been entered before. A file is read only when its canonical
-path has not been read before. So a link back to a parent ends the walk
-instead of the process, a link outside the root is not followed, and a link to
-a file is followed once, because a shared file linked into a project is
-ordinary.
-
-The links the walk refused are named. `bestowen-cli index --json` carries
-them under `refused`, each with the link and the reason, and both binaries
-print them on stderr.
+Both binaries call `bestowen::collector::collect`. The walk guards the canonical path of every entry. A directory is entered only when its canonical path lies under the root and has not been entered before. A file is read once. Links outside the root are not followed, and refused links are reported with their reasons.
 
 ## What `check` reports
 
-`check` reports two kinds of finding in one list, in the same shape to a
-consumer: what the semantic layer found, and the **parse errors** it found. A
-file that does not parse is a finding for that file, with the parser's own
-message, the line and column it was found at, and the severity `error`. In
-SARIF it carries the rule `parse-error`; the JSON and text forms carry the same
-fields as every other finding.
-
-It used to count the parse errors and throw the count away. The log then
-carried nothing for the broken file, and only the exit code said that
-something was wrong, so a file that does not parse looked exactly like a file
-with nothing wrong in it.
-
-The server reports the same parse errors, in its own shape: a
-`textDocument/publishDiagnostics` for the file that was opened or edited. The
-two are different instruments over different populations -- the CLI sweeps a
-whole tree once, the server publishes per file as the editor touches it -- so
-their counts are not compared with each other.
+`check` reports semantic findings and parse errors in one list. A file that does not parse becomes a finding at its own line and column, with the parser's message and severity `error`. SARIF carries the rule `parse-error`. The server publishes the same parse errors for a file the editor opens or edits.

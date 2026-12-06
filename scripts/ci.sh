@@ -43,9 +43,11 @@ cd "$(dirname "$0")/.." || exit 2
 # A caller can override it with BESTOWEN_CORPUS, but no private root is listed
 # here, so the gate never silently measures a private workspace.
 PUBLIC_CORPUS="${BESTOWEN_PUBLIC_CORPUS:-$HOME/<public_corpus>}"
+PUBLIC_ROOTS=()
 _roots=""
 for _repo in "$PUBLIC_CORPUS"/*/*; do
   [ -d "$_repo" ] || continue
+  PUBLIC_ROOTS+=("$_repo")
   _roots="${_roots:+$_roots:}$_repo"
 done
 if [ -z "$_roots" ]; then
@@ -239,11 +241,13 @@ fi
 step "public_corpus_check"    ./scripts/public_corpus_check.sh
 step "check_readme_claims --selftest" \
   python3 scripts/check_readme_claims.py --selftest
-if [ "${#ROOTS[@]}" -gt 0 ]; then
+# The claim checker compares the README with the full public corpus, not the
+# single feature-probe root that BESTOWEN_CORPUS may name.
+if [ "${#PUBLIC_ROOTS[@]}" -gt 0 ]; then
   step "check_readme_claims (public)" \
-    python3 scripts/check_readme_claims.py "$(IFS=:; echo "${ROOTS[*]}")"
+    python3 scripts/check_readme_claims.py "$(IFS=:; echo "${PUBLIC_ROOTS[*]}")"
 else
-  echo "  (README claims: no corpus roots on this machine, so no prose was compared -- skipping)"
+  echo "  (README claims: no roots under BESTOWEN_PUBLIC_CORPUS, so no figures were compared -- skipping)"
 fi
 
 # documentSymbol against the file's own text: the source declares exactly which

@@ -1,48 +1,29 @@
 # `examples`
 
-Run with `cargo run --release --example <name>`. Each one exists because a
-number this project publishes depends on it.
+Run with `cargo run --release --example <name>`. Each example exists to make a published figure reproducible.
 
 ## `sites`
 
-Pick `references` probe positions out of a corpus, reproducibly.
+Pick `references` probe positions out of a corpus.
 
 ```sh
 cargo run --release --example sites -- <root> --probes 20 --out sites.json
 cargo run --release --example sites -- <root> --probes 20 --unresolved 5
 ```
 
-The list is not hand-picked, because a hand-picked list measures the picker. It
-walks the trees Bestowen already builds, takes every call site that resolves to
-a definition inside the corpus, sorts by `(file, line, column)`, and samples
-every `step`-th one where `step = ceil(candidates / requested)`. Same corpus,
-same list, every run on every machine.
+The list is generated, not hand-picked. The example walks the trees Bestowen builds, takes call sites that resolve to a definition inside the corpus, sorts them by file, line and column, and samples at a fixed step. The same corpus and probe count give the same list.
 
-Calls that resolve to nothing in the corpus — `Enum.map`, `Logger.info`,
-anything from a dependency — are counted and printed, not silently dropped, so
-the number says how much of the corpus the probe set actually covers.
+Calls that resolve outside the corpus are counted and printed. They are not silently treated as misses.
 
-### Three filters, and why each exists
+### Filters
 
 | Filter | What it removes | Why |
 |---|---|---|
-| no parenthesis | calls written without one after the name | `capture.py`'s `check_position` accepts only a call whose parenthesis follows the name, and a call it rejects aborts the whole capture |
-| macro targets | calls to a `defmacro` / `defguard` | A macro call site yields no runtime reference. Probing one measures expansion |
-| shared `name/arity` | any probe whose target is defined in more than one module | `expert` attributes a reference by name and arity across *every* module. Probed on `Credo.Code.Module.aliases/1` it returned all 320 `aliases(` calls in the codebase — 307 of them unrelated functions |
+| No parenthesis | Calls without a parenthesis after the name | The recorded oracle accepts only a call whose parenthesis follows the name |
+| Macro targets | Calls to `defmacro` or `defguard` | A macro call site has no runtime reference |
+| Shared `name/arity` | Probes whose target is defined in more than one module | Name and arity alone cannot identify the target |
 
-The last two are a property of the corpus, decided before any answer is seen,
-and both print what they dropped:
-
-```
-private-workspace: candidates: 30 call site(s), 0 excluded as macros,
-          5 excluded as name/arity shared across modules
-example:   candidates: 17 call site(s), 0 excluded as macros,
-          0 excluded as name/arity shared across modules
-```
-
-On the Elixir standard library and Credo, measured before temporary files were
-cleared, the same filters left 3 probes from 34 candidates and 17 from 60. Those
-two are recorded in `docs/spec/testing.md` and cannot be re-run here.
+Each filter prints what it dropped. The filters run before any answer is seen.
 
 ### Output
 
@@ -52,21 +33,12 @@ two are recorded in `docs/spec/testing.md` and cannot be re-run here.
   "macro_sites": [ { "file": "...", "line": 3, "char": 20 } ] }
 ```
 
-Lines and columns are 0-based. `macro_sites` is not decoration: the differential
-reads it to keep macro-generated hits out of the parity figure, and a corpus run
-that omitted it scored every one of them as a miss.
+Positions are 0-based. `macro_sites` keeps macro-generated hits out of the comparison.
 
-## What consumes the output
+## Consumers
 
 | Consumer | Uses |
 |---|---|
-| `tests/differential.rs` | The fixture's committed `sites.json`, and any corpus captured against one |
-| `tests/differential/capture.py` | Drives the release server over these positions |
-| `scripts/measure_lsp.py` | `--sites` for the warm-query latency figure |
-
-## A trap in the position convention
-
-Positions in `sites.json` are 0-based, and so are the ones `expert` returns, so
-a direct comparison is valid. Positions *printed* by the tools are 1-based. A
-confusion of the two cost an afternoon once, when a lookup landed on a blank
-line and looked like a resolution bug that was not there.
+| `tests/differential.rs` | The committed `sites.json` or a captured corpus list |
+| `tests/differential/capture.py` | Drives the release server over those positions |
+| `scripts/measure_lsp.py` | `--sites` for warm-query latency |
