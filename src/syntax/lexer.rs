@@ -2099,4 +2099,17 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn a_sigil_heredoc_inside_a_hole_does_not_strand_resume_state() {
+        let src = ":\"#{~s\"\"\"a#{x}b\"\"\"}\" after";
+        let lexed = lex(src);
+        assert!(
+            lexed.diagnostics.is_empty(),
+            "unexpected diagnostics: {:?}",
+            lexed.diagnostics
+        );
+        assert_eq!(significant(src), [(0, Atom), (1, After), (2, Eof)]);
+        assert_eq!(lexed.text(0), ":\"#{~s\"\"\"a#{x}b\"\"\"}\"");
+        assert_eq!(lexed.text(1), "after");
+    }
 }
