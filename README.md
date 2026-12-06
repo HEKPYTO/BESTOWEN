@@ -45,7 +45,9 @@ All figures come from the local release evidence set, which is not part of this 
 | Call-site inventory | 140,030 bare call sites. 107,372 qualified call sites across the same 4,116 indexed files. | Public open-source Elixir repositories. Release host. Load and cache state not recorded. | Public corpus call-site scan |
 | LSP scale, elixir-ls | 1,004 files. First answer (references) 151 ms. Warm p95: references 2.30 ms, definition 2.38 ms, hover 2.41 ms, documentSymbol 2.26 ms. Edit plus query 3.10 ms. | Public elixir-ls repository. 8-core release host, load 4.10, OS page cache not dropped. | LSP scale run |
 | LSP scale, livebook | 440 files. First answer (references) 123 ms. Warm p95: references 1.55 ms, definition 2.34 ms, hover 2.40 ms, documentSymbol 3.05 ms. Edit plus query 1.63 ms. | Public livebook repository. 8-core release host, load 4.10, OS page cache not dropped. | LSP scale run |
-| Broken project | 1,004 of 1,004 files answered after one module was corrupted. | Copy of the public elixir-ls repository. Load 3.94 before the break and 3.70 after. Cache state not recorded. | Broken-project check |
+| Cold start comparison | Bestowen 87 ms vs expert 8,015 ms on elixir-ls; 164 ms vs 4,747 ms on livebook. | Same 30 probe positions, process launch to first answered request, every source opened, 3 cold starts per tool, expert engine cache present. Load 5.07 elixir-ls and 4.90 livebook. | Expert comparison |
+| Warm expert comparison | Elixir-ls, 97 fair probes: bestowen p50 24.62 ms, p95 29.96 ms; expert p50 24.79 ms, p95 46.04 ms. Livebook, 99 fair probes: bestowen p50 24.19 ms, p95 29.46 ms; expert p50 24.50 ms, p95 44.93 ms. | Fresh sites from the current binary; both tools returned a non-empty list on every probe; 5 repeats per probe; public open-source corpora; load 3.78 to 4.75; page cache not dropped. | Fair latency run |
+| Broken project | 1,004 of 1,004 files answered after one module was corrupted. First answer 149 ms; warm p95 1.28 to 1.93 ms by feature; edit plus query 3.21 ms. | Copy of the public elixir-ls repository. Load 3.39. Page cache warm. | Broken-project check |
 | Protocol robustness | 19 malformed inputs across the CLI and the server. 0 failures. | Synthetic inputs on the release host. Load and cache state not recorded. | Protocol robustness run |
 | Parser fuzz | 2,000 runs. 0 crashes. | Committed parser seeds on the release host. Load and cache state not recorded. | Parser fuzz run |
 | Fixture differential | 26 of 26 probes agree on the server path. | Committed fixture with a recorded oracle. Load 3.75. Oracle cache present. | Fixture differential run |
@@ -65,7 +67,18 @@ All figures come from the local release evidence set, which is not part of this 
 - The 26 of 26 figure uses a committed fixture with a recorded oracle. It is not a corpus-scale comparison.
 - Corpus-scale reference recall is 97.9%; 57 of 100 probe sets match exactly. The 95% probe-set bar is not met. The 46 misses are all local; none are extra.
 - Memory is measured for the LSP server on 1,004 files. No peak figure for a larger workspace is published.
-- No valid latency comparison against another language server was completed on a public corpus; the fair subset had 6 probes.
+- The expert comparison uses 97 fair elixir-ls probes and 99 fair livebook probes, both tools non-null on every probe. p50 is within shared-box noise, so no speedup is claimed; bestowen p95 is lower on both corpora.
+
+## Development
+
+```sh
+cargo test --all-targets
+cargo clippy --all-targets -- -D warnings
+cargo fmt --all -- --check
+scripts/ci.sh
+```
+
+`scripts/ci.sh` runs the local gate in the same order as CI. The pre-commit hook runs format and clippy only. Set it once per checkout with `git config core.hooksPath scripts/hooks`.
 
 ## Documentation
 
