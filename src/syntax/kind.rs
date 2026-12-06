@@ -157,14 +157,6 @@ pub enum SyntaxKind {
 
 use SyntaxKind::*;
 
-/// Every token kind, in discriminant order.
-///
-/// The parser indexes its lookahead table off this, and the `is_token` test
-/// below asserts the two stay consistent, so a kind inserted into the middle
-/// of the token range cannot silently escape the table.
-/// `InterpolationClose` is the `}` closing a hole opened by `#{` in a string
-/// literal. It is a token of its own rather than `RCurly` so a hole cannot be
-/// confused with the braces of a map or a block.
 pub const TOKENS: &[SyntaxKind] = &[
     Whitespace,
     Comment,

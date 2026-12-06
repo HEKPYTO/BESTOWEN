@@ -910,10 +910,6 @@ impl AliasTable {
         }
     }
 
-    /// Fully expand a short name through every alias in its head chain.
-    ///
-    /// The bound is load-bearing: a target ending in '.' leaves a single
-    /// segment that can bind again, so the chain is not structurally acyclic.
     pub fn resolve(&self, short: &str) -> Resolution {
         self.resolve_bounded(short, short, MAX_ALIAS_EXPANSION)
     }
