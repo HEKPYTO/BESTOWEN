@@ -280,6 +280,8 @@ impl Server {
     /// from the first file to open and stay that way for the session.
     fn set_opened(&mut self, path: &str, text: String) {
         self.set_text(path, text);
+        *self.view.borrow_mut() = None;
+        *self.pending_edit.borrow_mut() = None;
         self.unpublished.set(true);
     }
 
@@ -408,6 +410,12 @@ impl Server {
             *self.view.borrow_mut() = Some(slot);
             return false;
         };
+        let old_definitions = slot
+            .facts
+            .get(at)
+            .and_then(|(_, facts)| facts.index.as_ref())
+            .map(features::definitions_of)
+            .unwrap_or_default();
         // The facts hold the module index the file already has, so the index
         // is not computed a second time for the same tree.
         let facts = file_facts(&new_tree, &new_src);
@@ -415,11 +423,16 @@ impl Server {
             .index
             .as_ref()
             .expect("a file's facts carry its index");
+        let declarations_moved = old_definitions != features::definitions_of(index);
         slot.files[at] = (path.to_string(), new_src.clone(), new_tree.clone());
         slot.indexes.replace(at, index.clone(), &new_tree, &new_src);
-        slot.references.remove_file(path);
-        slot.references
-            .add_file(path, &new_src, &new_tree, index, &slot.indexes);
+        if declarations_moved {
+            slot.references = features::ReferenceIndex::build_with(&slot.files, &slot.indexes);
+        } else {
+            slot.references.remove_file(path);
+            slot.references
+                .add_file(path, &new_src, &new_tree, index, &slot.indexes);
+        }
         slot.facts[at] = (path.to_string(), facts);
         // Taken out rather than cloned: every entry holds a `ModuleIndex`, and
         // copying them all on each keystroke cost more than the workspace

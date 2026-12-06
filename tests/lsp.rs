@@ -741,3 +741,145 @@ fn reports_the_warm_path_after_a_one_character_edit() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn opening_a_file_after_a_request_makes_it_navigable() {
+    let root = fixture("opened");
+    let mut session = Session::start();
+    session.initialize(&root);
+
+    let caller = path_to_uri(&root.join("lib/caller.ex").to_string_lossy());
+    let before = session.request(
+        2,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": caller}}),
+    );
+    assert!(before["result"].is_array(), "the first request: {before}");
+
+    let opened = root.join("lib/newcomer.ex");
+    let text = "defmodule Newcomer do\n  alias Helper\n  def ping(v), do: Helper.walk(v)\nend\n";
+    std::fs::write(&opened, text).expect("writing newcomer.ex");
+    let uri = path_to_uri(&opened.to_string_lossy());
+    session.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {"uri": uri, "languageId": "elixir", "version": 1, "text": text},
+        }),
+    );
+
+    let definition = session.request(
+        3,
+        "textDocument/definition",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": {"line": 2, "character": 26},
+        }),
+    );
+    let helper = path_to_uri(&root.join("lib/helper.ex").to_string_lossy());
+    assert_eq!(
+        definition["result"]["uri"],
+        json!(helper),
+        "a file opened after the view was built must be navigable: {definition}"
+    );
+    session.request(4, "shutdown", json!(null));
+    session.notify("exit", json!(null));
+}
+
+#[test]
+fn renaming_a_definition_rebinds_other_files_references() {
+    let root = fixture("rename");
+    let helper = root.join("lib/helper.ex");
+    let caller = root.join("lib/caller.ex");
+    let helper_src = "defmodule Helper do\n  def retired(x), do: x\nend\n";
+    let caller_src = "defmodule Caller do\n  import Helper\n  def go(v), do: retired(v)\n  def h(v), do: run(v)\nend\n";
+    std::fs::write(&helper, helper_src).expect("writing helper.ex");
+    std::fs::write(&caller, caller_src).expect("writing caller.ex");
+
+    let mut session = Session::start();
+    session.initialize(&root);
+    let caller_uri = path_to_uri(&caller.to_string_lossy());
+    let helper_uri = path_to_uri(&helper.to_string_lossy());
+    let ask = |session: &mut Session, id, method: &str, line| {
+        let mut params = json!({
+            "textDocument": {"uri": caller_uri},
+            "position": {"line": line, "character": 17},
+        });
+        if method == "textDocument/references" {
+            params["context"] = json!({"includeDeclaration": false});
+        }
+        session.request(id, method, params)
+    };
+    let definition =
+        |session: &mut Session, id, line| ask(session, id, "textDocument/definition", line);
+    let references =
+        |session: &mut Session, id, line| ask(session, id, "textDocument/references", line);
+
+    let initial = definition(&mut session, 2, 2);
+    assert_eq!(initial["result"]["uri"], json!(helper_uri), "{initial}");
+    assert_eq!(
+        initial["result"]["range"]["start"]["line"],
+        json!(1),
+        "{initial}"
+    );
+    let initial_found = references(&mut session, 3, 2);
+    let initial_found = initial_found["result"]
+        .as_array()
+        .expect("a reference array");
+    assert_eq!(initial_found.len(), 1, "{initial_found:?}");
+    assert!(definition(&mut session, 4, 3)["result"].is_null());
+    assert!(references(&mut session, 5, 3)["result"].is_null());
+
+    session.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": helper_uri, "version": 2},
+            "contentChanges": [{"text": helper_src.replace("retired", "run")}],
+        }),
+    );
+
+    let stale_definition = definition(&mut session, 6, 2);
+    assert!(
+        stale_definition["result"].is_null(),
+        "a renamed definition must not answer under its old name: {stale_definition}"
+    );
+    let stale_references = references(&mut session, 7, 2);
+    assert!(
+        stale_references["result"].is_null(),
+        "a call whose target was renamed must not keep the old references: {stale_references}"
+    );
+    let rebound = definition(&mut session, 8, 3);
+    assert_eq!(rebound["result"]["uri"], json!(helper_uri), "{rebound}");
+    let rebound_found = references(&mut session, 9, 3);
+    let rebound_found = rebound_found["result"]
+        .as_array()
+        .expect("a reference array");
+    assert_eq!(
+        rebound_found.len(),
+        1,
+        "a call bound by the rename must be indexed: {rebound_found:?}"
+    );
+
+    session.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": caller_uri, "version": 2},
+            "contentChanges": [{"text": caller_src.replace("retired", "run")}],
+        }),
+    );
+
+    let final_definition = definition(&mut session, 10, 2);
+    assert_eq!(
+        final_definition["result"]["uri"],
+        json!(helper_uri),
+        "{final_definition}"
+    );
+    let found = references(&mut session, 11, 2);
+    let found = found["result"].as_array().expect("a reference array");
+    assert_eq!(
+        found.len(),
+        2,
+        "both calls must follow the renamed target: {found:?}"
+    );
+    session.request(12, "shutdown", json!(null));
+    session.notify("exit", json!(null));
+}
