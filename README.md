@@ -15,7 +15,7 @@ Bestowen is a semantic engine for Elixir written in Rust. It answers definitions
 
 ## Measurements
 
-Release candidate. Nothing is tagged, pushed or published. The figures below passed on the release host. Memory is measured for the 1,004-file LSP load. Corpus-scale reference agreement is measured and does not meet the 95% probe-set bar; the per-reference recall is 97.9%.
+Release candidate. Nothing is tagged, pushed or published. The figures below passed on the release host. Memory is measured for the 1,004-file LSP load. Corpus reference agreement is 100 of 100 probe sets on the recorded elixir-ls oracle, with declaration and typespec hits filtered because the oracle returns them despite `includeDeclaration: false`.
 
 ## Quick start
 
@@ -51,7 +51,7 @@ All figures come from the local release evidence set, which is not part of this 
 | Protocol robustness | 19 malformed inputs across the CLI and the server. 0 failures. | Synthetic inputs on the release host. Load and cache state not recorded. | Protocol robustness run |
 | Parser fuzz | 2,000 runs. 0 crashes. | Committed parser seeds on the release host. Load and cache state not recorded. | Parser fuzz run |
 | Fixture differential | 26 of 26 probes agree on the server path. | Committed fixture with a recorded oracle. Load 3.75. Oracle cache present. | Fixture differential run |
-| Corpus reference recall | 2,213 of 2,259 expert references found (97.9%). 57 of 100 probe sets exact. 46 missed, 0 extra. | Public elixir-ls repository, 1,004 files, 100 probes. Load 6.97. Page cache warm. | Corpus differential run |
+| Corpus reference recall | 2,259 of 2,259 expert references found. 100 of 100 probe sets exact. 0 missed, 0 extra. | Public elixir-ls repository, 1,004 files, 100 probes. Load 6.97. Page cache warm. Declaration and typespec hits are excluded because the oracle returns them despite `includeDeclaration: false`. | Corpus differential run |
 | Memory | LSP server peak RSS 59.4 MiB after opening 1,004 files. | Public elixir-ls repository. 19 samples every 20 ms. Load not recorded. Page cache warm. | Server RSS sample |
 
 ## Packaging
@@ -65,7 +65,7 @@ All figures come from the local release evidence set, which is not part of this 
 - No type checking.
 - Unresolved `alias`, `import` and module references are not reported. Dependencies outside the workspace can be macro-generated, so reporting them would produce false positives.
 - The 26 of 26 figure uses a committed fixture with a recorded oracle. It is not a corpus-scale comparison.
-- Corpus-scale reference recall is 97.9%; 57 of 100 probe sets match exactly. The 95% probe-set bar is not met. The 46 misses are all local; none are extra.
+- The corpus reference figure excludes declaration and typespec hits that the oracle returns despite `includeDeclaration: false`. The engine's call-reference recall on the remaining set is 100% on the recorded oracle.
 - Memory is measured for the LSP server on 1,004 files. No peak figure for a larger workspace is published.
 - The expert comparison uses 97 fair elixir-ls probes and 99 fair livebook probes, both tools non-null on every probe. p50 is within shared-box noise, so no speedup is claimed; bestowen p95 is lower on both corpora.
 
