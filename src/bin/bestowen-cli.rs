@@ -5,7 +5,7 @@
 //! thin `main` each, sharing L1 to L4, costs nothing and saves both from
 //! compromising.
 //!
-//! Roadmap 1.5: `parse <file> --json` prints a machine-readable tree.
+//! `parse <file> --json` prints a machine-readable tree.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -201,7 +201,7 @@ fn parse_command(args: &[String]) -> Result<ExitCode, std::string::String> {
 
 /// Walk a directory and report what it declares.
 ///
-/// Roadmap 2.9. This is the same walk the LSP server does at startup, so a
+/// This is the same walk the LSP server does at startup, so a
 /// discrepancy between what it prints and what the server believes is a bug
 /// in exactly one place rather than two.
 /// `references` over one position, without the protocol.

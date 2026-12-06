@@ -656,7 +656,7 @@ fn opening_broken_code_publishes_a_diagnostic() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// Roadmap 3.10: the warm path, measured against the real binary.
+/// The warm path, measured against the real binary.
 ///
 /// One character inserted into an already-open file, timed from the
 /// `didChange` being written to the matching `publishDiagnostics` arriving.
@@ -664,7 +664,7 @@ fn opening_broken_code_publishes_a_diagnostic() {
 /// serialise.
 ///
 /// **Printed, not asserted.** The bar is 50 ms and the machine that measures
-/// it decides whether it is meaningful; `spec/testing.md` says timings are
+/// it decides whether it is meaningful; the testing bar says timings are
 /// measured and published rather than gated. An assert here would fail on any
 /// loaded CI runner and teach everyone to ignore it.
 /// The product promise, end to end: a file that does not compile must still

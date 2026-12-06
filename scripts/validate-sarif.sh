@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Validate `bestowen-cli check` output against the published SARIF 2.1.0 schema.
 #
-# Roadmap 3.8's bar is "validates against the SARIF 2.1.0 schema". The Rust test
+# The release bar is "validates against the SARIF 2.1.0 schema". The Rust test
 # in tests/sarif.rs pins the invariants the schema requires so a regression
 # names itself without any tooling; this script is the stronger check, running
 # a real JSON Schema validator over a real corpus.

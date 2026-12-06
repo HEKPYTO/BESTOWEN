@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Time `bestowen` and `expert` over the same corpus and the same positions.
 
-Roadmap 5.5, `docs/spec/publication.md` Part 4. This is the LSP half of
+The release bar and the publication rules. This is the LSP half of
 `scripts/benchmark.sh`; the measurement is `tests/differential/capture.py`'s
 `Server`, imported rather than reimplemented, so both tools are driven by
 exactly the code the differential oracle was captured with.

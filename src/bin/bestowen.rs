@@ -6,7 +6,7 @@
 //! things and nothing else: turn JSON into a position, call a feature, turn
 //! the answer back into JSON.
 //!
-//! That split is what lets roadmap 3.9 drive the same feature functions
+//! That split is what lets the release bar drive the same feature functions
 //! headless against `expert` with an identical request sequence, and why a
 //! resolution bug shows up as a failing unit test rather than as a
 //! misbehaving editor.

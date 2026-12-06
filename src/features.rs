@@ -1,7 +1,7 @@
 //! L4, the features.
 //!
 //! Every function here is a **pure function over L3 queries**. Nothing holds
-//! mutable state. That is not a style preference: roadmap 3.9 requires driving
+//! mutable state. That is not a style preference: the feature bar requires driving
 //! these headless against a real `expert` subprocess with an identical
 //! request sequence, and a stateful feature cannot be driven twice the same
 //! way.
@@ -233,7 +233,7 @@ fn walk(
 }
 
 // ---------------------------------------------------------------------------
-// documentSymbol (roadmap 3.2)
+// documentSymbol
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -310,7 +310,7 @@ pub fn document_symbols(
 }
 
 // ---------------------------------------------------------------------------
-// references (roadmap 3.5)
+// references
 // ---------------------------------------------------------------------------
 
 /// One call site that resolves to a definition.
@@ -330,7 +330,7 @@ pub enum ReferenceKind {
 
 /// Find every reference to `module`'s `name/arity` across the workspace.
 ///
-/// Resolution is **symbolic** -- name and arity, as `architecture.md` § C3
+/// Resolution is **symbolic** -- name and arity, as the architecture bar
 /// requires. There is no points-to analysis and no types, because the
 /// alternatives were evaluated and rejected on the record.
 /// Every call site in the workspace, resolved to the definition it names.
@@ -338,7 +338,7 @@ pub enum ReferenceKind {
 /// The free scan answered one question by walking every file and every token
 /// in it, so a lookup cost a full-workspace scan: 98-185 ms on a real project,
 /// against a 50 ms bar, and the cost tracked how much resolution a tree needed
-/// rather than how many files it held. `architecture.md` C2 asks for the
+/// rather than how many files it held. The architecture bar asks for the
 /// opposite -- a fact derived once and re-derived only when an input changes --
 /// so resolution happens here, once, and a query is a hash lookup.
 pub struct ReferenceIndex {
@@ -826,7 +826,7 @@ fn arity_at(
 }
 
 // ---------------------------------------------------------------------------
-// hover (roadmap 3.6)
+// hover
 // ---------------------------------------------------------------------------
 
 /// What hover shows for a symbol.
@@ -874,7 +874,7 @@ fn first_doc_line(doc: &str) -> Option<String> {
 }
 
 // ---------------------------------------------------------------------------
-// diagnostics (roadmap 3.7)
+// diagnostics
 // ---------------------------------------------------------------------------
 
 /// Everything wrong with one file, in the order a client should show it.
@@ -1343,7 +1343,7 @@ pub fn semantic_diagnostics_for(
                         // the result. Saying "error" here would be a claim the
                         // tool cannot support, and a user would be right to
                         // stop believing it. This is the accuracy ceiling
-                        // `architecture.md` accepts rather than hides.
+                        // the architecture bar accepts rather than hides.
                         severity: Severity::Information,
                     },
                 ));
@@ -2014,7 +2014,7 @@ impl<'a> Resolver<'a> {
     ///
     /// The differential picker needs this: a macro call site produces no
     /// runtime reference, so `expert` answers `[]` for one. Probing those
-    /// measures macro expansion, which `docs/spec/testing.md` excludes from the
+    /// measures macro expansion, which the testing bar excludes from the
     /// headline on purpose.
     pub fn def_kind(
         &self,
@@ -2107,7 +2107,7 @@ fn tree_key(tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>) -> usize {
 }
 
 // ---------------------------------------------------------------------------
-// goto-definition (roadmap 3.3, 3.4)
+// goto-definition
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -3236,7 +3236,7 @@ mod tests {
     /// is a **policy choice, not a fact**. It was suspected of being a major
     /// contributor to the parity gap and that is **refuted**: disabling the
     /// import fallthrough in `candidate_modules` and re-scoring two corpora
-    /// where `expert` does answer changes nothing — `ecto/lib/ecto` stays at
+    /// where `expert` does answer changes nothing - `ecto/lib/ecto` stays at
     /// 46.2% (18 of 39) and `ecto/repo` stays at 71.4% (40 of 56). The
     /// divergence from `expert` is real and the behaviour stays, but it costs
     /// no parity this corpus can see.

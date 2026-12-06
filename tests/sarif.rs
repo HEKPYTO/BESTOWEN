@@ -1,4 +1,4 @@
-//! Roadmap 3.8: `check` emits SARIF 2.1.0.
+//! `check` emits SARIF 2.1.0.
 //!
 //! The bar is that the log *validates against the SARIF 2.1.0 schema*, not
 //! merely that it is JSON with the right keys. This test pins the invariants

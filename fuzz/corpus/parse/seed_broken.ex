@@ -1,5 +1,5 @@
 # Deliberately broken. Recovery is the product: these are the shapes
-# docs/spec/testing.md lists, so the fuzzer starts from the cases a human
+# the testing bar lists, so the fuzzer starts from the cases a human
 # would have had to invent.
 defmodule Seed.Broken do
   def f do

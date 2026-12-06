@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 #
 # Pre-commit gate: format and lint, nothing else. These are the same two
-# commands CONTRIBUTING.md documents and .github/workflows/ci.yml runs, so the
+# commands the project guidelines and .github/workflows/ci.yml document, so the
 # three cannot drift. No tests -- CI covers those.
 #
 # Install with:  git config core.hooksPath scripts/hooks

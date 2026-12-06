@@ -7,7 +7,7 @@ Reads `bestowen-cli index --json` for Bestowen's `(module, name, arity)` set and
 the tab-separated output of `scripts/extract_beam_defs.exs` for the compiler's,
 then reports the differences.
 
-This is the oracle roadmap 3.9 asks for, reached a different way. `expert` is
+This is the oracle the release bar asks for, reached a different way. `expert` is
 gone from this machine and cannot be rebuilt here; the compiler's `Dbgi` chunk
 records the same ground truth from a different implementation, and it is already
 on disk after an ordinary `mix compile`.
@@ -17,7 +17,7 @@ counted as failures:
 
 * **`use` injects functions.** `use GenServer` produces `child_spec/1`,
   `terminate/2`, `code_change/3`, and the module has no `def` for any of them.
-  `architecture.md` names macro expansion the accuracy ceiling, so not indexing
+  The architecture bar names macro expansion the accuracy ceiling, so not indexing
   them is the design, not a gap.
 * **Default arguments expand.** `def f(a \\ 1)` compiles to `f/0` *and* `f/1`.
   The index records every arity from the required count up to the written one,
@@ -47,7 +47,7 @@ import subprocess
 import sys
 
 # What `use GenServer` / `use Supervisor` / `use Agent` inject. None of these
-# has a `def` in the source; `architecture.md` names macro expansion the
+# has a `def` in the source; the architecture bar names macro expansion the
 # accuracy ceiling, so their absence from the index is the design.
 USE_INJECTED = {
     "child_spec", "code_change", "terminate", "handle_call", "handle_cast",

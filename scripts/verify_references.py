@@ -10,7 +10,7 @@ name with that arity. Nothing here consults the engine's own index, so a
 position it cannot justify is a real false positive rather than the same mistake
 counted twice.
 
-This is the half of roadmap 3.9 that does not need `expert`. The bar asks for
+This is the half of the release bar that does not need `expert`. The bar asks for
 agreement with that tool; what this measures is whether our answer is *true*,
 which is checkable from the corpus alone and is what a wrong oracle would hide.
 

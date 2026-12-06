@@ -4,7 +4,7 @@
 //! was *written*. It resolves nothing.**
 //!
 //! Collapsing recording into resolution makes invalidation wrong, and the
-//! incremental story collapses with it — silently. A separate `AliasTable`
+//! incremental story collapses with it, silently. A separate `AliasTable`
 //! and `ImportGraph` can be invalidated independently; one fused pass cannot.
 //! That is why they are separate stores and not one clever function.
 //!
@@ -813,7 +813,7 @@ fn group_clauses(index: &mut ModuleIndex) {
 }
 
 // ---------------------------------------------------------------------------
-// AliasTable (roadmap 2.3, and the cycle safety 2.8 asks for)
+// AliasTable (and the cycle safety the release bar asks for)
 // ---------------------------------------------------------------------------
 
 /// One `alias` directive, in the order it was written.
@@ -982,7 +982,7 @@ fn alias_short_name(directive: &Directive) -> Option<std::string::String> {
 }
 
 // ---------------------------------------------------------------------------
-// DefMap (roadmap 2.5)
+// DefMap
 // ---------------------------------------------------------------------------
 
 impl ModuleIndex {
@@ -993,7 +993,7 @@ impl ModuleIndex {
 
     /// Look up one definition by module, name and arity.
     ///
-    /// Roadmap 2.5 calls this the `DefMap`. It is deliberately a *view* over
+    /// This is the `DefMap`. It is deliberately a *view* over
     /// `ModuleIndex` rather than a second store: the index already groups by
     /// name and arity, so a parallel structure would depend on exactly the
     /// same inputs and would have to be invalidated by exactly the same
@@ -1032,7 +1032,7 @@ impl DefEntry {
 }
 
 // ---------------------------------------------------------------------------
-// StructIndex (roadmap 2.2) and ImportGraph (roadmap 2.4)
+// StructIndex and ImportGraph
 // ---------------------------------------------------------------------------
 
 /// Struct definitions across a workspace, keyed by module name.
@@ -1253,7 +1253,7 @@ fn dedup_preserving_order(items: &[String]) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
-// Workspace (roadmap 2.6, 2.7)
+// Workspace
 // ---------------------------------------------------------------------------
 
 /// One file's contribution to the workspace.
@@ -1852,7 +1852,7 @@ mod tests {
 
     #[test]
     fn a_self_referential_alias_terminates_rather_than_looping() {
-        // Roadmap 2.8 asks that an alias cycle resolve or report, never loop.
+        // An alias cycle must resolve or report, never loop.
         // With per-file single-segment short names a cycle cannot be
         // constructed at all; what can be checked is that the pathological
         // inputs terminate, which is the property a fuzzer depends on.
@@ -2052,7 +2052,7 @@ mod tests {
 
     #[test]
     fn mutually_recursive_modules_produce_an_answer_and_terminate() {
-        // Roadmap 2.6. Elixir protocols and behaviours routinely reference
+        // Elixir protocols and behaviours routinely reference
         // each other, so this is the normal case, not an edge case. What is
         // forbidden is a hang.
         let ws = workspace_of(&[
