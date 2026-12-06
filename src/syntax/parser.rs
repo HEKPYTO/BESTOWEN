@@ -1437,6 +1437,20 @@ impl<'a> Parser<'a> {
             p.bump(); // %
             if p.at(Alias) || p.at(Identifier) {
                 p.bump();
+            } else if p.at(Unary) && p.text() == "^" {
+                p.wrap(UnaryOp, |p| {
+                    p.bump();
+                    if p.at(Identifier) || p.at(Alias) {
+                        p.bump();
+                    }
+                });
+            } else if p.at(At) {
+                p.wrap(Attribute, |p| {
+                    p.bump();
+                    if p.at(Identifier) || p.at(Alias) {
+                        p.bump();
+                    }
+                });
             }
             if p.at(LCurly) {
                 p.bump();
@@ -1867,6 +1881,36 @@ mod tests {
                 .count(),
             0
         );
+    }
+    #[test]
+    fn dynamic_struct_names_parse_clean_and_lossless() {
+        for src in [
+            "defmodule M do\n  def f(%^struct_name{}), do: match?(%^struct_name{}, 1)\nend\n",
+            "defmodule M do\n  def inspect(%@for{redact: r} = error), do: r\nend\n",
+            "defmodule M do\n  def f(%Alias{a: 1}), do: :ok\nend\n",
+            "defmodule M do\n  def f(%{a: 1}), do: :ok\nend\n",
+        ] {
+            let parse = parse_str(src);
+            assert!(
+                parse.diagnostics.is_empty(),
+                "{src:?} {:?}",
+                parse.diagnostics
+            );
+            assert_eq!(parse.green.to_string(), src);
+        }
+        let count = |src: &str, kind| {
+            parse_str(src)
+                .syntax
+                .descendants()
+                .filter(|n| n.kind() == kind)
+                .count()
+        };
+        assert_eq!(count("%^struct_name{}\n", StructLiteral), 1);
+        assert_eq!(count("%^struct_name{}\n", UnaryOp), 1);
+        assert_eq!(count("%@for{}\n", StructLiteral), 1);
+        assert_eq!(count("%@for{}\n", Attribute), 1);
+        assert_eq!(count("%Alias{}\n", StructLiteral), 1);
+        assert_eq!(count("%{a: 1}\n", StructLiteral), 0);
     }
 
     #[test]
