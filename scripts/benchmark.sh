@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Bestowen against expert, on this machine, today.
 #
-# Roadmap 5.5 and docs/spec/publication.md Part 4. The script is the artifact:
+# The release bar and the publication rules. The script is the artifact:
 # the numbers in the README came out of it, and anyone can re-run it and get
 # their own.
 #
@@ -15,7 +15,7 @@
 #     meaningful next to the load it was taken under.
 #   * every corpus it was asked to measure, including the ones it could not
 #     read. A benchmark that quietly drops the corpus it loses on is the
-#     marketing kind publication.md Part 4 forbids.
+#     marketing kind the publication rules forbid.
 #   * cold and warm, separately and labelled. Cold is a fresh process; warm
 #     is the same server answering again. Averaging the two is how a
 #     cold-start number becomes a warm one.
@@ -84,7 +84,7 @@ die() { echo "benchmark.sh: $*" >&2; exit 2; }
 for binary in "$EXPERT" "$BESTOWEN" "$CLI"; do
     [ -x "$binary" ] || die "$binary is missing or not executable.
   A comparison against expert cannot be published without a baseline
-  (publication.md Part 4.4, Part 7). Install it as tests/differential/README.md
+  (the publication rules). Install it as tests/differential/README.md
   describes, or pass --expert PATH."
 done
 
@@ -172,7 +172,7 @@ index_stats() {
 
 # ------------------------------------------- bestowen-cli index (no expert)
 
-# The roadmap's <500 ms bar (2.7, 4.2) is a bestowen-cli bar and has no expert
+# The <500 ms release bar is a bestowen-cli bar and has no expert
 # counterpart: expert ships no batch indexer. Printed so it cannot be mistaken
 # for part of the comparison.
 echo "bestowen-cli index -- bestowen only, expert has no such command"
@@ -242,7 +242,7 @@ else
     fi
     # The parity figure is the harness's, not this script's: one definition of
     # a probe, one set of normalisations, in one place. It is known-red by
-    # design (roadmap 3.9), so a non-zero exit here is expected, not a failure
+    # design (the release bar), so a non-zero exit here is expected, not a failure
     # of this run; the exit status of the benchmark does not depend on it.
     # The path the figure was measured on is printed with it, so a published
     # number says where it came from.

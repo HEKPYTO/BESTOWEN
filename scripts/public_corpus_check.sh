@@ -20,7 +20,7 @@
 # would be red on day one and disabled within a week. Both bars are the counts
 # measured on 2026-10-05 and fail the moment either rises.
 #
-# See `docs/research/evidence/corpus-inventory.md`, "Second tier: public
+# See the corpus inventory, "Second tier: public
 # production Elixir", for the per-repo table and the construct families.
 
 set -uo pipefail

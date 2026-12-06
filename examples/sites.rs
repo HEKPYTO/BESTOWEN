@@ -222,7 +222,7 @@ fn main() {
                 }
             }
             // A macro call site yields no runtime reference: `expert` answers
-            // `[]` for one, and `docs/spec/testing.md` counts macro results
+            // `[]` for one, and the testing bar counts macro results
             // separately, never as failures. Probing one measures expansion, so
             // they are excluded from the reference probe set entirely.
             if let Some((m, n, a)) = &target {

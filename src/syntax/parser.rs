@@ -255,7 +255,7 @@ impl<'a> Parser<'a> {
     /// Keying on the parenthesis alone cannot tell them apart, and getting it
     /// wrong is silent in both directions: treating `defmodule ((( A do` as a
     /// call let a file that does not compile parse with no `ErrorNode` and no
-    /// diagnostic, which is exactly the silent recovery `spec/testing.md` says
+    /// diagnostic, which is exactly the silent recovery the testing bar says
     /// cannot happen. What follows the closing parenthesis decides it -- a module
     fn at_def(&self) -> bool {
         self.kind() == Identifier
@@ -698,7 +698,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `quote do ... end`. Opaque to L3: no definition may originate inside,
-    /// which is the accuracy ceiling the architecture documents.
+    /// which is the accuracy ceiling.
     fn parse_quote(&mut self) {
         self.wrap(Quote, |p| {
             p.bump(); // quote
@@ -1719,7 +1719,7 @@ mod tests {
         );
     }
 
-    /// The test that proves the product. From `spec/testing.md` Part 3,
+    /// The test that proves the product. From the testing bar,
     /// unchanged. All three assertions matter, and none may be weakened.
     #[test]
     fn parses_broken_code_without_panicking() {

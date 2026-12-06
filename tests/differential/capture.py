@@ -2,7 +2,7 @@
 """Capture the differential oracle: what `expert` and what `bestowen` answer
 to `textDocument/references` at every position in `sites.json`.
 
-`spec/testing.md` Part 4 asks for one script driving both servers with an
+The testing bar asks for one script driving both servers with an
 identical request sequence. This is that script. `expert` is the oracle;
 `bestowen`'s answers are recorded alongside so the test can check that the
 library call it makes is the same thing the server does.

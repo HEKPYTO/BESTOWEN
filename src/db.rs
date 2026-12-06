@@ -6,7 +6,7 @@
 //! the symptom would be a stale answer that looks correct. For a tool that
 //! overwrites editor navigation, that is worse than no answer at all.
 //!
-//! Granularity, from `architecture.md`:
+//! Granularity, from the architecture bar:
 //!
 //! | Level | Key | Why |
 //! |---|---|---|

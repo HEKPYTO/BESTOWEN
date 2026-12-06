@@ -248,7 +248,7 @@ def main() -> int:
             f"p95 {percentile(latencies, 0.95):.2f} ms  max {max(latencies):.2f} ms"
         )
 
-    # The bar in `architecture.md` is every feature on every file, not the one
+    # The architecture bar is every feature on every file, not the one
     # that was convenient to measure. `definition` and `hover` go through the
     # same position machinery and are worth knowing separately; `documentSymbol`
     # takes no position at all.

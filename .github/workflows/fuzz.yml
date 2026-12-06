@@ -1,8 +1,8 @@
 name: fuzz
 
-# Roadmap 4.1. One hour of fuzzing a night, never per push: a PR-triggered
+# One hour of fuzzing a night, never per push: a PR-triggered
 # run would spend the whole budget on the build. The bar is zero panics over
-# one hour -- see docs/spec/testing.md.
+# one hour -- see the testing bar.
 #
 # Deliberately not upload-artifact. A crash file is a slice of whatever the
 # fuzzer was chewing on, and the corpus is private. libFuzzer already prints

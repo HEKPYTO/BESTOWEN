@@ -1,4 +1,4 @@
-//! The kill gate (roadmap task 0.8), and the formal corpus sweep.
+//! The kill gate, and the formal corpus sweep.
 //!
 //! The corpus is real, third-party Elixir and is never committed. This test
 //! finds it through `BESTOWEN_CORPUS`, a colon-separated list of project
@@ -6,7 +6,7 @@
 //! passing vacuously, because a green run that checked nothing is worse than
 //! a red one.
 //!
-//! What it proves, per `spec/testing.md` Part 1:
+//! What it proves, per the testing bar:
 //!
 //! * every file yields a tree, including files with syntax errors
 //! * the tree reconstructs the source byte for byte
@@ -31,7 +31,7 @@ fn roots() -> Vec<PathBuf> {
         Err(_) => {
             // Falling back to the committed Elixir fixture rather than
             // returning empty. Returning empty made every corpus test `return`
-            // immediately, which `cargo test` reports as *passed* — so CI was
+            // immediately, which `cargo test` reports as *passed*, so CI was
             // green while parsing nothing at all, and the strongest property
             // the suite has was never exercised on a push. A test that cannot
             // run must be visible as not-run, never as passed.
@@ -399,7 +399,7 @@ fn parses_the_corpus_without_losing_a_byte() {
         silent_errors.is_empty(),
         "error nodes with no diagnostic are invisible to the user: {silent_errors:?}"
     );
-    // Roadmap 0.8 states the bar as a *rate*: "parse failures <= 5% of
+    // The release bar states it as a *rate*: "parse failures <= 5% of
     // distinct files". Asserting zero would claim more than the plan does and
     // would fail when the corpus widens to a project this parser cannot handle.
     let failure_rate = 100.0 * files_with_error_nodes.len() as f64 / files.len() as f64;
@@ -453,7 +453,7 @@ fn parses_the_corpus_without_losing_a_byte() {
 ///
 /// It is ignored rather than allowed to pass vacuously. Growing a synthetic
 /// fixture until it clears the bar would be worse than not running: the
-/// roadmap records that synthetic fixtures never find real parse failures, and
+/// record shows that synthetic fixtures never find real parse failures, and
 /// this test exists precisely to find them. Set `BESTOWEN_CORPUS` to real code
 /// and run it with `--ignored`.
 #[test]
@@ -565,10 +565,10 @@ fn survives_injected_syntax_errors_in_real_files() {
     // The gate runs this test alone, so without a line of its own its log reads
     // the same whether it walked 324 corpus files or the nine-file fixture.
     // Reported here rather than at collection time because `survived` and
-    // `broke` are the numbers roadmap 0.9 is about: five real files broken, and
+    // `broke` are the numbers the release bar is about: five real files broken, and
     // how many produced the ErrorNode the engine has to recover from.
     eprintln!(
-        "roadmap 0.9: walked {files} corpus file(s) across {roots} root(s); \
+        "injected-error sweep: walked {files} corpus file(s) across {roots} root(s); \
          injected into {survived}; {broke} produced an ErrorNode",
         files = files.len(),
         roots = roots.len(),
@@ -581,7 +581,7 @@ fn survives_injected_syntax_errors_in_real_files() {
     );
 }
 
-/// Roadmap task 0.10: the incremental bar, measured on the real corpus rather
+/// The incremental bar, measured on the real corpus rather
 /// than a synthetic fixture.
 ///
 /// The claim is not "the parser is fast". It is that **an edit costs one
@@ -650,13 +650,13 @@ fn a_no_op_edit_leaves_the_whole_corpus_cached() {
 
     let mb = total_bytes as f64 / 1_048_576.0;
     eprintln!(
-        "incremental: {} files, {mb:.2} MiB — cold {cold:?}, warm {warm:?}, \
+        "incremental: {} files, {mb:.2} MiB - cold {cold:?}, warm {warm:?}, \
          after one edit {after_edit:?}",
         inputs.len()
     );
     eprintln!(
         "  note: upper bound only. Timings on a loaded machine are not \
-         baselines; roadmap 2.7 and 3.10 need a quiet host and repeats."
+         baselines; timing bars need a quiet host and repeats."
     );
 
     // The property under test is *reuse*, and only the comparison against a
@@ -664,7 +664,7 @@ fn a_no_op_edit_leaves_the_whole_corpus_cached() {
     // same as the sweep. The absolute figure is printed above and not asserted
     // here, because a wall-clock bar measured inside a test that has just
     // parsed 1,646 files on a shared box fails about one run in three for
-    // reasons that have nothing to do with this code. Roadmap 3.10's 5 ms is
+    // reasons that have nothing to do with this code. The 5 ms warm-path bar is
     // measured deliberately by `scripts/benchmark.sh`, on a quiet host, with
     // repeats -- which is the only place a number like that means anything.
     assert!(
@@ -673,11 +673,11 @@ fn a_no_op_edit_leaves_the_whole_corpus_cached() {
     );
 }
 
-/// Roadmap 2.7: the workspace index, cold, over a real project.
+/// The workspace index, cold, over a real project.
 ///
-/// The number is printed, not asserted. Roadmap 2.7 writes a bar, but a
+/// The number is printed, not asserted. The release bar writes one, but a
 /// timing bar on a machine that is also running a build is not a measurement,
-/// and this box is frequently not quiet. `spec/testing.md` is explicit that
+/// and this box is frequently not quiet. The testing bar is explicit that
 /// performance is measured and published rather than gated; asserting here
 /// would bake one machine's noise into the suite and fail on any busy CI
 /// runner.
@@ -740,13 +740,13 @@ fn reports_the_cold_workspace_index() {
     );
 }
 
-/// Roadmap 3.7, reported rather than asserted.
+/// Reported rather than asserted.
 ///
 /// A linter that cries wolf gets switched off, so the number that matters
 /// here is not "did it find something" but "how much of what it found is
 /// real". This prints the total and a sample so that rate can be judged by
 /// reading, which is the only honest way to judge it before the differential
-/// harness in 3.9 exists to do it automatically.
+/// harness exists to do it automatically.
 #[test]
 fn reports_semantic_diagnostics() {
     use bestowen::features::semantic_diagnostics;
@@ -928,7 +928,7 @@ fn every_definition_in_the_source_is_indexed() {
         checked += 1;
 
         // Which lines are not code: a `@doc` heredoc is prose, and a `quote`
-        // body is opaque by design (roadmap 1.2). Both come from the tree the
+        // body is opaque by design. Both come from the tree the
         // parser just built, so the two cannot disagree. Hand-tracking `"""`
         // in the source text was the first version and it mis-tracked, which is
         // how a guard ends up passing for the wrong reason.

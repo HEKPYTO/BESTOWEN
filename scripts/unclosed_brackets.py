@@ -3,14 +3,14 @@
 
     scripts/unclosed_brackets.py
 
-`spec/testing.md` Part 3 requires that a recovery is never silent. The corpus
+The testing bar requires that a recovery is never silent. The corpus
 sweep checks that direction -- every file it found with errors had an `ErrorNode`
 -- and passes. This probes the other one: that broken input *produces* a
 diagnostic at all.
 
 Counts **diagnostics, not `ErrorNode`s**. An unclosed bracket at end of input
 consumes everything, so there is no token left to wrap and no node is created;
-a node-less report is still a report, and the spec forbids silence rather than
+a node-less report is still a report, and the testing bar forbids silence rather than
 requiring a node.
 """
 import pathlib

@@ -1,6 +1,6 @@
 # Pre-commit: lint and format only.
 #
-# Roadmap task 4.4, and the repo rule that a new project needs pre-commit hooks
+# The release bar, and the repo rule that a new project needs pre-commit hooks
 # limited to lint and format. Tests are deliberately absent: the suite runs in
 # `scripts/ci.sh` against the real corpus, which a pre-commit hook has no way to
 # provide. Running the corpus sweep on every save would make committing slower

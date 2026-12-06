@@ -4,7 +4,7 @@
 #   scripts/fetch_expert.sh            # download and warm its engine
 #   scripts/fetch_expert.sh --check    # report whether it is usable, change nothing
 #
-# `expert` is the reference this project is measured against (roadmap 3.9). It is
+# `expert` is the reference this project is measured against (the release bar). It is
 # not a dependency of the engine and nothing in `src/` imports it; it exists so
 # `tests/differential/` has something independent to compare against. The steps
 # are the ones in `tests/differential/README.md` -- this only saves typing them,

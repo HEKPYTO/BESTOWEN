@@ -1,4 +1,4 @@
-//! Attribute capture (roadmap 1.3).
+//! Attribute capture.
 //!
 //! `@moduledoc`, `@doc`, `@behaviour` and `@type` are the four the semantic
 //! layer needs on day one. This module only *reads what was written*: it

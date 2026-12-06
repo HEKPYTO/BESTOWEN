@@ -44,7 +44,7 @@ jobs:
       # parser works on real Elixir, not that it holds up on a project. The
       # 0.73%-error figure over 1,646 files, and the parser defects that came
       # out of it, came from running the corpus locally. See
-      # CONTRIBUTING.md for how, and docs/spec/testing.md for what it found.
+      # the project guidelines for how, and the testing bar for what it found.
       #
       # This comment once claimed the run "checks nothing". It was wrong in the
       # stricter direction than it sounds -- CI was parsing, and saying

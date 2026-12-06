@@ -1,6 +1,6 @@
-//! Differential harness against `expert` (roadmap task 3.9).
+//! Differential harness against `expert`.
 //!
-//! `spec/testing.md` Part 4: every claim we make has to survive comparison
+//! The testing bar: every claim we make has to survive comparison
 //! with the official Elixir language server. This test is the comparison. It
 //! reads `tests/differential/expert-oracle.json` -- what `expert` answered for
 //! an identical request sequence -- answers the same sequence through the
@@ -16,7 +16,7 @@
 //! One unit of agreement is one **probe**: a position in the fixture, asked
 //! about once. A probe agrees when our result set equals `expert`'s exactly,
 //! after removing macro-generated references from both sides. They come out of
-//! both because `architecture.md` records macro expansion as an accuracy
+//! both because the architecture bar records macro expansion as an accuracy
 //! ceiling: folding them in would describe an engine we do not ship, and
 //! dropping them silently would make the number too good. They are counted on
 //! their own row.
@@ -64,7 +64,7 @@ fn sites_path() -> String {
 const FIXTURE: &str = "tests/differential/fixture";
 const ORACLE: &str = "tests/differential/expert-oracle.json";
 const SITES: &str = "tests/differential/sites.json";
-/// The bar `docs/roadmap.md` task 3.9 and `spec/testing.md` Part 2 set.
+/// The bar set by the release bar and the testing bar.
 const BAR_PERCENT: f64 = 95.0;
 const CATEGORIES: [&str; 7] = [
     "local",
@@ -136,7 +136,7 @@ fn hits(value: Option<&Value>, root: &Path) -> Option<BTreeSet<Hit>> {
 
 /// Does this column sit inside a `#{}` hole on its line?
 ///
-/// `architecture.md` is silent about interpolation and the parser keeps a
+/// The architecture bar is silent about interpolation and the parser keeps a
 /// string as one opaque token, so a call inside `#{}` is invisible to every
 /// feature. It gets its own row rather than being filed under `local`.
 fn in_interpolation(source: &str, char: u32) -> bool {
@@ -294,7 +294,7 @@ fn category(root: &Path, macro_sites: &BTreeSet<Hit>, hit: &Hit) -> &'static str
 /// The text range of every `Quote` node in every file, keyed by path.
 ///
 /// The parser keeps a quoted body as one `Quote` node, so membership is a
-/// range lookup rather than a guess. `spec/testing.md` Part 4 puts these
+/// range lookup rather than a guess. The testing bar puts these
 /// results outside the headline by rule: they exist only after expansion.
 fn quote_ranges(files: &Workspace) -> BTreeMap<String, Vec<rowan::TextRange>> {
     files
@@ -659,7 +659,7 @@ fn references_parity_against_expert() {
     let spec_percent = 100.0 * spec_agree as f64 / spec_measured.max(1) as f64;
 
     println!(
-        "references parity vs expert {} (roadmap 3.9)",
+        "references parity vs expert {}",
         oracle["expert_version"].as_str().unwrap_or("?")
     );
     println!("  corpus: {}", root.display());
@@ -702,7 +702,7 @@ fn references_parity_against_expert() {
         );
     }
     println!(
-        "\nthe macro-generated row is excluded from the headline: architecture.md records\n  \
+        "\nthe macro-generated row is excluded from the headline: the architecture bar records\n  \
          macro expansion as an accuracy ceiling, so a disagreement about one of those is a \
          known gap,\n  not a parity failure."
     );
@@ -729,12 +729,12 @@ fn references_parity_against_expert() {
 
     // Both figures, and both must clear the bar. Keeping the full-set
     // assertion from before means the quote-body exclusion cannot be used to
-    // hide a real regression; adding the spec-defined one asserts the bar the
-    // way `spec/testing.md` actually words it.
+    // hide a real regression; adding the testing-bar one asserts the bar the
+    // way the testing bar actually words it.
     assert!(
         percent >= BAR_PERCENT,
         "references parity on the full result set is {percent:.1}% ({agree}/{measured}), below \
-         the {BAR_PERCENT}% bar in docs/roadmap.md task 3.9.\n{}",
+         the {BAR_PERCENT}% release bar.\n{}",
         disagree.join("\n")
     );
     assert!(
@@ -745,12 +745,12 @@ fn references_parity_against_expert() {
     );
 }
 
-/// Why the spec puts this probe outside the headline, or `None` if it counts.
+/// Why the testing bar puts this probe outside the headline, or `None` if it counts.
 ///
-/// `spec/testing.md` Part 4: agreement is measured "outside `quote`/`unquote`
+/// The testing bar: agreement is measured "outside `quote`/`unquote`
 /// bodies; macro bodies counted separately, never as failures". The exclusion
 /// is for probes that *cannot be answered at all* without macro expansion --
-/// which `architecture.md` records as an accuracy ceiling -- not for probes we
+/// which the architecture bar records as an accuracy ceiling -- not for probes we
 /// answer and merely disagree about. Every exclusion is named so the
 /// denominator can be audited rather than trusted.
 fn probe_class(
