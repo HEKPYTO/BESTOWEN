@@ -120,7 +120,7 @@ def _claim(readme, label, value, pattern):
 
 
 CLAIMS = [
-    ("public repositories", r"(\d+) public repositories"),
+    ("public repositories", r"(\d+)\s+public(?:\s+open-source)?\s+repositories"),
     ("collected", r"([\d,]+) collected files"),
     ("indexed", r"([\d,]+) indexed after hidden-directory exclusion"),
     ("library errors", r"(\d+) library parse errors"),
@@ -203,7 +203,7 @@ def _package_defects(readme):
 def _selftest():
     """Prove each check can still fail, without a corpus or a build."""
     failures = []
-    good = "19 public repositories. 4,157 collected files."
+    good = "19 public open-source repositories. 4,157 collected files."
     if _claim(good, "collected", 4157, r"([\d,]+) collected files")[1]:
         failures.append("selftest: a right figure was rejected")
     if not _claim(good, "collected", 4116, r"([\d,]+) collected files")[1]:
