@@ -589,6 +589,7 @@ fn bare_owner(
         .rev()
         .find(|e| {
             matches!(e.kind, crate::semantics::DirectiveKind::Import)
+                && e.allows(name, arity)
                 && defines.defines(&e.target, name, arity)
         })
         .map(|e| e.target.clone())
@@ -2182,7 +2183,10 @@ pub fn candidate_modules(
     if let Some(here) = crate::semantics::nearest_module_of(call.range, caller) {
         out.push(here.clone());
         for edge in imports.map(|g| g.imports_of(&here)).unwrap_or_default() {
-            if edge.is_binding() && !out.contains(&edge.target) {
+            if edge.is_binding()
+                && edge.allows(&call.name, call.arity)
+                && !out.contains(&edge.target)
+            {
                 out.push(edge.target.clone());
             }
         }

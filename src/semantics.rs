@@ -1021,6 +1021,8 @@ pub struct ImportEdge {
     pub kind: DirectiveKind,
     pub target: String,
     pub line: u32,
+    pub only: Option<Vec<(String, u32)>>,
+    pub except: Option<Vec<(String, u32)>>,
 }
 
 impl ImportEdge {
@@ -1033,11 +1035,43 @@ impl ImportEdge {
             DirectiveKind::Import | DirectiveKind::Require | DirectiveKind::Use
         )
     }
+
+    pub fn allows(&self, name: &str, arity: u32) -> bool {
+        if self
+            .only
+            .as_ref()
+            .is_some_and(|names| !names.iter().any(|(n, a)| n == name && *a == arity))
+        {
+            return false;
+        }
+        !self
+            .except
+            .as_ref()
+            .is_some_and(|names| names.iter().any(|(n, a)| n == name && *a == arity))
+    }
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct ImportGraph {
     pub edges: Vec<ImportEdge>,
+}
+
+fn import_restrictions(options: &str) -> (Option<Vec<(String, u32)>>, Option<Vec<(String, u32)>>) {
+    fn names(options: &str, key: &str) -> Option<Vec<(String, u32)>> {
+        let rest = &options[options.find(key)? + key.len()..];
+        let open = rest.find('[')?;
+        let close = rest[open + 1..].find(']')? + open + 1;
+        Some(
+            rest[open + 1..close]
+                .split(',')
+                .filter_map(|entry| {
+                    let (name, arity) = entry.trim().split_once(':')?;
+                    Some((name.trim().to_string(), arity.trim().parse().ok()?))
+                })
+                .collect(),
+        )
+    }
+    (names(options, "only:"), names(options, "except:"))
 }
 
 impl ImportGraph {
@@ -1054,10 +1088,17 @@ impl ImportGraph {
                 if owned.as_deref() != Some(module.name.as_str()) {
                     continue;
                 }
+                let (only, except) = if directive.kind == DirectiveKind::Import {
+                    import_restrictions(&directive.options)
+                } else {
+                    (None, None)
+                };
                 edges.push(ImportEdge {
                     from: module.name.clone(),
                     kind: directive.kind,
                     target: directive.target.clone(),
+                    only,
+                    except,
                     line: directive.line,
                 });
             }
