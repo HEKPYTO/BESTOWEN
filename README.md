@@ -25,7 +25,17 @@ From a Bestowen checkout:
 cargo build --release
 ```
 
-Start the server with `./target/release/bestowen --stdio`. It speaks LSP 3.17 over stdio and waits for messages. Put it on the editor PATH and point the editor at it. No extension is needed.
+Start the server with `./target/release/bestowen --stdio`. It speaks LSP 3.17 over stdio and waits for messages. Any LSP client that can launch a stdio server works; no extension is needed.
+
+Minimal Neovim client, with the absolute path to the built binary:
+
+```lua
+vim.lsp.start({
+  name = "bestowen",
+  cmd = { "/absolute/path/to/target/release/bestowen", "--stdio" },
+  root_dir = vim.fn.getcwd(),
+})
+```
 
 ```sh
 ./target/release/bestowen-cli index ./tests/differential/fixture --json
