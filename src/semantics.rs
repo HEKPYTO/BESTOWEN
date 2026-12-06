@@ -1575,7 +1575,7 @@ mod tests {
     /// dropped both.
     ///
     /// Grouped aliases are idiomatic: `example` uses `alias Fixture.{Board,
-    /// FEN, Move, MoveGen, Piece}`, and `<example_project>` uses `alias
+    /// FEN, Move, MoveGen, Piece}`, and `Example` uses `alias
     /// Example.Peer.{Connection, Controller, Metadata, Picker}`. With `B` and
     /// `C` missing from the table, every call through the group resolved against
     /// a module that does not exist -- and in a workspace that happened to hold

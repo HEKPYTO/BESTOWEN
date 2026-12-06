@@ -15,7 +15,7 @@
 //! carries the class, and the text tells the spelling apart.
 
 /// First discriminant reserved for nodes. Tokens are everything below this.
-pub const FIRST_NODE: u16 = 66;
+pub const FIRST_NODE: u16 = 65;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 #[repr(u16)]
 pub enum SyntaxKind {
@@ -108,9 +108,6 @@ pub enum SyntaxKind {
     RBitstring, // >>
     Percent,    // %
 
-    /// `#{` opening a hole inside a string literal. A token of its own so it
-    /// cannot be confused with the `LCurly` of a map or a block.
-    InterpolationOpen,
     /// `}` closing that hole.
     InterpolationClose,
 
@@ -165,12 +162,9 @@ use SyntaxKind::*;
 /// The parser indexes its lookahead table off this, and the `is_token` test
 /// below asserts the two stay consistent, so a kind inserted into the middle
 /// of the token range cannot silently escape the table.
-/// `InterpolationOpen` is `#{` opening a hole inside a string literal and
-/// `InterpolationClose` is the `}` closing it. They are tokens of their own
-/// rather than `LCurly`/`RCurly` so a hole cannot be confused with the braces of
-/// a map or a block. `InterpolationOpen` is currently unused: the lexer stops the
-/// string token *at* the `#{`, so the parser detects an opening hole by the
-/// token text rather than by a marker.
+/// `InterpolationClose` is the `}` closing a hole opened by `#{` in a string
+/// literal. It is a token of its own rather than `RCurly` so a hole cannot be
+/// confused with the braces of a map or a block.
 pub const TOKENS: &[SyntaxKind] = &[
     Whitespace,
     Comment,
@@ -234,7 +228,6 @@ pub const TOKENS: &[SyntaxKind] = &[
     LBitstring,
     RBitstring,
     Percent,
-    InterpolationOpen,
     InterpolationClose,
     Eof,
     Error,

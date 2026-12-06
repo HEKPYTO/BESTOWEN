@@ -29,13 +29,6 @@ pub struct SourceFile {
     pub text: Arc<str>,
 }
 
-/// A stable handle to a file by path, for the workspace layer. Interned so
-/// that two lookups of the same path are one value.
-#[salsa::interned]
-pub struct FileId {
-    pub path: Arc<str>,
-}
-
 /// The result of parsing one file.
 ///
 /// Only the green tree is stored. A `SyntaxNode` is a cursor over it and costs

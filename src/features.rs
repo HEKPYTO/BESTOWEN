@@ -3209,7 +3209,7 @@ mod tests {
     /// not define it.
     ///
     /// This is the one place the two engines disagree, found on
-    /// `<example_project>/apps/engine/lib/example/bencode.ex`, whose `case parse(bin) do`
+    /// `Example/apps/engine/lib/example/bencode.ex`, whose `case parse(bin) do`
     /// calls a `parse/1` that module never defines. `candidate_modules` puts
     /// the enclosing module first and then everything it imported, so we resolve
     /// it to an imported `parse/1`. `expert` stops at the enclosing module and
