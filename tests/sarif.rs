@@ -78,7 +78,7 @@ fn references_reports_both_a_qualified_and_an_imported_caller() {
     // `alias Tool` names the module; it does not bring `run` into scope, so a
     // bare call needs `import` -- and the bare-through-import case is the one
     // `references` got wrong until it read the import graph.
-    let caller_src = "defmodule Caller do\n  alias Tool\n  import Tool, only: [run: 2]\n  def go(v), do: Tool.run(v)\n  def also(v), do: run(v)\nend\n";
+    let caller_src = "defmodule Caller do\n  alias Tool\n  import Tool, only: [run: 1]\n  def go(v), do: Tool.run(v)\n  def also(v), do: run(v)\nend\n";
     std::fs::write(lib.join("caller.ex"), caller_src).expect("writing caller.ex");
 
     // Positions derived from the fixture, not hardcoded. Three tests in this

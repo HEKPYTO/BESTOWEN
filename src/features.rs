@@ -3351,9 +3351,9 @@ mod tests {
 
     #[test]
     fn import_only_and_except_filter_bare_calls() {
-        let helper = "defmodule Helper do\n  def run(x), do: x\n  def hidden(x), do: x\nend\n";
+        let helper = "defmodule Helper do\n  def run(x), do: x\n  def hidden(x), do: x\n  def only(x), do: x\nend\n";
         let only = "defmodule OnlyCaller do\n  import Helper, only: [run: 1]\n  def go, do: hidden(1)\nend\n";
-        let except = "defmodule ExceptCaller do\n  import Helper, except: [hidden: 1]\n  def go, do: hidden(1)\n  def use_run, do: run(1)\nend\n";
+        let except = "defmodule ExceptCaller do\n  import Helper, except: [only: 1]\n  def go, do: only(1)\n  def use_run, do: run(1)\nend\n";
         let files = vec![
             ("helper.ex".to_string(), helper.to_string(), tree_of(helper)),
             ("only.ex".to_string(), only.to_string(), tree_of(only)),
@@ -3372,16 +3372,16 @@ mod tests {
             "only: [run: 1] does not import hidden/1"
         );
         assert_eq!(
-            target(2, "hidden(1)"),
+            target(2, "only(1)"),
             None,
-            "except: [hidden: 1] does not import hidden/1"
+            "except: [only: 1] does not import only/1"
         );
         assert_eq!(
             target(2, "run(1)"),
             Some(("Helper".to_string(), "run".to_string(), 1)),
-            "except: [hidden: 1] still imports run/1"
+            "except: [only: 1] still imports run/1"
         );
-        let refs = ReferenceIndex::build(&files).references("Helper", "hidden", 1);
+        let refs = ReferenceIndex::build(&files).references("Helper", "only", 1);
         assert!(
             refs.is_empty(),
             "an excluded name must not be indexed as an imported call"

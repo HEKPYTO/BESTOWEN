@@ -930,7 +930,8 @@ impl AliasTable {
         let Some((head, tail)) = entry.target.split_once('.') else {
             return Resolution::Resolved(entry.target.clone());
         };
-        let resolved_head = match self.resolve_bounded(head, original, budget - 1) {
+        let remaining = budget - 1;
+        let resolved_head = match self.resolve_bounded(head, original, remaining) {
             Resolution::Resolved(name) if name == head => {
                 return Resolution::Resolved(entry.target.clone())
             }
@@ -941,11 +942,16 @@ impl AliasTable {
                 }
             }
         };
-        Resolution::Resolved(if tail.is_empty() {
+        let expanded = if tail.is_empty() {
             resolved_head
         } else {
             format!("{resolved_head}.{tail}")
-        })
+        };
+        if tail.is_empty() {
+            self.resolve_bounded(&expanded, original, remaining)
+        } else {
+            Resolution::Resolved(expanded)
+        }
     }
 }
 
@@ -1125,20 +1131,39 @@ pub struct ImportGraph {
     pub edges: Vec<ImportEdge>,
 }
 
-fn import_restrictions(options: &str) -> (Option<Vec<(String, u32)>>, Option<Vec<(String, u32)>>) {
+type ImportRestrictions = (Option<Vec<(String, u32)>>, Option<Vec<(String, u32)>>);
+
+fn import_restrictions(options: &str) -> ImportRestrictions {
     fn names(options: &str, key: &str) -> Option<Vec<(String, u32)>> {
-        let rest = &options[options.find(key)? + key.len()..];
-        let open = rest.find('[')?;
-        let close = rest[open + 1..].find(']')? + open + 1;
-        Some(
-            rest[open + 1..close]
-                .split(',')
-                .filter_map(|entry| {
-                    let (name, arity) = entry.trim().split_once(':')?;
-                    Some((name.trim().to_string(), arity.trim().parse().ok()?))
-                })
-                .collect(),
-        )
+        let mut depth = 0i32;
+        let mut previous = ' ';
+        for (i, ch) in options.char_indices() {
+            match ch {
+                '[' => depth += 1,
+                ']' => depth -= 1,
+                _ => {}
+            }
+            if depth == 0
+                && options[i..].starts_with(key)
+                && (previous.is_whitespace() || previous == ',')
+            {
+                let rest = &options[i + key.len()..];
+                let open = rest.find('[')?;
+                let close = rest[open + 1..].find(']')? + open + 1;
+                return Some(
+                    rest[open + 1..close]
+                        .split(',')
+                        .filter_map(|entry| {
+                            let (name, arity) = entry.trim().split_once(':')?;
+                            let arity = arity.trim().parse().ok()?;
+                            Some((name.trim().to_string(), arity))
+                        })
+                        .collect(),
+                );
+            }
+            previous = ch;
+        }
+        None
     }
     (names(options, "only:"), names(options, "except:"))
 }
