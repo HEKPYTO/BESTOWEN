@@ -1,5 +1,8 @@
 # Bestowen
 
+![rust](https://img.shields.io/badge/rust-1.98-orange)
+![license](https://img.shields.io/badge/license-Apache--2.0-blue)
+
 Bestowen is a semantic engine for Elixir written in Rust. It answers definitions, references, signatures, symbols and diagnostics from a project tree. It keeps answering while a file has syntax errors, because the parser recovers into a lossless tree instead of discarding the file.
 
 ## Features
@@ -40,8 +43,8 @@ All figures come from the local release evidence set, which is not part of this 
 |---|---|---|---|
 | Parse sweep | 19 public repositories. 4,157 collected files. 4,116 indexed after hidden-directory exclusion. 0 library parse errors. 2 intentionally broken fixtures. 0 lost bytes. | Public Elixir repositories. Release host. Load and cache state not recorded. | Public corpus sweep |
 | Call-site inventory | 139,118 bare call sites. 106,285 qualified call sites across the same 4,116 indexed files. | Public Elixir repositories. Release host. Load and cache state not recorded. | Public corpus call-site scan |
-| LSP scale, elixir-ls | 1,004 files. First answer 151 ms. Warm p95: references 2.30 ms, definition 2.38 ms, hover 2.41 ms, documentSymbol 2.26 ms. Edit plus query 3.10 ms. | Public elixir-ls repository. 8-core release host, load 4.10, OS page cache not dropped. | LSP scale run |
-| LSP scale, livebook | 440 files. First answer 123 ms. Warm p95: references 1.55 ms, definition 2.34 ms, hover 2.40 ms, documentSymbol 3.05 ms. Edit plus query 1.63 ms. | Public livebook repository. 8-core release host, load 4.10, OS page cache not dropped. | LSP scale run |
+| LSP scale, elixir-ls | 1,004 files. First answer (references) 151 ms. Warm p95: references 2.30 ms, definition 2.38 ms, hover 2.41 ms, documentSymbol 2.26 ms. Edit plus query 3.10 ms. | Public elixir-ls repository. 8-core release host, load 4.10, OS page cache not dropped. | LSP scale run |
+| LSP scale, livebook | 440 files. First answer (references) 123 ms. Warm p95: references 1.55 ms, definition 2.34 ms, hover 2.40 ms, documentSymbol 3.05 ms. Edit plus query 1.63 ms. | Public livebook repository. 8-core release host, load 4.10, OS page cache not dropped. | LSP scale run |
 | Broken project | 1,004 of 1,004 files answered after one module was corrupted. | Copy of the public elixir-ls repository. Load 3.94 before the break and 3.70 after. Cache state not recorded. | Broken-project check |
 | Protocol robustness | 19 malformed inputs across the CLI and the server. 0 failures. | Synthetic inputs on the release host. Load and cache state not recorded. | Protocol robustness run |
 | Parser fuzz | 2,000 runs. 0 crashes. | Committed parser seeds on the release host. Load and cache state not recorded. | Parser fuzz run |

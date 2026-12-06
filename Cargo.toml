@@ -8,7 +8,6 @@ license = "Apache-2.0"
 # docs.rs derives this from the crate name, so it is not a guess about where
 # the source lives -- `repository` is, and that needs an HTTPS form.
 
-exclude = ["AGENTS.md", "HANDOFF.md", "docs/plans/**"]
 
 [dependencies]
 lsp-server = "0.10.0"

@@ -49,9 +49,8 @@ __pycache__/
 /sites.json
 tests/differential/sites-*.json
 
-# Markdown is local-only. AGENTS.md allows only README.md beside the code,
-# LICENSE and CHANGELOG.md to be committed; everything else, including the
-# local `docs/` tree and the session board, stays on disk and out of git.
+# Markdown is local-only. Only README.md beside the code and LICENSE may be
+# committed; other notes stay on disk and out of git.
 *.md
 !README.md
 
