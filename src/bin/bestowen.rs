@@ -1,20 +1,3 @@
-//! `bestowen`: the language server.
-//!
-//! **Everything here is a thin adapter.** The features live in
-//! `bestowen::features` as pure functions over the semantic layer, and their
-//! tests run without a process, a socket or a client. This file does three
-//! things and nothing else: turn JSON into a position, call a feature, turn
-//! the answer back into JSON.
-//!
-//! That split is what lets the release bar drive the same feature functions
-//! headless against `expert` with an identical request sequence, and why a
-//! resolution bug shows up as a failing unit test rather than as a
-//! misbehaving editor.
-//!
-//! Capabilities are written as raw JSON rather than through `lsp-types`. The
-//! crate moves between versions, and a minor bump should not be able to break
-//! the build of a server that needs four booleans and a sync kind.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -29,30 +12,14 @@ use bestowen::semantics::{file_facts, Workspace};
 use bestowen::syntax::kind::Bestowen;
 use bestowen::syntax::LineIndex;
 
-/// Everything the server knows. Open files and indexed files alike live in
-/// salsa; the text has exactly one owner and everything else derives from it.
-/// Workspace semantic diagnostics, and the workspace they were computed
-/// against.
-///
-/// The fingerprint is what makes an edit cheap: findings for a file depend on
-/// its own call sites plus the workspace-wide sets of definitions and `use`-derived
-/// modules. When those sets have not moved, an edit can only change its own
-/// file's findings, and revalidating one file is milliseconds rather than the
-/// 74-121 ms a full pass costs on a real project.
 struct DiagCache {
     by_file: BTreeMap<String, Vec<LocatedDiagnostic>>,
     fingerprint: u64,
     facts: features::WorkspaceFacts,
 }
 
-/// The derived workspace: source, trees, indexes, and the call-site map.
 struct View {
     files: Vec<(String, String, rowan::SyntaxNode<Bestowen>)>,
-    /// Per-file facts, so an edit re-derives one file's and not the project's.
-    ///
-    /// `file_facts` over every file cost 46 ms on `phoenix` and 77 ms on
-    /// `ecto`, which was the whole remainder of a warm edit once the indexes
-    /// were incremental.
     facts: Vec<(String, bestowen::semantics::FileFacts)>,
     workspace: Workspace,
     indexes: features::FileIndexes,
@@ -60,7 +27,6 @@ struct View {
 }
 
 impl View {
-    /// The text of a file, without copying it.
     fn source_of(&self, path: &str) -> Option<&str> {
         let at = self.indexes.position_of(path)?;
         Some(self.files.get(at)?.1.as_str())
@@ -70,28 +36,9 @@ impl View {
 struct Server {
     db: salsa::DatabaseImpl,
     files: BTreeMap<String, SourceFile>,
-    /// Workspace semantic diagnostics, keyed by file path.
-    ///
-    /// One pass over the workspace costs 78 s on `ecto` against 0.11 s to index
-    /// it, and an editor opens every file in a project on load. Recomputing per
-    /// opened file made `bestowen --stdio` take minutes before answering one
-    /// request. Computed once, invalidated whenever a file's text changes.
-    /// Everything derived from the set of open files and their contents.
-    ///
-    /// One unit rather than several, because they are invalidated together and
-    /// rebuilding them piecemeal is what left a request at 51 ms: the library
-    /// answered the same question in 0.2 ms once the indexes were cached, while
-    /// the server still rebuilt `snapshot()` and `Workspace::from_files` on
-    /// every request. Built once, dropped when a file is opened or edited.
     view: std::cell::RefCell<Option<View>>,
     diag: std::cell::RefCell<Option<DiagCache>>,
-    /// Whether the whole workspace still needs its diagnostics published.
-    ///
-    /// `didOpen` publishes only the file it opened, because the workspace pass
-    /// is the expensive part. That defers the rest until something asks, and
-    /// this is how "something asked" is noticed.
     unpublished: std::cell::Cell<bool>,
-    /// The file whose text changed, to be folded into the view in place.
     pending_edit: std::cell::RefCell<BTreeSet<String>>,
 }
 
@@ -111,15 +58,7 @@ impl Server {
         self.files.len()
     }
 
-    /// Index everything under a project root.
-    ///
-    /// A cross-file `goto_definition` has to see the whole project, not just
-    /// what the user happens to have open, so this is not deferred to the
-    /// first request.
     fn load_root(&mut self, root: &Path) {
-        // The walk is `bestowen::collector`, the same one the CLI walks with.
-        // A link it refused is named, because a project that holds one is not
-        // the project the editor asked about unless the run says so.
         let collected = bestowen::collector::collect(root);
         for refused in &collected.refused {
             eprintln!("bestowen: refused to follow {refused}");
@@ -133,13 +72,6 @@ impl Server {
         }
     }
 
-    /// Record a file's text without discarding the workspace diagnostics.
-    ///
-    /// `didOpen` carries what was already on disk, and `snapshot()` reads
-    /// unopened files from disk anyway, so opening a file cannot change a
-    /// single diagnostic. Clearing here meant every file an editor opened
-    /// recomputed the workspace pass -- opening `phoenix`'s 206 files ran it
-    /// 206 times, and never finished.
     fn set_text(&mut self, path: &str, text: String) {
         let new = Arc::<str>::from(text);
         match self.files.get(path).copied() {
@@ -157,10 +89,6 @@ impl Server {
         self.files.get(path).map(|i| i.text(&self.db).to_string())
     }
 
-    /// The `(path, source, tree)` triples every feature takes.
-    ///
-    /// Rebuilt per request. A cursor over an immutable tree costs an `Arc`
-    /// bump, which is nothing beside the resolution work the features do next.
     fn snapshot(&self) -> Vec<(String, String, rowan::SyntaxNode<Bestowen>)> {
         self.files
             .iter()
@@ -176,19 +104,11 @@ impl Server {
         &self,
         files: &[(String, String, rowan::SyntaxNode<Bestowen>)],
     ) -> Vec<(String, bestowen::semantics::FileFacts)> {
-        // Per file and independent, so it goes across the cores. This was 14-29
-        // ms of the cold view on one core, against a `parse` phase of 0.2 ms.
         features::per_file(files, |_, path, src, tree| {
             (path.to_string(), file_facts(tree, src))
         })
     }
 
-    /// Diagnostics for one file, given an already-built workspace view.
-    ///
-    /// The workspace is passed in rather than rebuilt. Rebuilding it per file
-    /// is quadratic -- parsing every file once per file published -- and on a
-    /// 120-file project that is tens of thousands of parses for one edit.
-    /// Parse diagnostics for one file, without the workspace pass.
     fn base_diagnostics(&self, path: &str) -> Vec<LocatedDiagnostic> {
         let Some(source) = self.source_of(path) else {
             return Vec::new();
@@ -196,7 +116,6 @@ impl Server {
         self.parse_diagnostics(path, &source)
     }
 
-    /// Parse diagnostics for a file whose source the caller already holds.
     fn parse_diagnostics(&self, path: &str, source: &str) -> Vec<LocatedDiagnostic> {
         let Some(input) = self.files.get(path).copied() else {
             return Vec::new();
@@ -204,7 +123,6 @@ impl Server {
         let parsed = parse(&self.db, input);
         features::diagnostics(source, &parsed.diagnostics)
     }
-    /// Send one file's diagnostics to the editor.
     fn send(&self, conn: &Connection, view: &View, path: &str, items: &[LocatedDiagnostic]) {
         let Some(source) = view.source_of(path) else {
             return;
@@ -215,15 +133,6 @@ impl Server {
         self.send_source(conn, path, source, items, Some(lines));
     }
 
-    /// `send` with the source already in hand.
-    ///
-    /// An editor opens every file on load, and `didOpen` used to read the text
-    /// twice per file -- once for the diagnostics and once here -- so opening a
-    /// 120-file project copied the whole corpus twice.
-    ///
-    /// `lines` is `None` only when there is nothing to place. An empty list
-    /// positions no diagnostic, so a file that published nothing needs no line
-    /// index, and building one was a full pass over the file for nothing.
     fn send_source(
         &self,
         conn: &Connection,
@@ -232,15 +141,6 @@ impl Server {
         items: &[LocatedDiagnostic],
         lines: Option<&LineIndex>,
     ) {
-        // Positions come from byte offsets, not from the diagnostic's own
-        // line. Reusing `line` for both ends collapses every range to a point,
-        // so an editor underlines nothing. The line index counts the column in
-        // characters, so the squiggle lands on the character the diagnostic
-        // names.
-        //
-        // The line index is the file's, built once with it. It used to be
-        // built here, for every file that published anything, so publishing a
-        // workspace walked every file's text.
         let value: Vec<Value> = items
             .iter()
             .map(|d| {
@@ -265,10 +165,6 @@ impl Server {
         );
     }
 
-    /// Record a file's text after an *edit*, discarding cached diagnostics.
-    /// A file was *opened*. The file set changed, so every cached index is
-    /// stale and must go: not clearing this let the reference index be built
-    /// from the first file to open and stay that way for the session.
     fn set_opened(&mut self, path: &str, text: String) {
         self.set_text(path, text);
         *self.view.borrow_mut() = None;
@@ -276,34 +172,11 @@ impl Server {
         self.unpublished.set(true);
     }
 
-    /// A file was *edited*. The file set is unchanged and the view stays: the
-    /// next request folds this one file back in rather than re-deriving the
-    /// project. Rebuilding the `phoenix` view per keystroke cost 246 ms against
-    /// a 50 ms bar, and nothing was gained by it.
     fn set_text_edited(&mut self, path: &str, text: String) {
-        // The cached diagnostics and the workspace sets they were judged
-        // against are *kept*: `refresh_semantic` compares a fingerprint and
-        // rebuilds only if the sets moved. Clearing them here made every
-        // keystroke a full-project revalidation.
         self.set_text(path, text);
         self.pending_edit.borrow_mut().insert(path.to_string());
     }
 
-    /// Republish every file from one workspace view.
-    ///
-    /// Diagnostics are workspace-wide rather than per file, so one pass covers
-    /// every path rather than a walk per file.
-    ///
-    /// Takes the view rather than calling `view()` itself. `view()` rebuilds
-    /// from scratch, so the old shape built the entire derived view a *second*
-    /// time on the first request -- another parse, another `file_facts`, another
-    /// index and reference pass over every file, all of it thrown away the
-    /// moment the caller dropped it. The caller already holds the view; this
-    /// uses it.
-    ///
-    /// The text comes from the view too. It used to be read from the database
-    /// again, one file at a time, so publishing a workspace copied the text of
-    /// every file in it a second time.
     fn publish_all(&self, conn: &Connection, view: &View) {
         let all = self.all_semantic(&view.files, &view.workspace);
         for (path, source, _) in &view.files {
@@ -336,13 +209,6 @@ impl Server {
         })
     }
 
-    /// Build the whole derived view, timing each phase.
-    ///
-    /// `BESTOWEN_TIMING=1` prints where the time went. The first answer on a
-    /// 120-file project is the one number a user waits on, and it measured
-    /// 100-290 ms against a 50 ms bar while `bestowen-cli index` did the same
-    /// file work in 30 -- so the phases are named rather than the total guessed
-    /// at.
     fn build_view(&self) -> View {
         *self.diag.borrow_mut() = None;
         let timing = std::env::var_os("BESTOWEN_TIMING").is_some();
@@ -360,9 +226,6 @@ impl Server {
         mark("parse");
         let facts = self.facts_of(&files);
         mark("facts");
-        // The indexes come from the facts, so the module index of a file is
-        // built once. It used to be built twice: once for the facts and once
-        // for the indexes, and the two are the same value.
         let indexes = features::FileIndexes::from_facts(&facts, &files);
         mark("indexes");
         let workspace = Workspace::from_files(&facts);
@@ -384,24 +247,12 @@ impl Server {
         }
     }
 
-    /// Re-derive one edited file in place.
-    ///
-    /// Returns false when the file is not the one the view was built around, so
-    /// the caller falls back to a full build. A one-character edit should cost
-    /// one file's parse and resolution, not the whole project: rebuilding the
-    /// `phoenix` view took 246 ms against a 50 ms bar.
-    ///
-    /// Only the edited file is read. The snapshot was taken here to get it, and
-    /// it copied the text of every file in the workspace to return one of
-    /// them -- on every keystroke.
     fn fold_edit(&self, path: &str) -> bool {
         let Some(input) = self.files.get(path).copied() else {
             return false;
         };
         let new_src = input.text(&self.db).to_string();
         let new_tree = parse(&self.db, input).syntax();
-        // Taken out of the cell so the workspace can be rebuilt from the
-        // patched file list without borrowing `self` twice.
         let Some(mut slot) = self.view.borrow_mut().take() else {
             return false;
         };
@@ -415,8 +266,6 @@ impl Server {
             .and_then(|(_, facts)| facts.index.as_ref())
             .map(features::definitions_of)
             .unwrap_or_default();
-        // The facts hold the module index the file already has, so the index
-        // is not computed a second time for the same tree.
         let facts = file_facts(&new_tree, &new_src);
         let index = facts
             .index
@@ -433,9 +282,6 @@ impl Server {
                 .add_file(path, &new_src, &new_tree, index, &slot.indexes);
         }
         slot.facts[at] = (path.to_string(), facts);
-        // Taken out rather than cloned: every entry holds a `ModuleIndex`, and
-        // copying them all on each keystroke cost more than the workspace
-        // assembly it feeds.
         let facts = std::mem::take(&mut slot.facts);
         slot.workspace = Workspace::from_files(&facts);
         slot.facts = facts;
@@ -443,7 +289,6 @@ impl Server {
         true
     }
 
-    /// Workspace semantic diagnostics, computed at most once per edit.
     fn all_semantic(
         &self,
         files: &[(String, String, rowan::SyntaxNode<Bestowen>)],
@@ -452,10 +297,6 @@ impl Server {
         if let Some(hit) = self.diag.borrow().as_ref() {
             return hit.by_file.clone();
         }
-        // `View` already holds these, and `all_semantic` is the cold path for a
-        // workspace change -- the one time a full revalidation is owed. Deriving
-        // a second copy of what the view holds is the same shape as the two
-        // removed before it.
         let view = self.view.borrow();
         let indexes: &[bestowen::semantics::ModuleIndex] =
             view.as_ref().map(|v| v.indexes.all()).unwrap_or_default();
@@ -473,8 +314,6 @@ impl Server {
         by_file
     }
 
-    /// Revalidate one file after an edit, when the workspace it is judged
-    /// against has not moved. Falls back to a full pass when it has.
     fn refresh_semantic(
         &self,
         path: &str,
@@ -489,11 +328,6 @@ impl Server {
             .as_ref()
             .is_some_and(|cached| cached.fingerprint == fingerprint);
         if !unchanged {
-            // The workspace sets moved, so nothing cached is trustworthy --
-            // including `diag` itself, which `set_text_edited` deliberately
-            // keeps. Going through `all_semantic` here returned the stale map
-            // and filed it as current: an edit that added a module revalidated
-            // nothing and still looked fast.
             let facts = features::WorkspaceFacts::of(indexes);
             let mut by_file: BTreeMap<String, Vec<LocatedDiagnostic>> = BTreeMap::new();
             for (p, d) in
@@ -509,13 +343,9 @@ impl Server {
             });
             return mine;
         }
-        // Taken out of the cell so the cached workspace sets can be read while
-        // the result is computed and written back without cloning them.
         let Some(mut cache) = self.diag.borrow_mut().take() else {
             return Vec::new();
         };
-        // The fingerprint proved the workspace sets have not moved, so the
-        // cached ones are still exactly what this call would rebuild.
         let only = vec![path.to_string()];
         let mut mine: Vec<LocatedDiagnostic> = features::semantic_diagnostics_for(
             workspace,
@@ -553,25 +383,17 @@ fn reply(conn: &Connection, id: RequestId, value: Value) {
     let _ = conn.sender.send(Response::new_ok(id, value).into());
 }
 
-/// JSON-RPC's error for a request that is not a valid request.
-///
-/// The server used to answer a request it could not make sense of with a null
-/// result. A null result is a *valid* answer, so a client that sent something
-/// broken read "there is nothing there" -- a wrong answer, with no error in it.
 const INVALID_REQUEST: i32 = -32600;
 
-/// JSON-RPC's error for a method the server does not implement.
 const METHOD_NOT_FOUND: i32 = -32601;
 const INTERNAL_ERROR: i32 = -32603;
 
-/// A request the server refuses, and the protocol error it refuses with.
 struct Refusal {
     code: i32,
     message: String,
 }
 
 impl Refusal {
-    /// The request cannot be made sense of, so it is not a valid request.
     fn invalid(message: impl Into<String>) -> Self {
         Refusal {
             code: INVALID_REQUEST,
@@ -583,9 +405,6 @@ impl Refusal {
 fn main() {
     let (conn, io_threads) = Connection::stdio();
     let capabilities = json!({
-        // Full sync. Incremental sync is a real win on a large buffer and a
-        // real source of range bugs, and this server re-parses a whole file in
-        // tens of microseconds. Revisit with a measurement, not a hunch.
         "textDocumentSync": {"openClose": true, "change": 1, "save": {"includeText": false}},
         "documentSymbolProvider": true,
         "definitionProvider": true,
@@ -593,17 +412,11 @@ fn main() {
         "hoverProvider": true,
     });
 
-    // The handshake is split, because a handshake the server cannot make sense
-    // of has to be answered with the protocol's error rather than a result.
-    // The server keeps serving either way: a broken client must not take the
-    // session down with it.
     let (id, params) = conn.initialize_start().unwrap_or_else(|e| {
         eprintln!("bestowen: initialize failed: {e}");
         std::process::exit(1);
     });
     if params.is_object() {
-        // The handshake's answer is the capabilities wrapped in the object the
-        // protocol names, which is what `Connection::initialize` sends.
         let initialize_data = json!({"capabilities": capabilities});
         if let Err(e) = conn.initialize_finish(id, initialize_data) {
             eprintln!("bestowen: initialize failed: {e}");
@@ -630,10 +443,6 @@ fn main() {
     }
     eprintln!("bestowen: indexed {} files", server.file_count());
 
-    // Where the load went, by message kind. `BESTOWEN_TIMING=1` prints it at
-    // shutdown. The phases inside one view build are not the whole story: the
-    // first answer also carries every `didOpen` the client sent while loading,
-    // and attributing that needed the loop itself timed rather than inferred.
     let timing = std::env::var_os("BESTOWEN_TIMING").is_some();
     let mut spent: std::collections::BTreeMap<String, (usize, f64)> =
         std::collections::BTreeMap::new();
@@ -688,19 +497,11 @@ fn main() {
         }
     }
 
-    // The connection goes before the threads do. The writer thread waits for
-    // the connection's sender to be dropped, so joining first left the server
-    // waiting for a message that can never arrive: a client that disconnected
-    // left the process hanging instead of ending.
     drop(conn);
     io_threads.join().ok();
 }
 
 fn handle_notification(conn: &Connection, server: &mut Server, note: Notification) {
-    // `note.params` is already a `Value`. `extract::<T>(what)` is something
-    // else entirely -- it deserialises the params *as a concrete notification
-    // type* and verifies the method matches -- and reaching for it here
-    // rejected every real client notification with "method mismatch".
     let method = note.method.as_str();
     let params = note.params.clone();
 
@@ -718,31 +519,14 @@ fn handle_notification(conn: &Connection, server: &mut Server, note: Notificatio
                 .unwrap_or_default()
                 .to_string();
             server.set_opened(&path.to_string_lossy(), text);
-            // Parse diagnostics for this file only. Semantic diagnostics need
-            // the whole workspace, and an editor opens every file on load, so
-            // doing that per open made loading `ecto` take 78 s a file. The
-            // workspace pass runs once, when the first request arrives.
-            //
-            // Nothing here may build the workspace view: it is O(every file),
-            // so one call per didOpen is quadratic, and on `Example`'s 2,680
-            // files the server did not answer within five minutes. Parse
-            // diagnostics come from the file's own salsa input.
-            // One read of the text. This used to fetch it twice per file --
-            // once for the diagnostics and once to publish them -- so opening a
-            // 120-file project copied the whole corpus twice over before a
-            // single reply went out.
             let opened = path.to_string_lossy().to_string();
             let source = server.source_of(&opened).unwrap_or_default();
             let items = server.parse_diagnostics(&opened, &source);
-            // A line index is a pass over the whole file. Most files publish
-            // nothing, and one built for an empty list positions no diagnostic
-            // -- so it was a full pass per file for load with nothing to show.
             let lines = (!items.is_empty()).then(|| LineIndex::new(&source));
             server.send_source(conn, &opened, &source, &items, lines.as_ref());
         }
         "textDocument/didChange" => {
             let Some(path) = uri_to_path(uri) else { return };
-            // Full sync: the last content item is the whole file.
             let Some(change) = params
                 .pointer("/contentChanges")
                 .and_then(Value::as_array)
@@ -757,10 +541,6 @@ fn handle_notification(conn: &Connection, server: &mut Server, note: Notificatio
                 .to_string();
             let path = path.to_string_lossy().to_string();
             server.set_text_edited(&path, text);
-            // One file, not the project. Republishing everything on every
-            // keystroke cost 74-121 ms of revalidation on a real project, and
-            // an edit can only move another file's findings if it changed what
-            // the workspace defines -- which `refresh_semantic` checks.
             let view = server.view_of();
             let mut item = server.base_diagnostics(&path);
             item.extend(server.refresh_semantic(
@@ -788,7 +568,6 @@ fn handle_notification(conn: &Connection, server: &mut Server, note: Notificatio
             }
         }
         "textDocument/didClose" => {
-            // An empty list clears whatever the editor is still showing.
             send_notification(
                 conn,
                 "textDocument/publishDiagnostics",
@@ -817,10 +596,6 @@ fn handle_request(conn: &Connection, server: &Server, request: Request) {
     }
     server.unpublished.set(false);
 
-    // Published *after* the reply, not before. Publishing walks the whole
-    // workspace and takes longer than answering the request does, so doing it
-    // first charged every navigation its latency to a diagnostics pass it did
-    // not ask for. The diagnostics still arrive, one message later.
     if should_publish
         && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             server.publish_all(conn, &view)
@@ -832,10 +607,6 @@ fn handle_request(conn: &Connection, server: &Server, request: Request) {
     }
 }
 
-/// The answer to one request, or the protocol error that refuses it.
-///
-/// The method decides which request it is, and a method the server does not
-/// implement is refused whatever its params say.
 fn answer(method: &str, params: &Value, view: &View) -> Result<Value, Refusal> {
     let files = &view.files;
     match method {
@@ -844,7 +615,6 @@ fn answer(method: &str, params: &Value, view: &View) -> Result<Value, Refusal> {
             Ok(match view.indexes.position_of(&path) {
                 Some(at) => {
                     let (_, src, tree) = &view.files[at];
-                    // The file's line index, built once with it.
                     let lines = view
                         .indexes
                         .lines_of(&path)
@@ -876,16 +646,6 @@ fn answer(method: &str, params: &Value, view: &View) -> Result<Value, Refusal> {
     }
 }
 
-/// The document a request names, and the position in it.
-///
-/// The protocol's shape, checked. A request the server cannot answer is not a
-/// request with an empty answer: the server used to answer a malformed one
-/// with `null`, which is a *valid* result, so a client that could not make
-/// sense of its own request read "there is nothing there" -- a wrong answer,
-/// with no error in it. The protocol has an error for a request that cannot
-/// be made sense of, and that is what goes back.
-///
-/// The position is 1-based on the way in, the unit the engine works in.
 fn request_target(
     method: &str,
     params: &Value,
@@ -928,8 +688,6 @@ fn request_target(
             "invalid request: position.character must be a number",
         ));
     };
-    // A line past the end of the file names nothing. Answering it as "there is
-    // nothing there" is the same wrong answer with no error in it.
     if let Some((_, src, _)) = files.iter().find(|(p, _, _)| p == &path) {
         if line as usize >= LineIndex::new(src).line_count() {
             return Err(Refusal::invalid(format!(
@@ -940,19 +698,6 @@ fn request_target(
     Ok((path, line as u32 + 1, character as u32 + 1))
 }
 
-/// The file a request names, its tree, and the byte offset of the position.
-///
-/// Every request resolves a position the same way: the file by path, then the
-/// offset of the line and column in that file's own text. One place, so two
-/// requests cannot resolve the same position against different offsets.
-///
-/// This is the protocol edge. The column that arrives is a character count,
-/// and `LineIndex::offset_of` turns it into the byte offset the engine works
-/// in. Nothing inside the engine sees a protocol position.
-///
-/// The file's text is not returned. It used to be, and the caller copied it
-/// out to answer a question that did not need it -- a copy of the file on
-/// every request that named it.
 fn file_at<'a>(
     view: &'a View,
     path: &str,
@@ -961,13 +706,11 @@ fn file_at<'a>(
 ) -> Option<(&'a rowan::SyntaxNode<Bestowen>, u32)> {
     let at = view.indexes.position_of(path)?;
     let (_, src, tree) = view.files.get(at)?;
-    // The line index is the file's, built once with it.
     let lines = view.indexes.lines_of(path)?;
     let offset = lines.offset_of(src, line, column);
     Some((tree, offset))
 }
 
-/// The call site at a position.
 fn site_at(view: &View, path: &str, line: u32, column: u32) -> Option<features::CallSite> {
     let (tree, offset) = file_at(view, path, line, column)?;
     features::site_under(tree, offset)
@@ -978,19 +721,12 @@ fn definition(view: &View, path: &str, line: u32, column: u32) -> Value {
         return Value::Null;
     };
     match features::goto_definition_in(&view.files, &view.indexes, &site, path) {
-        // The *target* file's source: the byte span is an offset into it, not
-        // into the file that asked. Indexing it against the caller's source
-        // shifted the line for every cross-file goto.
         Some(found) => location_json(view, &found.location),
         None => Value::Null,
     }
 }
 
 fn references(view: &View, path: &str, line: u32, column: u32) -> Value {
-    // The one chain the server runs: position to call site, call site to
-    // definition target, target to result set. The differential harness
-    // answers through the same function, so the parity figure is measured on
-    // the path a client runs.
     let Some(found) = features::references_at(
         &view.files,
         &view.references,
@@ -1013,9 +749,6 @@ fn hover(view: &View, path: &str, line: u32, column: u32) -> Value {
     let Some((tree, offset)) = file_at(view, path, line, column) else {
         return Value::Null;
     };
-    // The same answer `references` gives: the call site under the cursor, or
-    // the definition's own name when the cursor names no call. One shared
-    // resolution, so the two requests cannot disagree about the same position.
     let Some((module, name, arity)) =
         features::reference_target(&view.files, &view.indexes, tree, offset)
     else {
@@ -1028,8 +761,6 @@ fn hover(view: &View, path: &str, line: u32, column: u32) -> Value {
         return Value::Null;
     };
     let (_, _, tree) = &view.files[at];
-    // The module's own index, built with the workspace. It used to be built
-    // again here, for the file the hover names, on every request.
     let Some(index) = view.indexes.index_for(tree) else {
         return Value::Null;
     };
@@ -1046,15 +777,6 @@ fn hover(view: &View, path: &str, line: u32, column: u32) -> Value {
     }
 }
 
-/// An LSP position for a byte offset.
-///
-/// `character` is a UTF-16 code-unit offset **within the line**, which is what
-/// the protocol says. Emitting the whole-file byte offset -- what `rowan` hands
-/// us -- puts every symbol past the first column in the wrong place, and an
-/// editor does not correct it afterwards. The line index counts the column in
-/// the same unit, so a multi-byte character before the position counts once.
-/// Each endpoint is resolved on its own, so a `def ... do` block spanning
-/// lines reports the line its *end* is on rather than the line its name is on.
 fn lsp_position(src: &str, index: &LineIndex, offset: u32) -> Value {
     let (line, column) = index.line_col(src, offset as usize);
     json!({
@@ -1071,9 +793,6 @@ fn range_json(src: &str, index: &LineIndex, range: rowan::TextRange) -> Value {
 }
 
 fn symbol_json(src: &str, symbol: &features::Symbol, index: &LineIndex) -> Value {
-    // The line index is the file's, built once with it. It used to be built
-    // here, for every symbol in the outline -- and again for every child of
-    // every symbol.
     json!({
         "name": symbol.name,
         "detail": symbol.detail,
@@ -1093,9 +812,6 @@ fn symbol_json(src: &str, symbol: &features::Symbol, index: &LineIndex) -> Value
 }
 
 fn location_json(view: &View, location: &features::Location) -> Value {
-    // A point range highlights nothing: the editor is told where the reference is
-    // and given no span to select. `Location` already carries the byte span the
-    // engine resolved to, so it is emitted as a real range.
     let Some(lines) = view.indexes.lines_of(&location.file) else {
         return Value::Null;
     };
@@ -1109,10 +825,8 @@ fn location_json(view: &View, location: &features::Location) -> Value {
     })
 }
 
-/// `file:///a/b.ex` to `/a/b.ex`, percent-decoded.
 fn uri_to_path(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
-    // Drop an authority component if there is one: `file://host/path`.
     let rest = match rest.find('/') {
         Some(0) | None => rest,
         Some(i) => &rest[i..],
@@ -1174,19 +888,13 @@ mod tests {
     fn a_position_maps_back_to_the_byte_it_names() {
         let src = "defmodule A do\n  def f, do: 1\nend\n";
         let lines = LineIndex::new(src);
-        // Line 2, column 7 is the `f` in `def f`.
         let offset = lines.offset_of(src, 2, 7) as usize;
         assert_eq!(&src[offset..offset + 1], "f");
-        // And back again.
         assert_eq!(lines.line_col(src, offset), (2, 7));
     }
 
     #[test]
     fn a_column_past_the_end_of_a_line_clamps_to_that_line() {
-        // LSP positions are 1-based and an editor can send a column past the
-        // end of a line. It must resolve to the end of *that* line, not the
-        // start of the next one, or a request near a line boundary silently
-        // resolves in the wrong place.
         let src = "ab\ncd\n";
         let lines = LineIndex::new(src);
         let offset = lines.offset_of(src, 1, 999) as usize;
@@ -1195,7 +903,6 @@ mod tests {
             src[offset..].starts_with('\n'),
             "still on line 1's terminator"
         );
-        // And the round trip is what a caller actually does.
         assert_eq!(lines.line_col(src, offset), (1, 3));
     }
     #[test]
