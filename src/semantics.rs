@@ -51,7 +51,11 @@ impl DefKind {
     pub fn is_exported(self) -> bool {
         matches!(
             self,
-            DefKind::Def | DefKind::Defmacro | DefKind::Defguard | DefKind::Defexception
+            DefKind::Def
+                | DefKind::Defmacro
+                | DefKind::Defguard
+                | DefKind::Defdelegate
+                | DefKind::Defexception
         )
     }
 }
@@ -188,7 +192,8 @@ fn read_module(
     let body = module
         .descendants()
         .filter(|n| n.kind() == SyntaxKind::Def)
-        .filter(|d| nearest_module(d) == *module);
+        .filter(|d| nearest_module(d) == *module)
+        .filter(|d| !d.ancestors().any(|a| a.kind() == SyntaxKind::Quote));
 
     let mut defs = Vec::new();
     let mut structs = Vec::new();

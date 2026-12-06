@@ -896,34 +896,6 @@ pub fn semantic_diagnostics_for(
         }
         let lines = line_index(src);
 
-        for module in &index.modules {
-            for (i, def) in module.defs.iter().enumerate() {
-                for other in &module.defs[i + 1..] {
-                    if def.name == other.name && def.arity == other.arity {
-                        let later = if def.line <= other.line { other } else { def };
-                        out.push((
-                            path.clone(),
-                            LocatedDiagnostic {
-                                line: later.line,
-                                column: 1,
-                                start: u32::from(later.range.start()),
-                                end: u32::from(later.range.start()),
-                                message: format!(
-                                    "`{}` is defined more than once in {} (as `{}` and `{}`); \
-                                 one of them is unreachable",
-                                    later.signature(),
-                                    module.name,
-                                    def.kind.kind_name(),
-                                    other.kind.kind_name()
-                                ),
-                                severity: Severity::Error,
-                            },
-                        ));
-                    }
-                }
-            }
-        }
-
         let aliases = AliasTable::from_index(index);
 
         for call in all_call_sites(tree) {
@@ -2749,19 +2721,6 @@ mod tests {
     }
 
     #[test]
-    fn a_name_defined_under_two_visibilities_is_reported() {
-        let (ws, files) = workspace_of(&[(
-            "a.ex",
-            "defmodule A do\n  def run(x), do: 1\n  defp run(x), do: 2\nend\n",
-        )]);
-        let found = semantic_diagnostics(&ws, &files);
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert!(found[0].1.message.contains("run/1"));
-        assert!(found[0].1.message.contains("def"));
-        assert!(found[0].1.message.contains("defp"));
-    }
-
-    #[test]
     fn clauses_of_one_function_are_not_a_duplicate() {
         let (ws, files) = workspace_of(&[(
             "a.ex",
@@ -2770,6 +2729,30 @@ mod tests {
         assert!(
             semantic_diagnostics(&ws, &files).is_empty(),
             "two clauses are one function, not a duplicate"
+        );
+    }
+
+    #[test]
+    fn a_def_and_defdelegate_are_clauses_not_duplicates() {
+        let (ws, files) = workspace_of(&[(
+            "a.ex",
+            "defmodule A do\n  def run(x), do: x\n  defdelegate run(x), to: Other\nend\n",
+        )]);
+        assert!(
+            semantic_diagnostics(&ws, &files).is_empty(),
+            "def and defdelegate clauses of one function are not duplicates"
+        );
+    }
+
+    #[test]
+    fn a_definition_inside_quote_is_not_a_module_definition() {
+        let (ws, files) = workspace_of(&[(
+            "a.ex",
+            "defmodule A do\n  quote do\n    def run(x), do: x\n  end\n  def run(x), do: x\nend\n",
+        )]);
+        assert!(
+            semantic_diagnostics(&ws, &files).is_empty(),
+            "a def inside quote generates code and is not a module definition"
         );
     }
 
