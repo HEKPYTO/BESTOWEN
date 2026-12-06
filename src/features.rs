@@ -3322,6 +3322,88 @@ mod tests {
             "a bare call with no local definition resolves through the import"
         );
     }
+    #[test]
+    fn a_variable_dot_call_is_not_a_bare_call_to_a_local_function() {
+        let src =
+            "defmodule Caller do\n  def all(x), do: x\n  def go(repo), do: repo.all(1)\nend\n";
+        let files = vec![("caller.ex".to_string(), src.to_string(), tree_of(src))];
+        let tree = &files[0].2;
+        let offset = src.find("all(1)").unwrap() as u32;
+        let site = site_under(tree, offset).expect("a call site");
+        let pre = FileIndexes::build(&files);
+        assert_eq!(
+            Resolver::with_indexes(&files, &pre).target(tree, &site),
+            None,
+            "repo.all is a call on a value, not Caller.all/1"
+        );
+        let refs = ReferenceIndex::build(&files).references("Caller", "all", 1);
+        assert!(
+            refs.is_empty(),
+            "the variable call must not be indexed as a local reference"
+        );
+    }
+
+    #[test]
+    fn import_only_and_except_filter_bare_calls() {
+        let helper = "defmodule Helper do\n  def run(x), do: x\n  def hidden(x), do: x\nend\n";
+        let only = "defmodule OnlyCaller do\n  import Helper, only: [run: 1]\n  def go, do: hidden(1)\nend\n";
+        let except = "defmodule ExceptCaller do\n  import Helper, except: [hidden: 1]\n  def go, do: hidden(1)\n  def use_run, do: run(1)\nend\n";
+        let files = vec![
+            ("helper.ex".to_string(), helper.to_string(), tree_of(helper)),
+            ("only.ex".to_string(), only.to_string(), tree_of(only)),
+            ("except.ex".to_string(), except.to_string(), tree_of(except)),
+        ];
+        let target = |at: usize, needle: &str| {
+            let offset = files[at].1.find(needle).unwrap() as u32;
+            let tree = &files[at].2;
+            let site = site_under(tree, offset).expect("a call site");
+            let pre = FileIndexes::build(&files);
+            Resolver::with_indexes(&files, &pre).target(tree, &site)
+        };
+        assert_eq!(
+            target(1, "hidden(1)"),
+            None,
+            "only: [run: 1] does not import hidden/1"
+        );
+        assert_eq!(
+            target(2, "hidden(1)"),
+            None,
+            "except: [hidden: 1] does not import hidden/1"
+        );
+        assert_eq!(
+            target(2, "run(1)"),
+            Some(("Helper".to_string(), "run".to_string(), 1)),
+            "except: [hidden: 1] still imports run/1"
+        );
+        let refs = ReferenceIndex::build(&files).references("Helper", "hidden", 1);
+        assert!(
+            refs.is_empty(),
+            "an excluded name must not be indexed as an imported call"
+        );
+    }
+
+    #[test]
+    fn an_alias_chain_resolves_a_call_to_the_last_module() {
+        let target_src = "defmodule A.B.C.D do\n  def run(x), do: x\nend\n";
+        let caller = "defmodule Caller do\n  alias A.B\n  alias B.C\n  alias C.D\n  def go, do: D.run(1)\nend\n";
+        let files = vec![
+            (
+                "target.ex".to_string(),
+                target_src.to_string(),
+                tree_of(target_src),
+            ),
+            ("caller.ex".to_string(), caller.to_string(), tree_of(caller)),
+        ];
+        let tree = &files[1].2;
+        let offset = caller.find("run(1)").unwrap() as u32;
+        let site = site_under(tree, offset).expect("a call site");
+        let pre = FileIndexes::build(&files);
+        assert_eq!(
+            Resolver::with_indexes(&files, &pre).target(tree, &site),
+            Some(("A.B.C.D".to_string(), "run".to_string(), 1)),
+            "three alias hops must reach the declaring module"
+        );
+    }
 
     /// A piped call is a call.
     ///

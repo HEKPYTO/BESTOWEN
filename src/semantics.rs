@@ -1324,6 +1324,17 @@ mod tests {
             "the comma inside g(x, y) belongs to g, not to f"
         );
     }
+    #[test]
+    fn a_parenless_def_head_counts_its_top_level_parameters() {
+        assert_eq!(
+            arities_of("defmodule A do\n  def f a, b do\n    a\n  end\nend\n", "f"),
+            [2]
+        );
+        assert_eq!(
+            arities_of("defmodule A do\n  def f a, b, do: a\nend\n", "f"),
+            [2]
+        );
+    }
 
     #[test]
     fn a_call_in_a_body_is_not_a_parameter_list() {
