@@ -66,3 +66,9 @@ tests/differential/sites-owner.json
 
 # Pi session scratch: the todo store and its state. Never committed, never packaged.
 /.pi/
+
+# Local agent and editor state. Hidden root directories stay local; tracked
+# project config is re-included by name.
+/.?*/
+!/.github/
+/*.json
