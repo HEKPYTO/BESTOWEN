@@ -698,7 +698,9 @@ pub fn call_sites(
         // token, so `Deep.Nested.Thing` is a single `Alias`, not three.
         let qualifier = if i >= 2 && tokens[i - 1].kind() == SyntaxKind::Dot {
             match tokens[i - 2].kind() {
-                SyntaxKind::Alias | SyntaxKind::Atom => Some(tokens[i - 2].text().to_string()),
+                SyntaxKind::Alias | SyntaxKind::Atom | SyntaxKind::Identifier => {
+                    Some(tokens[i - 2].text().to_string())
+                }
                 _ => None,
             }
         } else {
