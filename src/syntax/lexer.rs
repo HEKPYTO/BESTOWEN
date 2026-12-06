@@ -1691,6 +1691,26 @@ mod tests {
             "the outer hole closed correctly and the rest is string content"
         );
     }
+    #[test]
+    fn unterminated_interpolation_hole_is_diagnosed() {
+        for src in ["\"#{foo", "\"\"\"\n#{foo"] {
+            let lexed = lex(src);
+            assert!(
+                lexed
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.message.contains("unterminated interpolation")),
+                "expected unterminated interpolation for {src:?}"
+            );
+        }
+        for src in ["\"#{foo}\"", "\"#{foo}bar\"", "\"\"\"\n#{foo}\n\"\"\""] {
+            let lexed = lex(src);
+            assert!(
+                lexed.diagnostics.is_empty(),
+                "valid interpolation reported for {src:?}"
+            );
+        }
+    }
 
     #[test]
     fn heredoc_terminates_at_its_own_delimiter_only() {

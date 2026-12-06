@@ -1727,6 +1727,41 @@ mod tests {
             "an error node without a diagnostic is invisible to the user"
         );
     }
+    #[test]
+    fn unterminated_interpolation_hole_produces_an_error_node() {
+        for src in ["\"#{foo", "\"\"\"\n#{foo"] {
+            let parse = parse_str(src);
+            assert!(
+                parse
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.message.contains("unterminated interpolation")),
+                "expected unterminated interpolation for {src:?}"
+            );
+            assert!(
+                parse
+                    .syntax
+                    .descendants()
+                    .any(|n| n.kind() == SyntaxKind::ErrorNode),
+                "the unterminated hole must carry an ErrorNode for {src:?}"
+            );
+            assert_eq!(parse.green.to_string(), src, "tree lost bytes for {src:?}");
+        }
+        for src in ["\"#{foo}\"", "\"#{foo}bar\""] {
+            let parse = parse_str(src);
+            assert!(
+                parse.diagnostics.is_empty(),
+                "valid interpolation reported for {src:?}"
+            );
+            assert!(
+                parse
+                    .syntax
+                    .descendants()
+                    .all(|n| n.kind() != SyntaxKind::ErrorNode),
+                "valid interpolation produced an ErrorNode for {src:?}"
+            );
+        }
+    }
 
     #[test]
     fn never_returns_an_empty_tree_for_non_empty_input() {
