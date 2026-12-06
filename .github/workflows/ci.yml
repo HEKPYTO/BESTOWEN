@@ -33,8 +33,8 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
 
       # The corpus sweep in tests/corpus.rs wants BESTOWEN_CORPUS, a
-      # colon-separated list of real Elixir project roots. That corpus is the
-      # owner's private code and is never committed or uploaded, so CI does not
+      # colon-separated list of real Elixir project roots. That corpus is
+      # private and never committed or uploaded, so CI does not
       # set it -- and `roots()` falls back to the committed Elixir fixture,
       # printing a notice to stderr. So this run *does* parse: seven real
       # `.ex` files, through the same losslessness and shape checks the full

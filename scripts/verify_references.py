@@ -143,7 +143,7 @@ def selftest() -> int:
 
     # 1. A qualified call is a call. `Limits.set(1, 2)` names the function; a
     #    lookbehind that excluded a dot failed every qualified reference.
-    qualified = "    assert :ok = Example.Limits.set(100_000, 50_000)"
+    qualified = "    assert :ok = Peer.Limits.set(100_000, 50_000)"
     if not re.search(r"[\w.]*set\??\s*\(", qualified):
         print("selftest: a qualified call is not recognised", file=sys.stderr)
         failed += 1
@@ -175,7 +175,8 @@ def selftest() -> int:
     # A trailing keyword list is one argument, and the comma that opens it still
     # counts. `Worker.start_link(storage, meta, 0, notify: self(), idle_ms: 20)`
     # is arity 4; reading it as 5 made the checker call a correct reference
-    # unjustified on the owner's own corpus.
+    # unjustified on the private workspace.
+
     #
     # **Two** pairs, deliberately: with one there is no comma inside the list to
     # skip, so a checker that never opened a pair run would read the single-pair

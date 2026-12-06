@@ -129,7 +129,7 @@ def main() -> int:
     files = sorted(
         p
         for p in list(root.rglob("*.ex")) + list(root.rglob("*.exs"))
-        if not any(x in str(p) for x in ("/_build/", "/deps/", "/.muse/", "/.git/"))
+        if not any(x in str(p) for x in ("/_build/", "/deps/", "/node_modules/")) and not any(x.startswith(".") for x in p.relative_to(root).parts)
     )
     if len(files) < 2:
         print("need at least two files", file=sys.stderr)
@@ -237,7 +237,7 @@ def main() -> int:
         # Stated plainly, because the row above it is easy to over-read. The
         # purpose in the docstring is "the *other* files still get their
         # findings", and that half is vacuous on a corpus with no findings to
-        # lose: <example_project> has none, so 0 of 119 is correct and proves nothing.
+        # lose: the private workspace has none, so 0 of 119 is correct and proves nothing.
         # What ran here is the other two properties -- the broken file reports,
         # and all 120 files still answer a request afterwards.
         print("  note: this corpus has no findings of its own, so the "

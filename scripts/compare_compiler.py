@@ -30,7 +30,7 @@ leaves no form for them at all, so this side cannot see them.
 A *public* `defmacro` is a different case, and was a false miss until it was
 measured. It does reach the abstract code, named `MACRO-<name>` at one more
 argument than the source writes, so it read as `MACRO-foo/2` against an index
-holding `foo/1` and failed the gate on a definition the owner did write.
+holding `foo/1` and failed the gate on a definition the source did write.
 `extract_beam_defs.exs` unwraps the prefix and drops the extra argument.
 
 Both directions were measured on a module holding one `defmacro`, one
@@ -71,7 +71,7 @@ def selftest() -> int:
 
     This needs no corpus, so it runs in CI. That matters: the `MACRO-` prefix
     made every public `defmacro` a false compiler-only miss, and a corpus
-    without public macros would never have shown it -- <example_project> has none.
+    without public macros would never have shown it -- that workspace has none.
     """
     import tempfile
 

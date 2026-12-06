@@ -53,7 +53,7 @@ than a file that held a module.
 
 Each was found by putting the **Elixir standard library** into
 `tests/corpus.rs` — 559 files written to break parsers — and reading which
-positions failed. None was reachable from the owner's own corpus — **266 files**
+positions failed. None was reachable from the baseline corpus -- **266 files**
 at the time, **324** in the population of record today — or from Phoenix, and
 each now has a test beside the code that broke.
 

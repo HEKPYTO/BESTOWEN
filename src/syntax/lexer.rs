@@ -121,8 +121,8 @@ impl<'a> Lexer<'a> {
     /// Whole *character*, not whole byte. A one-byte step through a
     /// multi-byte character leaves `pos` mid-codepoint, and the very next
     /// `peek` slices `src` at a non-boundary and panics. Real Elixir
-    /// comments contain em-dashes, so this is not hypothetical: the owner
-    /// corpus hit it on the first sweep.
+    /// comments contain em-dashes, so this is not hypothetical: a real corpus
+    /// hit it on the first sweep.
     #[inline]
     fn bump(&mut self) -> Option<u8> {
         let b = self.peek()?;

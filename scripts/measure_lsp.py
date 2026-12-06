@@ -25,8 +25,8 @@ check that against
     bestowen-cli index --json <corpus-root> | jq .files
 
 A hand-written walk here once counted 2,680 files for a project whose actual
-source is 120, because it did not skip `.muse` -- agent worktrees holding
-byte-identical copies. That error is the reason for the printout and the note.
+source is 120, because it did not skip hidden directories. That error is the
+reason for the printout and the note.
 
 `--sites` takes the `sites.json` the differential harness emits, so the probe
 positions are the ones `examples/sites.rs` chose rather than a hand-picked set.
@@ -39,7 +39,7 @@ import sys
 import threading
 import time
 
-SKIP = ("/_build/", "/deps/", "/.muse/", "/.git/", "/.elixir_ls/", "/node_modules/")
+SKIP = ("/_build/", "/deps/", "/node_modules/")
 
 
 def sources(root: pathlib.Path) -> list[pathlib.Path]:
@@ -47,7 +47,7 @@ def sources(root: pathlib.Path) -> list[pathlib.Path]:
     return sorted(
         p
         for p in list(root.rglob("*.ex")) + list(root.rglob("*.exs"))
-        if not any(part in str(p) for part in SKIP) and "worktrees" not in str(p)
+        if not any(part in str(p) for part in SKIP) and not any(part.startswith(".") for part in p.relative_to(root).parts)
     )
 
 

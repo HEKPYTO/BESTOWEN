@@ -33,20 +33,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if matches!(
-            name.as_str(),
-            // `.muse` holds agent worktrees: full copies of the same files, so
-            // including them doubled the corpus and drew every probe from
-            // duplicate trees rather than the real ones.
-            ".git"
-                | "deps"
-                | "_build"
-                | "node_modules"
-                | ".expert"
-                | ".elixir_ls"
-                | ".muse"
-                | "worktrees"
-        ) {
+        if name.starts_with('.') || matches!(name.as_str(), "deps" | "_build" | "node_modules") {
             continue;
         }
         let path = entry.path();
@@ -225,22 +212,6 @@ fn main() {
                 continue;
             }
             let target = resolver.target(tree, &site);
-            // Ambiguity is **reported, not excluded**. The exclusion existed
-            // because `expert` attributes a reference by name and arity across
-            // *every* module -- on a corpus where `changeset/2` is defined in a
-            // dozen modules it reported 154 hits for a target that has 2, so
-            // those probes measured the oracle rather than the engine.
-            //
-            // `expert` is gone from this machine. The committed differential
-            // oracle reads its own `tests/differential/sites.json` and is
-            // untouched by this choice, and every consumer of a generated list
-            // checks answers against the source text -- `recall_check` counts
-            // qualified calls exactly and declines to count bare ones at all,
-            // which is where a shared name would actually bite.
-            //
-            // Dropping the exclusion took the owner's corpus from 30 candidates
-            // and 12 probes to 35 and 17. The count is still printed, so a
-            // corpus where ambiguity dominates is visible rather than silent.
             if let Some((_, n, a)) = &target {
                 if defining_modules
                     .get(&(n.clone(), *a))

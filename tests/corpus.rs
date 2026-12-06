@@ -59,18 +59,7 @@ fn elixir_files(root: &Path, out: &mut Vec<PathBuf>) {
         let path = entry.path();
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        // Duplicates that add runtime without adding coverage, and build
-        // output that is not the owner's code.
-        if matches!(
-            name.as_ref(),
-            ".git" | "deps" | "_build" | "node_modules" | ".elixir_ls"
-        ) {
-            continue;
-        }
-        // `.muse/worktrees/` holds duplicate copies of the same files. The
-        // parent is named `.muse`, so excluding only names *ending* in
-        // `worktrees` still recurses into every copy and counts them twice.
-        if name == ".muse" || name.ends_with("worktrees") {
+        if name.starts_with('.') || matches!(name.as_ref(), "deps" | "_build" | "node_modules") {
             continue;
         }
         if path.is_dir() {
@@ -411,10 +400,8 @@ fn parses_the_corpus_without_losing_a_byte() {
         "error nodes with no diagnostic are invisible to the user: {silent_errors:?}"
     );
     // Roadmap 0.8 states the bar as a *rate*: "parse failures <= 5% of
-    // distinct files". Asserting zero here would assert a stronger claim than
-    // the plan makes, and would fail every time the corpus is widened to a
-    // project whose syntax this parser does not yet handle. On the owner
-    // corpus the rate is 0.00% and both arms below hold trivially.
+    // distinct files". Asserting zero would claim more than the plan does and
+    // would fail when the corpus widens to a project this parser cannot handle.
     let failure_rate = 100.0 * files_with_error_nodes.len() as f64 / files.len() as f64;
     assert!(
         failure_rate <= 5.0,

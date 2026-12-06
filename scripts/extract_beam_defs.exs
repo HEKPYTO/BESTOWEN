@@ -49,7 +49,7 @@ defmodule ExtractBeamDefs do
         # extra environment argument. Left alone it reads as
         # `MACRO-foo/2` against an index that holds `foo/1`, and the comparison
         # reports a definition the compiler has and the index does not -- a miss
-        # the owner did not make. Stripping it makes a public macro comparable.
+        # the source did not make. Stripping it makes a public macro comparable.
         #
         # A `defmacrop` and a `defguardp` are private and leave no form here at
         # all, so the index holds them and this side never sees them.

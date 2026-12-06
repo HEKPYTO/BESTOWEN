@@ -202,7 +202,7 @@ def main() -> int:
             amap = alias_map(path)
             # Strictly the alias table, never a short-name match. `Application`
             # written bare in a file that does not alias it means *Elixir's*
-            # Application, not the workspace's `Example.Application`, and
+            # Application, not the workspace's `Peer.Application`, and
             # matching on the last segment called `Application.get_env` a false
             # negative. A short name with no alias is stdlib; a name written out
             # in full stands for itself.

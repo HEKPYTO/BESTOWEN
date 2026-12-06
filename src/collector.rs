@@ -35,14 +35,7 @@ use std::path::{Path, PathBuf};
 ///
 /// The corpus sweep's exclusions, so the walk sees the population the
 /// published file counts were measured over.
-const SKIPPED_DIRECTORIES: [&str; 6] = [
-    ".git",
-    "deps",
-    "_build",
-    "node_modules",
-    ".elixir_ls",
-    ".muse",
-];
+const SKIPPED_DIRECTORIES: [&str; 3] = ["deps", "_build", "node_modules"];
 
 /// What one walk found.
 pub struct Collector {
@@ -143,7 +136,7 @@ fn walk(
         let path = entry.path();
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if SKIPPED_DIRECTORIES.contains(&name.as_ref()) || name.ends_with("worktrees") {
+        if name.starts_with('.') || SKIPPED_DIRECTORIES.contains(&name.as_ref()) {
             continue;
         }
         let Ok(metadata) = std::fs::symlink_metadata(&path) else {

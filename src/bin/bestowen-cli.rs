@@ -723,12 +723,6 @@ fn check_command(args: &[String]) -> Result<ExitCode, std::string::String> {
                         "message": {"text": d.message},
                         "locations": [{
                             "physicalLocation": {
-                                // Repo-root-relative. GitHub code scanning drops
-                                // an absolute URI, so a log full of
-                                // `/Users/you/...` validates against the schema
-                                // and still shows nothing in the PR. Resolution
-                                // above keeps the absolute path, because that is
-                                // what the semantic layer keys modules on.
                                 "artifactLocation": {
                                     "uri": std::path::Path::new(path)
                                         .strip_prefix(&root_path)
@@ -758,7 +752,6 @@ fn check_command(args: &[String]) -> Result<ExitCode, std::string::String> {
                 "runs": [{
                     "tool": {"driver": {
                         "name": "bestowen",
-                        "informationUri": "https://github.com/HEKPYTO/BESTOWEN",
                         "rules": rules,
                     }},
                     "results": results,

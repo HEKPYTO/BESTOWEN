@@ -34,14 +34,14 @@ The last two are a property of the corpus, decided before any answer is seen,
 and both print what they dropped:
 
 ```
-<example_project>: candidates: 30 call site(s), 0 excluded as macros,
+private-workspace: candidates: 30 call site(s), 0 excluded as macros,
           5 excluded as name/arity shared across modules
 example:   candidates: 17 call site(s), 0 excluded as macros,
           0 excluded as name/arity shared across modules
 ```
 
-On the Elixir standard library and Credo, measured before this box cleared
-`/tmp`, the same filters left 3 probes from 34 candidates and 17 from 60. Those
+On the Elixir standard library and Credo, measured before temporary files were
+cleared, the same filters left 3 probes from 34 candidates and 17 from 60. Those
 two are recorded in `docs/spec/testing.md` and cannot be re-run here.
 
 ### Output

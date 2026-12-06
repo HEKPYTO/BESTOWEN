@@ -118,7 +118,7 @@ def want(probe: dict):
     """(module, name, arity) the probe is asking about.
 
     The module is returned, not discarded. Comparing name and arity alone lets
-    `Example.call/2` resolve to `Other.call/2` and pass, because the returned
+    `Peer.call/2` resolve to `Other.call/2` and pass, because the returned
     file really does define a `call/2` -- which is the shape a grouped alias
     bound to a same-named module elsewhere, and that happened for real.
     """
@@ -130,7 +130,7 @@ def enclosing_module(source: str, at: int) -> str | None:
     """The qualified module the line at index `at` sits inside.
 
     Checking only that the *file* declares the module is too weak: one file can
-    declare several -- `server_test.exs` declares `Example.Session.ServerTest`
+    declare several -- `server_test.exs` declares `Session.ServerTest`
     and `FakeConn`, `FakeController` and `FakeDHT` -- so an answer landing inside
     `FakeController` would satisfy a probe that asked for `ServerTest.run/2`.
     Tracked by indentation, which is how the source nests modules.
