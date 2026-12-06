@@ -111,7 +111,7 @@ def server(root: pathlib.Path, sites: dict) -> list:
 
 
 TARGET = re.compile(r"(?:([A-Z][\w.]*)\.)?([A-Za-z_]\w*[?!]?)/(\d+)")
-MODULE_DECL = re.compile(r"^\s*defmodule\s+([A-Z][\w.]*)", re.MULTILINE)
+MODULE_DECL = re.compile(r"^\s*(?:defmodule|defprotocol)\s+([A-Z][\w.]*)", re.MULTILINE)
 
 
 def want(probe: dict):
