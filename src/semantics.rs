@@ -409,7 +409,79 @@ fn read_def(def: &SyntaxNode<Bestowen>, lines: &LineIndex, src: &str) -> Vec<Def
 ///
 /// The features layer reads the same clause to answer "what arity is this
 /// definition written at", so the two cannot disagree about it.
+fn parenless_arity_range(clause: &SyntaxNode<Bestowen>) -> Option<(u32, u32)> {
+    let mut tokens = Vec::new();
+    let mut depth = 0i32;
+    for element in clause.descendants_with_tokens() {
+        if depth == 0 && matches!(element.kind(), SyntaxKind::Block | SyntaxKind::KeywordPair) {
+            break;
+        }
+        let Some(token) = element.into_token() else {
+            continue;
+        };
+        if token.kind().is_trivia() {
+            continue;
+        }
+        match token.kind() {
+            SyntaxKind::LParen if depth == 0 => return None,
+            SyntaxKind::When if depth == 0 => break,
+            SyntaxKind::LParen
+            | SyntaxKind::LBracket
+            | SyntaxKind::LCurly
+            | SyntaxKind::LBitstring => depth += 1,
+            SyntaxKind::RParen
+            | SyntaxKind::RBracket
+            | SyntaxKind::RCurly
+            | SyntaxKind::RBitstring => depth -= 1,
+            _ => {}
+        }
+        tokens.push(token);
+    }
+    let head = tokens.get(2..)?;
+    if head.is_empty() {
+        return Some((0, 0));
+    }
+    let mut end = head.len();
+    while end > 0 && head[end - 1].kind() == SyntaxKind::Comma {
+        end -= 1;
+    }
+    if end == 0 {
+        return Some((0, 0));
+    }
+    let mut depth = 0i32;
+    let mut commas = 0u32;
+    let mut defaults = 0u32;
+    let mut saw_parameter = false;
+    for token in &head[..end] {
+        match token.kind() {
+            SyntaxKind::LParen
+            | SyntaxKind::LBracket
+            | SyntaxKind::LCurly
+            | SyntaxKind::LBitstring => {
+                saw_parameter = true;
+                depth += 1;
+            }
+            SyntaxKind::RParen
+            | SyntaxKind::RBracket
+            | SyntaxKind::RCurly
+            | SyntaxKind::RBitstring => depth -= 1,
+            SyntaxKind::Comma if depth == 0 => commas += 1,
+            SyntaxKind::InMatch if depth == 0 => defaults += 1,
+            _ if depth == 0 => saw_parameter = true,
+            _ => {}
+        }
+    }
+    if !saw_parameter {
+        return Some((0, 0));
+    }
+    let written = commas + 1;
+    Some((written.saturating_sub(defaults), written))
+}
+
 pub(crate) fn arity_range(clause: &SyntaxNode<Bestowen>) -> (u32, u32) {
+    if let Some(range) = parenless_arity_range(clause) {
+        return range;
+    }
     let mut depth = 0i32;
     let mut commas = 0u32;
     let mut defaults = 0u32;
