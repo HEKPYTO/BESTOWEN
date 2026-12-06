@@ -108,12 +108,11 @@ chmod +x "$BIN"
 echo "verified sha256, wrote $(wc -c < "$BIN" | tr -d ' ') bytes to $BIN"
 
 # The first run builds expert's ElixirSense engine, which is where `Mix.install`
-# needs the network. It takes a couple of minutes and caches under
-# ~/Library/Caches/expert, so later runs are quick.
+# needs the network. It takes a couple of minutes and is cached for later runs.
 #
 # `HEX_HOME` is pointed somewhere clean on purpose: an expired OAuth token in
-# ~/.hex/hex.config fails the whole fetch with "Unchecked dependencies", and that
-# is the documented way this goes wrong.
+# the default hex config fails the whole fetch with "Unchecked dependencies",
+# and that is the documented way this goes wrong.
 echo "building expert's engine (a few minutes, then cached)"
 HEX_HOME="${HEX_HOME:-/tmp/expert-hex}" "$BIN" --version >/dev/null 2>&1 || true
 

@@ -72,16 +72,14 @@ mkdir -p /tmp/hex
 cd /tmp/ecto && HEX_HOME=/tmp/hex mix deps.get && HEX_HOME=/tmp/hex mix compile
 ```
 
-The first `expert` run on a machine also builds its ElixirSense engine into
-`~/Library/Caches/expert`; that is minutes, and it is why the log line says the
-build did not finish when it is only slow.
+The first `expert` run builds its ElixirSense engine into a local cache; that
+is minutes, and it is why the log line says the build did not finish when it
+is only slow.
 
-**This is the committed fixture, not a corpus.** Roadmap 3.9's bar is stated for
-the owner corpus. No corpus-level oracle is checked in -- `expert`'s answers for
-one were captured to `/tmp` and did not survive -- so the corpus figure is
-currently unmeasured rather than met. The bar in `roadmap.md` 3.9 is 95%, and
-`cargo test --test
-differential` fails on that assertion, by design.
+**This is the committed fixture, not a corpus.** Roadmap 3.9's bar is 95%.
+All 26 fixture probes agree with the committed oracle, so
+`cargo test --test differential` passes. No corpus oracle is committed;
+the corpus-scale figure is not measured here.
 
 Twenty-six probes on a hand-written fixture is a smoke test with teeth, not a
 population estimate. The measurement below runs the same comparison over a real
@@ -102,9 +100,7 @@ one. Same corpus, same list, every run on every machine. On this corpus that is
 **2,090 candidate call sites over 120 files, of which 198 were sampled.**
 `--per-file N` caps candidates at N per file (default 20); the cap biases
 probes toward the first N call sites of each file, so a corpus figure
-carries that caveat. Agent worktrees under `.muse` are skipped — they are
-byte-identical copies, and including them made Bestowen report references
-in trees `expert` never opens.
+Hidden directories and build output are skipped.
 Calls with no target inside the corpus are counted and printed rather than
 dropped silently; `--unresolved N` samples them too, so the cost of that filter
 is measurable instead of assumed.
@@ -115,7 +111,7 @@ python3 tests/differential/capture.py --expert /path/to/expert \
     --bestowen target/debug/bestowen --fixture /path/to/corpus \
     --sites /tmp/sites.json --out /tmp/oracle.json --tries 60 --timeout 1800
 BESTOWEN_DIFF_ROOT=/path/to/corpus BESTOWEN_DIFF_SITES=/tmp/sites.json \
-    BESTOWEN_DIFF_ORACLE=/tmp/oracle.json cargo test --test differential -- --ignored --nocapture
+    BESTOWEN_DIFF_ORACLE=/tmp/oracle.json cargo test --test differential -- --nocapture
 ```
 
 The three `BESTOWEN_DIFF_*` variables default to the committed fixture, so an
@@ -176,15 +172,12 @@ makes, so the number cannot describe code the server does not run.
 
 ## What it cannot tell you
 
-* **Not the owner corpus.** The owner corpus is private and gitignored. The
-  fixture is committed and small; the corpus run uses public third-party source
-  that is not vendored here, so the oracle for it lives outside the repository.
+* **Not a corpus-scale measurement.** The fixture is committed and small; the
+  corpus run uses public third-party source that is not vendored here, so its
+  oracle lives outside the repository.
 * **Not a macro test.** No probe checks that expanded code resolves; macro sites
   are excluded from the spec-defined figure precisely because we do not expand.
 * **Not captures or pipes.** The fixture has no `&mod.fun/1`, no `apply`, no
   dynamic dispatch. Those are unmeasured, not passing.
 * **One expert version.** The oracle records which one; re-capture when it
   changes or the comparison silently ages.
-* **Corpus parity is not yet measured.** See the recorded result above: the
-  corpus run is wired end to end, and its numbers are not in this file until a
-  full capture completes on the machine doing the measuring.

@@ -1,5 +1,5 @@
 # Real code, real names. Never committed.
-# Anchored: the private corpus is this directory and no other. Unanchored, it
+# Anchored: an ignored corpus is this directory and no other. Unanchored, it
 # also swallowed the fuzz seeds in `fuzz/corpus/`, which are hand-written
 # Elixir and have to be reviewable.
 /corpus/
@@ -43,18 +43,11 @@ erl_crash.dump
 # Python bytecode from the differential capture script
 __pycache__/
 
-# The probe file `examples/sites.rs` writes by default. Its own docstring says
-# `--out sites.json`, which lands in the repository root, and the entries below
-# only cover `tests/differential/sites-owner.json`. A probe file carries corpus
-# paths and module names, so an unignored default output is a leak waiting for
-# the first person who follows the documented command verbatim.
+# Generated probe files carry corpus paths and module names, so an unignored
+# default output is a leak waiting for the first person who follows a
+# documented command verbatim.
 /sites.json
-
-# Owner-corpus probe positions. The corpus is private and never committed
-# (README.md, roadmap 4.6); these carry its file paths and module names.
-# Regenerate: cargo run --release --example sites -- <corpus> --probes 30 \
-#     --out tests/differential/sites-owner.json
-tests/differential/sites-owner.json
+tests/differential/sites-*.json
 
 # Markdown is local-only. AGENTS.md allows only README.md beside the code,
 # LICENSE and CHANGELOG.md to be committed; everything else, including the

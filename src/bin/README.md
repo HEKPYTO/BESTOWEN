@@ -115,15 +115,14 @@ to know what the engine considers a call should ask here rather than scan the
 text: `attr :name, :boolean` is not a call, `Mod.name(` is qualified, and a
 cons cell is not a pipe. One process covers a whole tree, where spawning
 `references` per candidate re-walked the corpus each time -- 91s against 8s over
-`<example_project>`'s engine.
+`private-workspace`'s engine.
 
 `index` is also the project's population oracle: `bestowen-cli index --json
 <root> | jq .files` reports how many files its own collector walked, with the
-exclusions (`.git`, `deps`, `_build`, `node_modules`, `.elixir_ls`, `.muse`,
-`worktrees`) applied. Any latency figure should be checked against it. A
-hand-written walk that skipped only `_build` and `deps` counted 2,680 files for
-a project whose source is 120, because `.muse` holds agent worktrees with
-byte-identical copies.
+exclusions (hidden directories, `deps`, `_build` and `node_modules`) applied.
+Any latency figure should be checked against it. A hand-written walk that
+skipped only `_build` and `deps` counted 2,680 files for a project whose source
+is 120, because it counted hidden tool directories as source.
 
 The files that did not parse are named in the same output, under
 `parse_errors`, with the fields `check` publishes: the file, the line and

@@ -98,7 +98,7 @@ RUSTC=$(rustc --version 2>&1)
 ELIXIR=$(elixir --version 2>&1 | tail -1)
 
 # The corpora. The committed fixture is always in: it is the one with a
-# recorded parity figure. BESTOWEN_CORPUS is the owner's real projects, the
+# recorded parity figure. BESTOWEN_CORPUS is the private project list, the
 # same variable tests/corpus.rs reads; it is never committed, so it is not
 # written here either. ADVERSARIAL is the expert source tree, macro-heavy
 # real-world Elixir, and it is included on purpose: it is the corpus most

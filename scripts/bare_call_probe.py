@@ -53,7 +53,7 @@ def _rel(root, path):
 
 BIN = "target/release/bestowen"
 CLI = "target/release/bestowen-cli"
-SKIP = {".git", "deps", "_build", "node_modules", ".elixir_ls", ".muse"}
+SKIP = {"deps", "_build", "node_modules"}
 
 def sites(root: pathlib.Path, limit: int):
     """Bare call sites as (file, line, column, name), from the engine.
@@ -212,7 +212,7 @@ def main() -> int:
     defs_by_module = {}
     imports_by_module = {}
     for path in sorted(set(root.rglob("*.ex")) | set(root.rglob("*.exs"))):
-        if any(pp in SKIP or pp.endswith("worktrees") for pp in path.parts):
+        if any(pp.startswith(".") or pp in SKIP for pp in path.parts):
             continue
         text = path.read_text(errors="replace")
         mod = module_of(path, 10 ** 9)
@@ -306,7 +306,7 @@ def main() -> int:
     # when it was a harness. Open everything first, then ask.
     opened = set()
     for path in sorted(set(root.rglob("*.ex")) | set(root.rglob("*.exs"))):
-        if any(pp in SKIP or pp.endswith("worktrees") for pp in path.parts):
+        if any(pp.startswith(".") or pp in SKIP for pp in path.parts):
             continue
         opened.add(path)
         send({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {

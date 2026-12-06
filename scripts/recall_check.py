@@ -8,8 +8,8 @@
 is a real call. This asks the other half -- how many real calls did it *miss* --
 and it can, for one class, without `expert`.
 
-A qualified call names its own target in the source: `Example.pause(x)` is a
-reference to `Example.pause/1`, whatever any index believes. So for a probe
+A qualified call names its own target in the source: `Peer.pause(x)` is a
+reference to `Peer.pause/1`, whatever any index believes. So for a probe
 targeted at `Some.Module.fun/arity`, every occurrence of
 `Module.fun(` in the corpus is a reference the engine is obliged to report.
 
@@ -97,7 +97,7 @@ def main() -> int:
     sources = {
         str(p.relative_to(root)): p.read_text(errors="replace")
         for p in list(root.rglob("*.ex")) + list(root.rglob("*.exs"))
-        if not any(x in str(p) for x in ("/_build/", "/deps/", "/.muse/", "/.git/"))
+        if not any(x in str(p) for x in ("/_build/", "/deps/", "/node_modules/")) and not any(x.startswith(".") for x in p.relative_to(root).parts)
     }
     # Every qualified spelling of a module, longest first so `A.B.C` wins over `C`.
     checked = missed = 0
@@ -110,7 +110,7 @@ def main() -> int:
         # The full module name, and every *file-local* spelling of it.
         #
         # Real code writes `Wire.frame(...)`, not
-        # `Example.Peer.Wire.frame(...)`, so keying on the full name finds
+        # `Peer.Wire.frame(...)`, so keying on the full name finds
         # almost nothing. The aliases are read out of each file's own `alias`
         # lines here, as text -- deliberately not through the engine's
         # AliasTable, which would make the check agree with the thing it is

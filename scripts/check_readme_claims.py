@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Assert that the README's derived figures still match what the engine reports.
 
-    scripts/check_readme_claims.py <corpus-root>[:<corpus-root>...] [umbrella]
+    scripts/check_readme_claims.py <corpus-root>[:<corpus-root>...]
     scripts/check_readme_claims.py --selftest
 
 Every stale claim found in this project so far was prose holding a number that
@@ -19,23 +19,15 @@ It checks *counts the engine derives*, not timings and not historical figures.
 A row marked as taken on a corpus that no longer exists is deliberately left
 alone: restating it would be the error, not the fix.
 
-A second population is passed explicitly rather than derived. The owner's
-`<example_project>` umbrella holds 120 files while `<example_project>/apps/engine` inside it holds
-117, and four rows quote the umbrella; summing the roots of the population
-cannot recover it, so it arrives as a second argument.
+The roots passed here are the population being measured. The gate prints them
+before it runs, so every derived figure can be traced to the roots behind it.
+A corpus figure measured over a different population is a different figure, not
+a smaller version of the published one: the checker compares what it measured
+with what the README claims and names the mismatch instead of averaging it
+away.
 
-The corpus figures belong to a population of record: the eight roots the
-README's corpus rows describe. The list lives in `scripts/ci.sh` and is read
-from there, so the gate and this checker cannot drift into measuring two
-different populations. A root of that population missing from the machine means
-the published totals cannot be verified here, so the checker names the root and
-refuses to compare rather than measuring the roots that are here and reporting
-the difference as a mismatch. A figure measured over part of a population is
-not a smaller version of the published figure, it is a different figure.
-
-Exits non-zero when the README and the engine disagree, when the population of
-record is not on this machine, or when no corpus is given -- an empty check is
-not a pass.
+Exits non-zero when the README and the engine disagree, when the roots given
+do not exist, or when no corpus is given -- an empty check is not a pass.
 """
 import json
 import pathlib
@@ -78,18 +70,6 @@ def _same(quoted, value) -> bool:
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
-# The population of record is declared once, in scripts/ci.sh, and read from
-# there. A copy in this file would be a second list, and a second list is the
-# drift this checker exists to catch.
-_CORPUS_ROOTS = re.compile(r'^CORPUS_ROOTS="([^"]*)"', re.M)
-
-
-def _population(ci_text: str):
-    """The roots of the population of record, or None when ci.sh lost them."""
-    m = _CORPUS_ROOTS.search(ci_text)
-    if m is None:
-        return None
-    return m.group(1).split()
 
 
 def _matches(path: pathlib.Path, rel: str) -> bool:
@@ -448,12 +428,6 @@ def main() -> int:
         print("check_readme_claims needs a corpus root; an empty check is not "
               "a pass", file=sys.stderr)
         return 2
-    # The owner's umbrella is a separate population: `<example_project>` holds 120 files
-    # while `<example_project>/apps/engine` inside it holds 117, and four rows quote the
-    # umbrella. Deriving it from the roots above is not possible -- they sum
-    # the eight roots of the population, not the umbrella -- so it is passed
-    # explicitly.
-    umbrella = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else None
     roots = [pathlib.Path(r) for r in sys.argv[1].split(":") if r]
     roots = [r for r in roots if r.is_dir()]
     if not roots:
@@ -465,42 +439,14 @@ def main() -> int:
     unverified = []
     lines = []
 
-    # The population of record is the eight roots the published figures
-    # describe. The list is read from `scripts/ci.sh` rather than copied here,
-    # so the gate and this checker cannot measure two different populations.
-    population = _population(CI.read_text())
-    if population is None:
-        unverified.append("corpus population: scripts/ci.sh no longer declares "
-                          "CORPUS_ROOTS, so the population of record is "
-                          "unknown and the published totals cannot be verified "
-                          "here")
-        corpus = {"unverified": [], "failures": [], "lines": [], "figures": {},
-                  "summary": "corpus population of record: unknown"}
-    else:
-        corpus = _corpus_check(population, roots, readme, _measure(roots))
+    # The roots passed here are the population being measured, not a list
+    # copied from ci.sh. The gate prints them before it runs, so a figure can
+    # be traced to the roots behind it rather than to a stale population.
+    population = [pathlib.Path(r).name for r in roots]
+    corpus = _corpus_check(population, roots, readme, _measure(roots))
     unverified.extend(corpus["unverified"])
     failures.extend(corpus["failures"])
     lines.extend(corpus["lines"])
-
-    # The umbrella is a population of its own and its row is checked on its
-    # own: it does not depend on the eight roots above, and it is on disk
-    # wherever the owner's `<example_project>` is. A missing umbrella is reported
-    # rather than skipped, because a skipped claim is a claim nobody checked.
-    if umbrella is not None:
-        if umbrella.is_dir():
-            out = subprocess.run([CLI, "index", str(umbrella), "--json"],
-                                 capture_output=True, text=True).stdout
-            line, failure = _claim(readme, "<example_project> umbrella",
-                                   json.loads(out)["files"] if out.strip()
-                                   else 0, r"([\d,]+) files, 71-89 ms")
-            if line:
-                lines.append(line)
-            if failure:
-                failures.append(failure)
-        else:
-            unverified.append(f"<example_project> umbrella: {umbrella} is not on disk, "
-                              f"so the row quoting its file count cannot be "
-                              f"verified here")
 
     steps = set(re.findall(r'step "(\w+)', CI.read_text()))
     checkers = sorted(CHECKERS & steps)

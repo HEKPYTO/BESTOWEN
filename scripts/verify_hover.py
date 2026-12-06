@@ -27,7 +27,7 @@ import time
 BIN = "target/release/bestowen"
 
 # `Module.fun/2` and `fun/2`. The module is captured, not discarded: a probe
-# asking `Example.call/2` that resolved to `Other.call/2` produces a card naming
+# asking `Peer.call/2` that resolved to `Other.call/2` produces a card naming
 # the wrong function and would pass a name-and-arity comparison -- which is the
 # shape a grouped alias bound to a same-named module elsewhere, seen for real.
 TARGET = re.compile(r"(?:([A-Z][\w.]*)\.)?([A-Za-z_]\w*[?!]?)/(\d+)")

@@ -29,7 +29,7 @@ def main() -> int:
     files = sorted(
         p
         for p in list(root.rglob("*.ex")) + list(root.rglob("*.exs"))
-        if not any(x in str(p) for x in ("/_build/", "/deps/", "/.muse/", "/.git/"))
+        if not any(x in str(p) for x in ("/_build/", "/deps/", "/node_modules/")) and not any(x.startswith(".") for x in p.relative_to(root).parts)
     )
     server = subprocess.Popen(
         ["target/release/bestowen", "--stdio"],

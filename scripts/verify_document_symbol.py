@@ -143,13 +143,13 @@ def main() -> int:
     # disagrees with the engine about the population reports modules as missing
     # that were never indexed: this walk found 2,680 files where the engine
     # indexes 120, and blamed it for three.
-    SKIP = {".git", "deps", "_build", "node_modules", ".elixir_ls", ".muse"}
+    SKIP = {"deps", "_build", "node_modules"}
 
     def skipped(path: pathlib.Path, base: pathlib.Path) -> bool:
         # `base` is a parameter rather than a closure over the loop variable: a
         # NameError here would only fire in the multi-root configuration, which
         # is the one CI does not run.
-        return any(part in SKIP or part.endswith("worktrees")
+        return any(part.startswith(".") or part in SKIP
                    for part in path.relative_to(base).parts[:-1])
 
     total = dict(files=0, checked=0, empty=0, wrong=0, skipped=0)

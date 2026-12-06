@@ -342,11 +342,7 @@ fn offset_of(files: &Workspace, root: &Path, hit: &Hit) -> Option<u32> {
 /// nobody ships. Build output and dependency trees are skipped: they are not
 /// the project.
 fn workspace(root: &Path) -> Workspace {
-    // `.muse` holds agent worktrees: byte-identical copies of the same source,
-    // so including them made Bestowen report references in trees expert never
-    // opens. They are not the project.
-    const SKIP: [&str; 6] = ["_build", "deps", "node_modules", ".git", ".expert", ".muse"];
-    let mut paths = walk(root, &SKIP);
+    let mut paths = walk(root);
     paths.sort();
     paths
         .into_iter()
@@ -358,18 +354,19 @@ fn workspace(root: &Path) -> Workspace {
         .collect()
 }
 
-fn walk(dir: &Path, skip: &[&str]) -> Vec<PathBuf> {
+fn walk(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let Ok(entries) = std::fs::read_dir(dir) else {
         return out;
     };
     for entry in entries.flatten() {
-        if skip.contains(&entry.file_name().to_string_lossy().as_ref()) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || matches!(name.as_str(), "_build" | "deps" | "node_modules") {
             continue;
         }
         let path = entry.path();
         if path.is_dir() {
-            out.extend(walk(&path, skip));
+            out.extend(walk(&path));
         } else if path.extension().is_some_and(|e| e == "ex" || e == "exs") {
             out.push(path);
         }
@@ -498,28 +495,12 @@ impl Tally {
     }
 }
 
-/// Ignored by default, deliberately.
+/// Compares the committed fixture against its committed oracle. All 26 probes
+/// agree, so this runs in the ordinary suite and a regression is visible.
 ///
-/// This asserts the roadmap's 95% bar and **fails today**: 20 of 26 probes
-/// agree on the full result set (76.9%), and 20 of 24 (83.3%) once the spec's
-/// own exclusion for quote/unquote and macro-expansion probes is applied. Both
-/// are below the bar.
-///
-/// `BESTOWEN_DIFF_ROOT`, `BESTOWEN_DIFF_SITES` and `BESTOWEN_DIFF_ORACLE` point
-/// the identical comparison at another corpus -- the default is the committed
-/// fixture. A probe list hand-picked from a corpus measures the picker, so
-/// `examples/sites.rs` derives one from the trees instead; see
-/// `tests/differential/README.md`.
-///
-/// It was `#[ignore]`d while the fixture sat below the bar, on the reasoning
-/// that a suite red at baseline cannot signal a regression: every later change
-/// lands on red and a real one disappears. The fixture now agrees on the full
-/// result set, so it runs in the ordinary suite and any regression is visible.
-///
-/// **This is the committed fixture, not a corpus.** Roadmap 3.9's bar is stated
-/// for the owner corpus, and no corpus-level oracle is checked in -- `expert`'s
-/// answers for one were captured to `/tmp` and are gone. The figure below
-/// describes 26 probes over 7 modules and nothing wider.
+/// The three `BESTOWEN_DIFF_*` variables point the same comparison at another
+/// corpus; see `tests/differential/README.md`. Corpus-scale parity is not
+/// measured: no corpus oracle is committed.
 #[test]
 fn references_parity_against_expert() {
     let oracle_file = oracle_path();

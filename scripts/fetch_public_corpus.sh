@@ -5,13 +5,12 @@
 #   scripts/fetch_public_corpus.sh --check    # report what is present, fetch nothing
 #   scripts/fetch_public_corpus.sh --list     # print the list and stop
 #
-# The owner's own projects are the parity and performance target, but they are
-# one person's Elixir: seven apps, one house style, one set of library choices.
-# A parser that only ever sees that will be reported on by nobody who does not
-# know them. These are the repositories an Elixir shop actually deploys --
-# the web framework, the database layer, the job system, the GraphQL server --
-# so the parse-failure rate and the warm-latency figures are measured over code
-# the ecosystem wrote, not code one workspace wrote.
+# The baseline corpus is a private workspace: seven apps, one house style, one
+# set of library choices. A parser that only ever sees that will be reported on
+# by nobody who does not know it. These are the repositories an Elixir shop
+# actually deploys -- the web framework, the database layer, the job system, the
+# GraphQL server -- so the parse-failure rate and the warm-latency figures are
+# measured over code the ecosystem wrote, not code one workspace wrote.
 #
 # Shallow clones (`--depth 1`), and a repo that fails to clone is reported and
 # skipped rather than failing the run: a network hiccup on one project must not
@@ -21,7 +20,7 @@ set -uo pipefail
 
 DEST="${BESTOWEN_PUBLIC_CORPUS:-$HOME/<public_corpus>}"
 
-# owner/repo -- real projects with production deployments behind them.
+# org/repo -- real projects with production deployments behind them.
 REPOS=(
   "phoenixframework/phoenix"
   "elixir-ecto/ecto"

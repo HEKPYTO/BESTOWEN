@@ -4,9 +4,9 @@
 #   scripts/public_corpus_check.sh
 #
 # Run `scripts/fetch_public_corpus.sh` first. This is a SECOND measurement, not
-# a replacement baseline: the initial milestone exit bar is written against the public
-# corpus, and folding these clones into that default would move its denominator
-# and invalidate every figure the README publishes. So this runs its own sweep
+# a replacement baseline: the initial milestone exit bar is written against a default
+# baseline, and folding these clones into that default would move its
+# denominator and invalidate every figure the README publishes. So this runs
 # and reports its own numbers beside nothing else.
 #
 # Why two ratchets and not one. A flat `total <= 28` lets a library regression
