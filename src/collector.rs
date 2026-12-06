@@ -61,6 +61,70 @@ pub fn collect(root: &Path) -> Collector {
     collector
 }
 
+pub fn collect_dependencies(root: &Path) -> Collector {
+    let mut collector = Collector {
+        files: Vec::new(),
+        refused: Vec::new(),
+    };
+    let Ok(canonical_root) = root.canonicalize() else {
+        return collector;
+    };
+    let Ok(entries) = std::fs::read_dir(root.join("deps")) else {
+        return collector;
+    };
+    let mut seen = HashSet::new();
+    seen.insert(canonical_root.clone());
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') || SKIPPED_DIRECTORIES.contains(&name.as_ref()) {
+            continue;
+        }
+        let lib = entry.path().join("lib");
+        let Ok(metadata) = std::fs::symlink_metadata(&lib) else {
+            continue;
+        };
+        let is_link = metadata.file_type().is_symlink();
+        let canonical_lib = match lib.canonicalize() {
+            Ok(target) => target,
+            Err(_) => {
+                if is_link {
+                    refuse(&mut collector, lib, Reason::Broken);
+                }
+                continue;
+            }
+        };
+        if !canonical_lib.is_dir() {
+            continue;
+        }
+        if !canonical_lib.starts_with(&canonical_root) {
+            if is_link {
+                refuse(&mut collector, lib, Reason::OutsideRoot);
+            }
+            continue;
+        }
+        if !seen.insert(canonical_lib.clone()) {
+            if is_link {
+                refuse(&mut collector, lib, Reason::Cycle);
+            }
+            continue;
+        }
+        let Ok(relative) = canonical_lib.strip_prefix(&canonical_root) else {
+            continue;
+        };
+        let reported = root.join(relative);
+        walk(
+            &reported,
+            &canonical_lib,
+            &canonical_root,
+            root,
+            &mut seen,
+            &mut collector,
+        );
+    }
+    collector
+}
+
 fn walk(
     dir: &Path,
     canonical: &Path,
@@ -282,6 +346,47 @@ mod tests {
             collected.files,
             vec![root.join("deps/real.ex")],
             "the file is reported under its own path, not under the link's"
+        );
+    }
+
+    #[test]
+    fn dependencies_collect_only_lib_elixir_files() {
+        let root = fixture("depscollect");
+        for relative in [
+            "deps/dep/lib/dep.ex",
+            "deps/dep/lib/nested/deep.exs",
+            "deps/dep/test/dep_test.exs",
+            "deps/dep/lib/notes.txt",
+            "deps/dep/lib/_build/skip.ex",
+            "deps/dep/lib/node_modules/skip.ex",
+            "deps/dep/lib/deps/skip.ex",
+            "deps/dep/mix.exs",
+            "deps/.hidden/lib/hidden.ex",
+            "deps/other/lib/other.ex",
+        ] {
+            let path = root.join(relative);
+            std::fs::create_dir_all(path.parent().expect("a parent directory"))
+                .expect("create the fixture directory");
+            std::fs::write(&path, "defmodule Skip do\nend\n").expect("write the fixture");
+        }
+
+        let mut collected = collect_dependencies(&root).files;
+        collected.sort();
+
+        assert_eq!(
+            collected,
+            vec![
+                root.join("deps/dep/lib/dep.ex"),
+                root.join("deps/dep/lib/nested/deep.exs"),
+                root.join("deps/other/lib/other.ex"),
+            ]
+        );
+        assert!(
+            !collect(&root)
+                .files
+                .iter()
+                .any(|path| path.starts_with(root.join("deps"))),
+            "project collection still skips deps"
         );
     }
 }

@@ -1084,3 +1084,49 @@ fn a_panicking_request_returns_an_error_and_the_server_lives() {
     session.request(4, "shutdown", json!(null));
     session.notify("exit", json!(null));
 }
+
+#[test]
+fn definition_reaches_into_a_dependency_without_publishing_its_diagnostics() {
+    let root = fixture("depsindex");
+    let dep_lib = root.join("deps/dep/lib");
+    std::fs::create_dir_all(&dep_lib).expect("creating the dependency fixture");
+    std::fs::write(
+        dep_lib.join("dep.ex"),
+        "defmodule Dep do\n  def run, do: :ok\nend\n",
+    )
+    .expect("writing dep.ex");
+    let app = root.join("lib/app.ex");
+    let app_text = "defmodule App do\n  def go, do: Dep.run()\nend\n";
+    std::fs::write(&app, app_text).expect("writing app.ex");
+    let app_uri = path_to_uri(&app.to_string_lossy());
+    let dep_uri = path_to_uri(&dep_lib.join("dep.ex").to_string_lossy());
+    let mut session = Session::start();
+    session.initialize(&root);
+    session.notify(
+        "textDocument/didOpen",
+        json!({"textDocument": {"uri": app_uri, "languageId": "elixir", "version": 1, "text": app_text}}),
+    );
+    let definition = session.request(
+        2,
+        "textDocument/definition",
+        json!({"textDocument": {"uri": app_uri}, "position": {"line": 1, "character": 20}}),
+    );
+    let uri = definition["result"]["uri"]
+        .as_str()
+        .expect("a definition location");
+    assert!(
+        uri.ends_with("deps/dep/lib/dep.ex"),
+        "definition should cross into the dependency, got {uri}"
+    );
+    session.request(3, "shutdown", json!(null));
+    session.notify("exit", json!(null));
+    assert!(
+        !session.pending.iter().any(|m| {
+            m["method"] == json!("textDocument/publishDiagnostics")
+                && m["params"]["uri"] == json!(dep_uri)
+        }),
+        "no diagnostics should be published for the dependency: {:?}",
+        session.pending
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

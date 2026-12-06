@@ -40,6 +40,7 @@ struct Server {
     diag: std::cell::RefCell<Option<DiagCache>>,
     unpublished: std::cell::Cell<bool>,
     pending_edit: std::cell::RefCell<BTreeSet<String>>,
+    dependencies: BTreeSet<String>,
 }
 
 impl Server {
@@ -51,6 +52,7 @@ impl Server {
             diag: std::cell::RefCell::new(None),
             unpublished: std::cell::Cell::new(false),
             pending_edit: std::cell::RefCell::new(BTreeSet::new()),
+            dependencies: BTreeSet::new(),
         }
     }
 
@@ -68,6 +70,19 @@ impl Server {
         for path in found {
             if let Ok(text) = std::fs::read_to_string(&path) {
                 self.set_text(&path.to_string_lossy(), text);
+            }
+        }
+        let dependencies = bestowen::collector::collect_dependencies(root);
+        for refused in &dependencies.refused {
+            eprintln!("bestowen: refused to follow {refused}");
+        }
+        let mut found = dependencies.files;
+        found.sort();
+        for path in found {
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                let path = path.to_string_lossy().into_owned();
+                self.set_text(&path, text);
+                self.dependencies.insert(path);
             }
         }
     }
@@ -141,6 +156,9 @@ impl Server {
         items: &[LocatedDiagnostic],
         lines: Option<&LineIndex>,
     ) {
+        if self.dependencies.contains(path) {
+            return;
+        }
         let value: Vec<Value> = items
             .iter()
             .map(|d| {
@@ -180,6 +198,9 @@ impl Server {
     fn publish_all(&self, conn: &Connection, view: &View) {
         let all = self.all_semantic(&view.files, &view.workspace);
         for (path, source, _) in &view.files {
+            if self.dependencies.contains(path) {
+                continue;
+            }
             let mut item = self.parse_diagnostics(path, source);
             item.extend(all.get(path).into_iter().flatten().cloned());
             let Some(lines) = view.indexes.lines_of(path) else {
