@@ -838,45 +838,42 @@ impl AliasTable {
         }
     }
 
-    /// Fully expand a short name to the module it finally refers to.
+    /// Fully expand a short name through every alias in its head chain.
     ///
-    /// `alias Foo.Bar` then `alias Bar.Baz` makes `Baz` mean `Foo.Bar.Baz`,
-    /// so expansion follows the chain.
-    ///
-    /// **A cycle is not representable here, and that is worth stating rather
-    /// than defending against.** An alias's short name is a single segment, so
-    /// `binding` only ever matches one. The first expansion either resolves
-    /// immediately or produces a dotted name, and a dotted name can never
-    /// match a single-segment short again. The iteration bound below is
-    /// therefore not guarding against a known cycle; it is the thing that
-    /// makes termination unconditional, which is what roadmap 2.8 asks for.
+    /// The bound is load-bearing: a target ending in '.' leaves a single
+    /// segment that can bind again, so the chain is not structurally acyclic.
     pub fn resolve(&self, short: &str) -> Resolution {
-        let mut current = short.to_string();
+        self.resolve_bounded(short, short, MAX_ALIAS_EXPANSION)
+    }
 
-        for _ in 0..MAX_ALIAS_EXPANSION {
-            let Some(entry) = self.binding(&current) else {
-                return Resolution::Resolved(current);
-            };
-            let (head, tail) = match entry.target.split_once('.') {
-                Some(parts) => parts,
-                None => return Resolution::Resolved(entry.target.clone()),
-            };
-
-            // Only the head can be rewritten; the tail is written literally.
-            let resolved_head = match self.binding(head) {
-                Some(next) => next.target.clone(),
-                None => return Resolution::Resolved(entry.target.clone()),
-            };
-            current = if tail.is_empty() {
-                resolved_head
-            } else {
-                format!("{resolved_head}.{tail}")
+    fn resolve_bounded(&self, current: &str, original: &str, budget: usize) -> Resolution {
+        if budget == 0 {
+            return Resolution::TooDeep {
+                name: original.to_string(),
             };
         }
-
-        Resolution::TooDeep {
-            name: short.to_string(),
-        }
+        let Some(entry) = self.binding(current) else {
+            return Resolution::Resolved(current.to_string());
+        };
+        let Some((head, tail)) = entry.target.split_once('.') else {
+            return Resolution::Resolved(entry.target.clone());
+        };
+        let resolved_head = match self.resolve_bounded(head, original, budget - 1) {
+            Resolution::Resolved(name) if name == head => {
+                return Resolution::Resolved(entry.target.clone())
+            }
+            Resolution::Resolved(name) => name,
+            Resolution::TooDeep { .. } => {
+                return Resolution::TooDeep {
+                    name: original.to_string(),
+                }
+            }
+        };
+        Resolution::Resolved(if tail.is_empty() {
+            resolved_head
+        } else {
+            format!("{resolved_head}.{tail}")
+        })
     }
 }
 
