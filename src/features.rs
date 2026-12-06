@@ -2171,6 +2171,11 @@ pub fn candidate_modules(
     let aliases = AliasTable::from_index(caller);
 
     if let Some(qualifier) = call.qualifier.as_deref() {
+        if qualifier == "__MODULE__" {
+            if let Some(here) = crate::semantics::nearest_module_of(call.range, caller) {
+                return vec![here];
+            }
+        }
         return vec![aliases.resolve_qualified(qualifier)];
     }
 
@@ -3346,6 +3351,24 @@ mod tests {
         assert!(
             refs.is_empty(),
             "the variable call must not be indexed as a local reference"
+        );
+    }
+    #[test]
+    fn a_module_macro_qualifier_resolves_to_the_enclosing_module() {
+        let helper = "defmodule Helper do\n  def foo(x), do: x\nend\n";
+        let caller = "defmodule Caller do\n  import Helper\n  def foo(x), do: x\n  def go(x), do: __MODULE__.foo(x)\nend\n";
+        let files = vec![
+            ("helper.ex".to_string(), helper.to_string(), tree_of(helper)),
+            ("caller.ex".to_string(), caller.to_string(), tree_of(caller)),
+        ];
+        let tree = &files[1].2;
+        let offset = caller.rfind("foo(x)").unwrap() as u32;
+        let site = site_under(tree, offset).expect("a call site");
+        let pre = FileIndexes::build(&files);
+        assert_eq!(
+            Resolver::with_indexes(&files, &pre).target(tree, &site),
+            Some(("Caller".to_string(), "foo".to_string(), 1)),
+            "__MODULE__.foo is the local foo, not the imported Helper.foo"
         );
     }
 

@@ -893,7 +893,7 @@ impl<'a> Lexer<'a> {
                     // closing delimiter sits on its own line, so stepping over
                     // it whole is the only way to keep the hole balanced.
                     self.pos += 3;
-                    if !self.scan_sigil_heredoc_interpolating(q, false) {
+                    if !self.scan_sigil_heredoc_interpolating(q, true) {
                         return false;
                     }
                 }
@@ -2118,5 +2118,19 @@ mod tests {
         );
         assert_eq!(kinds(src), [Atom, After]);
         assert_eq!(texts(src), [":\"#{~s\"\"\"a#{x}b\"\"\"}\"", "after"]);
+    }
+    #[test]
+    fn a_plain_heredoc_inside_a_hole_does_not_strand_resume_state() {
+        let src = ":\"#{\"\"\"a#{1}b\"\"\"}\" after";
+        let lexed = lex(src);
+        assert!(
+            lexed.diagnostics.is_empty(),
+            "unexpected diagnostics: {:?}",
+            lexed.diagnostics
+        );
+        assert_eq!(kinds(src), [Atom, After]);
+        assert_eq!(texts(src), [":\"#{\"\"\"a#{1}b\"\"\"}\"", "after"]);
+        let rebuilt: std::string::String = (0..lexed.len()).map(|i| lexed.text(i)).collect();
+        assert_eq!(rebuilt, src, "the lexer lost bytes");
     }
 }

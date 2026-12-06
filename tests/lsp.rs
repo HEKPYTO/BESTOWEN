@@ -922,7 +922,7 @@ fn renaming_a_definition_rebinds_other_files_references() {
 }
 
 #[test]
-fn two_edits_before_a_request_are_both_visible() {
+fn two_edits_to_different_files_are_both_visible() {
     let root = fixture("two-edits");
     let helper = root.join("lib/helper.ex");
     let caller = root.join("lib/caller.ex");
