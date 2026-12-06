@@ -184,11 +184,11 @@ fn in_def(root: &Path, hit: &Hit) -> bool {
     let Some(offset) = byte_offset(root, hit) else {
         return false;
     };
-    if declaration_starts(root, &hit.0).contains(&offset) {
+    if declaration_name_contains(root, &hit.0, offset) {
         return true;
     }
     // ExUnit heads declare a named block with a macro call, so they have no
-    // `FunctionClause` name token for `declaration_starts` to find, and the hit
+    // `FunctionClause` name token for `declaration_name_contains` to find, and the hit
     // lands on the `test` / `describe` keyword. `expert` returns it as a
     // reference anyway; `includeDeclaration: false` excludes it, so counting
     // it charges a resolution miss for a declaration we never report.
@@ -202,7 +202,7 @@ fn in_def(root: &Path, hit: &Hit) -> bool {
 }
 
 /// Keywords that begin a declaration head, in either of the two forms: a
-/// `FunctionClause` name token, which `declaration_starts` finds in the tree,
+/// `FunctionClause` name token, which `declaration_name_contains` finds in the tree,
 /// or a macro call such as `test "..." do`, which has no name token at all.
 const DECLARATION_HEADS: [&str; 13] = [
     "def ",
@@ -220,23 +220,24 @@ const DECLARATION_HEADS: [&str; 13] = [
     "setup_all ",
 ];
 
-/// Byte offsets of each definition's own name token.
-fn declaration_starts(root: &Path, file: &str) -> &'static [u32] {
+/// Byte ranges of each definition's own name token.
+type NameRange = (u32, u32);
+
+fn declaration_name_contains(root: &Path, file: &str, offset: u32) -> bool {
     use std::cell::RefCell;
     use std::collections::HashMap;
     thread_local! {
-        static CACHE: RefCell<HashMap<PathBuf, &'static [u32]>> = RefCell::new(HashMap::new());
+        static CACHE: RefCell<HashMap<PathBuf, Vec<NameRange>>> = RefCell::new(HashMap::new());
     }
     let key = root.join(file);
     CACHE.with(|c| {
         let mut c = c.borrow_mut();
-        *c.entry(key.clone()).or_insert_with(|| {
+        let ranges = c.entry(key.clone()).or_insert_with(|| {
             let Ok(src) = std::fs::read_to_string(&key) else {
-                return &[][..];
+                return Vec::new();
             };
             let tree = parse_str(&src);
-            let v: Vec<u32> = tree
-                .syntax
+            tree.syntax
                 .descendants()
                 .filter(|n| n.kind() == SyntaxKind::FunctionClause)
                 .filter_map(|n| {
@@ -245,11 +246,57 @@ fn declaration_starts(root: &Path, file: &str) -> &'static [u32] {
                     n.children_with_tokens()
                         .filter_map(|c| c.into_token())
                         .find(|t| t.kind() == SyntaxKind::Identifier)
-                        .map(|t| u32::from(t.text_range().start()))
+                        .map(|t| {
+                            let range = t.text_range();
+                            (u32::from(range.start()), u32::from(range.end()))
+                        })
                 })
-                .collect();
-            Box::leak(v.into_boxed_slice())
-        })
+                .collect()
+        });
+        ranges
+            .iter()
+            .any(|&(start, end)| (start..end).contains(&offset))
+    })
+}
+fn in_typespec(root: &Path, hit: &Hit) -> bool {
+    let Some(offset) = byte_offset(root, hit) else {
+        return false;
+    };
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    thread_local! {
+        static CACHE: RefCell<HashMap<PathBuf, Vec<NameRange>>> = RefCell::new(HashMap::new());
+    }
+    let key = root.join(&hit.0);
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        let ranges = c.entry(key.clone()).or_insert_with(|| {
+            let Ok(src) = std::fs::read_to_string(&key) else {
+                return Vec::new();
+            };
+            let tree = parse_str(&src);
+            tree.syntax
+                .descendants()
+                .filter(|n| n.kind() == SyntaxKind::Attribute)
+                .filter_map(|n| {
+                    let head = n
+                        .children_with_tokens()
+                        .filter_map(|c| c.into_token())
+                        .find(|t| t.kind() == SyntaxKind::Identifier)?;
+                    if !matches!(
+                        head.text(),
+                        "spec" | "type" | "typep" | "opaque" | "callback" | "macrocallback"
+                    ) {
+                        return None;
+                    }
+                    let range = n.text_range();
+                    Some((u32::from(range.start()), u32::from(range.end())))
+                })
+                .collect()
+        });
+        ranges
+            .iter()
+            .any(|&(start, end)| (start..end).contains(&offset))
     })
 }
 
@@ -261,6 +308,9 @@ fn category(root: &Path, macro_sites: &BTreeSet<Hit>, hit: &Hit) -> &'static str
     // A head spanning several lines puts the name on a continuation line, so a
     // line-prefix test misses those and charges them to `local`.
     if in_def(root, hit) {
+        return "definition-site";
+    }
+    if in_typespec(root, hit) {
         return "definition-site";
     }
     let source = line_of(root, &hit.0, hit.1);
@@ -568,6 +618,7 @@ fn references_parity_against_expert() {
         let expected: BTreeSet<Hit> = raw
             .iter()
             .filter(|h| !in_def(root, h))
+            .filter(|h| !in_typespec(root, h))
             .filter(|h| match (want_arity, site_at(&files, root, h)) {
                 (Some(want), Some(site)) => site.arity == want,
                 _ => true,
@@ -833,6 +884,31 @@ fn byte_offset_counts_utf16_code_units() {
         22,
         "the column must survive the round trip"
     );
+}
+#[test]
+fn in_def_covers_the_definition_name_token_only() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("differential-in-def");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("the fixture directory");
+    let src = "defmodule A do\n  def schematic, do: :ok\n  def f(x), do: g(y)\n  def multi(\n    a \\\\ g(1)\n  ) do\n  end\n  test \"x\" do\n  end\n  @spec schematic() :: SchematicV.t()\nend\n";
+    std::fs::write(dir.join("in_def.ex"), src).expect("writing the fixture");
+    let at = |line: usize, needle: &str, within: u32| -> Hit {
+        let text = src.lines().nth(line).expect("a line");
+        (
+            "in_def.ex".to_string(),
+            line as u32,
+            text.find(needle).expect("the needle") as u32 + within,
+        )
+    };
+    assert!(in_def(&dir, &at(1, "schematic", 2)));
+    assert!(!in_def(&dir, &at(1, "schematic", 9)));
+    assert!(!in_def(&dir, &at(2, "g(y)", 0)));
+    assert!(!in_def(&dir, &at(2, "g(y)", 2)));
+    assert!(!in_def(&dir, &at(4, "g(1)", 0)));
+    assert!(in_def(&dir, &at(7, "test", 0)));
+    assert!(in_typespec(&dir, &at(9, "schematic", 0)));
+    assert!(in_typespec(&dir, &at(9, "SchematicV", 0)));
+    assert!(!in_typespec(&dir, &at(2, "g(y)", 0)));
 }
 
 /// The harness and the server answer the same question the same way.
