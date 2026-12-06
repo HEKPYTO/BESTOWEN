@@ -22,7 +22,7 @@ jobs:
     # result.
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # The runner image has git and node, not Rust.
       - name: Install rustup

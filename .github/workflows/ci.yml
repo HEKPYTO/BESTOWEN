@@ -11,7 +11,7 @@ jobs:
   ci:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # The runner image has git and node, not Rust. Bootstrap rustup; the
       # pinned channel and its components are installed by the next step.
