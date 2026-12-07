@@ -87,6 +87,7 @@ pub struct ModuleDef {
     pub has_function_from_string_or_file: bool,
     pub has_defprotocol: bool,
     pub has_defimpl: bool,
+    pub nested: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -221,6 +222,10 @@ fn read_module(
     let range = module.text_range();
     let (line, _) = lines.line_col(src, u32::from(range.start()) as usize);
     let name = qualified_name(module, tree);
+    let nested = module
+        .ancestors()
+        .skip(1)
+        .any(|a| a.kind() == SyntaxKind::Module && a != *tree);
 
     let body = module
         .descendants()
@@ -310,6 +315,7 @@ fn read_module(
         has_function_from_string_or_file,
         has_defprotocol,
         has_defimpl,
+        nested,
     }
 }
 
@@ -880,6 +886,26 @@ impl ModuleIndex {
         let Some(enclosing) = nearest_module_of(offset, self) else {
             return resolved;
         };
+        // A syntactically nested module is in scope by its last segment
+        // inside itself and its descendants; a dotted top-level name is not.
+        let mut best_name = String::new();
+        let mut best_width = u32::MAX;
+        for module in &self.modules {
+            if !module.nested || !module.range.contains_range(offset) {
+                continue;
+            }
+            if module.name.rsplit('.').next() != Some(qualified) {
+                continue;
+            }
+            let width = u32::from(module.range.end() - module.range.start());
+            if best_width > width {
+                best_width = width;
+                best_name = module.name.clone();
+            }
+        }
+        if !best_name.is_empty() {
+            return best_name;
+        }
         let segments: Vec<&str> = enclosing.split('.').collect();
         for take in (1..=segments.len()).rev() {
             let candidate = format!("{}.{}", segments[..take].join("."), qualified);
@@ -1437,6 +1463,47 @@ mod tests {
         assert_eq!(names, ["Outer", "Outer.Inner"]);
         assert!(index.module("Outer").unwrap().defs.is_empty());
         assert_eq!(index.module("Outer.Inner").unwrap().defs.len(), 1);
+        assert!(!index.module("Outer").unwrap().nested);
+        assert!(
+            index.module("Outer.Inner").unwrap().nested,
+            "a defmodule inside another defmodule is syntactically nested"
+        );
+    }
+
+    #[test]
+    fn a_syntactically_nested_module_resolves_its_last_segment_to_itself() {
+        let src = "defmodule Outer do\n  defmodule PassThroughRouter do\n    def push_stack(conn, value), do: conn\n    def plug(conn, opts), do: PassThroughRouter.push_stack(conn, opts)\n  end\nend\n";
+        let index = index_of(src);
+        let at = src.find("PassThroughRouter.push_stack").unwrap() as u32;
+        assert_eq!(
+            index.resolve_qualified_at(TextRange::empty(at.into()), "PassThroughRouter"),
+            "Outer.PassThroughRouter",
+            "a nested PassThroughRouter calling itself by its short name means the nested module"
+        );
+    }
+
+    #[test]
+    fn a_dotted_top_level_module_does_not_resolve_its_last_segment_to_itself() {
+        let src = "defmodule Absinthe.Logger do\n  def go, do: Logger.log(1, 2)\nend\n";
+        let index = index_of(src);
+        let at = src.find("Logger.log").unwrap() as u32;
+        assert_eq!(
+            index.resolve_qualified_at(TextRange::empty(at.into()), "Logger"),
+            "Logger",
+            "Absinthe.Logger was written dotted at top level, so Logger stays top-level"
+        );
+    }
+
+    #[test]
+    fn a_nested_descendant_resolves_its_nested_ancestor_by_last_segment() {
+        let src = "defmodule Outer do\n  defmodule PassThroughRouter do\n    def push_stack(conn, value), do: conn\n    defmodule ModulePlug do\n      def call(conn, opts), do: PassThroughRouter.push_stack(conn, opts)\n    end\n  end\nend\n";
+        let index = index_of(src);
+        let at = src.find("PassThroughRouter.push_stack").unwrap() as u32;
+        assert_eq!(
+            index.resolve_qualified_at(TextRange::empty(at.into()), "PassThroughRouter"),
+            "Outer.PassThroughRouter",
+            "ModulePlug sits inside the nested PassThroughRouter, so its short name is in scope there"
+        );
     }
 
     #[test]

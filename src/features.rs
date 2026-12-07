@@ -1053,6 +1053,7 @@ pub fn semantic_fingerprint(indexes: &[crate::semantics::ModuleIndex]) -> u64 {
             module.has_function_from_string_or_file.hash(&mut hasher);
             module.has_defprotocol.hash(&mut hasher);
             module.has_defimpl.hash(&mut hasher);
+            module.nested.hash(&mut hasher);
             module.struct_declarations.hash(&mut hasher);
             module.defs.len().hash(&mut hasher);
             for def in &module.defs {
@@ -2079,6 +2080,24 @@ mod tests {
     }
 
     #[test]
+    fn a_syntactically_nested_module_moves_the_fingerprint() {
+        let src = "defmodule Outer.Inner do\n  def f(x), do: x\nend\n";
+        let tree = parse_str(src).syntax;
+        let base_index = crate::semantics::module_index(&tree, src);
+        assert!(
+            !base_index.modules[0].nested,
+            "a dotted top-level module is not syntactically nested"
+        );
+        let mut nested_index = base_index.clone();
+        nested_index.modules[0].nested = true;
+        assert_ne!(
+            semantic_fingerprint(&[base_index]),
+            semantic_fingerprint(&[nested_index]),
+            "syntactic nesting changes what a short qualifier resolves to"
+        );
+    }
+
+    #[test]
     fn the_fingerprint_moves_only_when_the_workspace_moves() {
         let base = "defmodule A do\n  def f(x), do: x\n  def g(x), do: x\nend\n";
         let at = |src: &str| {
@@ -2744,6 +2763,30 @@ mod tests {
                 .len(),
             1,
             "a genuine nested Inner.f() still resolves to Outer.Inner"
+        );
+    }
+
+    #[test]
+    fn a_router_defined_inside_a_test_resolves_its_self_and_descendant_calls() {
+        let src = "defmodule PipelineTest do\n  test \"pipe_through\" do\n    defmodule PassThroughRouter do\n      def push_stack(conn, value), do: conn\n      def function_plug(conn, opts), do: PassThroughRouter.push_stack(conn, opts)\n      defmodule ModulePlug do\n        def call(conn, opts), do: PassThroughRouter.push_stack(conn, opts)\n      end\n    end\n  end\nend\n";
+        let files = vec![(
+            "pipeline_test.exs".to_string(),
+            src.to_string(),
+            tree_of(src),
+        )];
+        let index = ReferenceIndex::build(&files);
+        assert_eq!(
+            index
+                .references("PipelineTest.PassThroughRouter", "push_stack", 2)
+                .len(),
+            2,
+            "the self call and the ModulePlug call both land on the nested router"
+        );
+        assert!(
+            index
+                .references("PassThroughRouter", "push_stack", 2)
+                .is_empty(),
+            "no top-level PassThroughRouter takes these calls"
         );
     }
 
