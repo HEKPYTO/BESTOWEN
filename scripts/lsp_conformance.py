@@ -228,13 +228,13 @@ def sources(root, limit=None):
 
 def call_candidates(path, max_candidates=40):
     """(line, character) for bare calls, in capture.py's convention:
-    the line of a sites.json probe is 1-based, the character 0-based."""
+    both are 0-based, as in sites.json probes."""
     try:
         text = path.read_text(errors="replace")
     except OSError:
         return []
     found = []
-    for lineno, line in enumerate(text.splitlines(), start=1):
+    for lineno, line in enumerate(text.splitlines()):
         for match in CALL_RE.finditer(line):
             if match.group(1) not in KEYWORDS:
                 found.append((lineno, match.start(1), match.group(1)))
