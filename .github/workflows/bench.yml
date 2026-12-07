@@ -1,0 +1,83 @@
+name: bench
+
+on:
+  workflow_dispatch:
+    inputs:
+      corpus:
+        description: "Corpus path on the runner, or colon-separated corpus paths (empty = committed fixture only)"
+        required: false
+        type: string
+        default: ""
+      iterations:
+        description: "Warm repeats per probe (benchmark.sh --repeats)"
+        required: false
+        type: string
+        default: "15"
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    # Benchmarks are only comparable on one known machine, so this runs
+    # manually on the dedicated self-hosted `benchmark` runner -- never on a
+    # push, never on a shared hosted runner, and never as a long soak.
+    runs-on: [self-hosted, benchmark]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Elixir and Erlang
+        uses: erlef/setup-beam@v1
+        with:
+          otp-version: '29'
+          elixir-version: '1.20'
+
+      - name: Install rustup
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Install the pinned toolchain
+        shell: bash
+        run: rustup show active-toolchain
+
+      - name: Build release binaries
+        shell: bash
+        run: cargo build --release --locked --bin bestowen --bin bestowen-cli
+
+      # benchmark.sh refuses to measure without the pinned expert baseline.
+      # Verify the provisioned binary by digest when present; fetch the
+      # pinned, digest-verified build only when the runner does not have it.
+      - name: Ensure the pinned expert baseline
+        shell: bash
+        run: |
+          if [ -x /tmp/expert-bin/expert ]; then
+            bash scripts/fetch_expert.sh --check
+          else
+            bash scripts/fetch_expert.sh
+          fi
+
+      # BESTOWEN_CORPUS is the corpus list benchmark.sh already reads
+      # (colon-separated, appended to the committed fixture); empty keeps
+      # the fixture-only default run.
+      - name: Run the benchmark harness
+        shell: bash
+        env:
+          BESTOWEN_CORPUS: ${{ inputs.corpus }}
+        run: |
+          set -o pipefail
+          case "${{ inputs.iterations }}" in
+            ''|*[!0-9]*) echo "iterations must be a positive integer, got '${{ inputs.iterations }}'" >&2; exit 2 ;;
+          esac
+          bash scripts/benchmark.sh --repeats "${{ inputs.iterations }}" 2>&1 | tee benchmark.log
+
+      - name: Upload the benchmark log
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: benchmark-log
+          path: benchmark.log
+          if-no-files-found: warn
+          retention-days: 30

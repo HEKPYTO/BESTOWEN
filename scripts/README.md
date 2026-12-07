@@ -30,7 +30,7 @@ Verification tooling. Nothing here is a project dependency and nothing is shippe
 | `elixir_parse_oracle.py` | Compares accept and reject sets against `Code.string_to_quoted!`. Needs Elixir on `PATH`. |
 | `bare_call_probe.py` | Asks `definition` at each bare call site and reads the answer back from the source. |
 | `qualified_call_probe.py` | Asks `definition` at each qualified call site and reads the answer back from the source. |
-| `zero_findings.py` | Runs `check` per root, with the root's file count beside its finding count. Findings in intentional fixture paths are ignored and counted separately. |
+| `zero_findings.py` | Runs `check` per root, with the root's file count beside its finding count. Findings in intentional fixture paths are ignored and counted separately. `--library-only` also ignores findings under `test`, `tests` and `test_fixtures` segments, counted and labelled separately; without it every non-fixture finding is active. `scripts/ci.sh` enables it when `BESTOWEN_ZERO_FINDINGS_LIBRARY_ONLY=1`. |
 | `unclosed_brackets.py` | Checks that broken input produces a diagnostic. |
 | `refresh_oracle_answers.py` | Re-records only Bestowen's answers in the recorded oracle. Refuses to write if an oracle answer would change. |
 | `fetch_expert.sh` | Downloads and verifies the external Elixir language server used to produce an oracle. Performs a network download when invoked without `--check`. |
@@ -104,5 +104,7 @@ The full claims check is a release step, not a pull-request gate step. Run it on
 `fuzz/README.md` needs the pinned nightly in `fuzz/rust-toolchain.toml` (`nightly-2026-12-01`, with the `rust-src` component for the standard-library rebuild) and `cargo-fuzz`. Bump the pin in that file and in `.github/workflows/fuzz.yml` together; Dependabot updates the fuzz Cargo dependencies but not the toolchain pin. Linux is the fuzzing platform because macOS cannot link the address sanitizer; use `--sanitizer none` on macOS. The nightly fuzz job runs on a schedule, not per push.
 
 `benchmark.sh` needs `python3`, `rg` and `pgrep`, Elixir and the external language server binary when a comparison is requested. Every figure it prints carries its repeats, load and result counts. A missing corpus or tool fails the run rather than being dropped from the result.
+
+`.github/workflows/bench.yml` is manual-dispatch only and runs on a self-hosted runner labelled `benchmark`: a dedicated, known machine with Rust, Elixir/Erlang and the pinned expert baseline (`/tmp/expert-bin/expert`, verified or fetched by `fetch_expert.sh`) provisioned, because benchmark timings are only comparable on the same host. It is not a per-push or hosted-runner job, and there is no long (24-hour) benchmark job.
 
 `fetch_competitors.sh` needs `curl`, `unzip` or `python3`, `patch`, and network access. Its elixir-ls pre-install and Lexical build additionally need Elixir and git on `PATH`; without Elixir the pre-install is skipped with a warning and the first benchmark launch installs on demand (inside elixir-ls cold start). `benchmark_lsp.py` needs `python3`, `pgrep` (used to find each server's descendants when killing it; without it, descendant processes are not killed), and whatever runtime each named tool needs.

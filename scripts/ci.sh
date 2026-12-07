@@ -199,8 +199,18 @@ step "compare_compiler"    python3 scripts/compare_compiler.py \
 # Per-root diagnostics with the file count beside every number, for the same
 # reason `compare_compiler` is here rather than in CI: a root the walk skipped
 # comes back as a clean zero, and a row of zeros needs its denominator.
-step "zero_findings"       python3 scripts/zero_findings.py \
-  "$BESTOWEN_CORPUS"
+# BESTOWEN_ZERO_FINDINGS_LIBRARY_ONLY=1 scopes the sweep to library source:
+# findings under test paths are counted and labelled, not active. Unset
+# keeps the strict all-files scope. The scope is printed either way.
+if [ "${BESTOWEN_ZERO_FINDINGS_LIBRARY_ONLY:-}" = "1" ]; then
+  echo "  zero_findings scope: library-only (test/, tests/, test_fixtures/ findings ignored and counted)"
+  step "zero_findings"       python3 scripts/zero_findings.py --library-only \
+    "$BESTOWEN_CORPUS"
+else
+  echo "  zero_findings scope: all files (strict)"
+  step "zero_findings"       python3 scripts/zero_findings.py \
+    "$BESTOWEN_CORPUS"
+fi
 
 # Goto-definition, verified against the source text at the position the engine
 # returns: a definition must really declare the name that was asked about.

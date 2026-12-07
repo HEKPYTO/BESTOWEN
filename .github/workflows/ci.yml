@@ -167,6 +167,76 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+  # Full-corpus semantic gate, parallel to `semantic` above: same fetched
+  # tree, but BESTOWEN_CORPUS is deliberately unset, so scripts/ci.sh derives
+  # every root under BESTOWEN_PUBLIC_CORPUS (all 19 fetched roots) instead of
+  # the two feature-probe roots. BESTOWEN_ZERO_FINDINGS_LIBRARY_ONLY=1 scopes
+  # the zero-findings sweep to library source over that full tree.
+  # BESTOWEN_SITES stays unset too, so the sites-reading feature-probe steps
+  # (references, definition, hover) report as skipped in the log rather than
+  # passing vacuously against a sites file generated for one root.
+  semantic-full:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      BESTOWEN_PUBLIC_CORPUS: ${{ github.workspace }}/../public-corpus
+      BESTOWEN_ZERO_FINDINGS_LIBRARY_ONLY: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Cache the public corpus
+        uses: actions/cache@v6
+        with:
+          path: ${{ github.workspace }}/../public-corpus
+          key: public-corpus-v1-${{ hashFiles('scripts/fetch_public_corpus.sh') }}
+          restore-keys: |
+            public-corpus-v1-
+
+      - name: Fetch the public corpus
+        shell: bash
+        run: |
+          bash scripts/fetch_public_corpus.sh
+          test -d "$BESTOWEN_PUBLIC_CORPUS/phoenixframework/phoenix"
+          test -d "$BESTOWEN_PUBLIC_CORPUS/livebook-dev/livebook"
+
+      - name: Install Elixir and Erlang
+        uses: erlef/setup-beam@v1
+        with:
+          otp-version: '29'
+          elixir-version: '1.20'
+
+      - name: Install rustup
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Install the pinned toolchain
+        shell: bash
+        run: rustup show active-toolchain
+
+      - name: Build release binaries
+        shell: bash
+        run: cargo build --release --locked --bin bestowen --bin bestowen-cli
+
+      # No BESTOWEN_CORPUS and no BESTOWEN_SITES here (see job comment):
+      # ci.sh derives all roots from BESTOWEN_PUBLIC_CORPUS, and the
+      # sites-reading steps skip cleanly with a printed notice.
+      - name: Run scripts/ci.sh against the full corpus
+        shell: bash
+        run: |
+          set -o pipefail
+          bash scripts/ci.sh 2>&1 | tee ci-semantic-full.log
+
+      - name: Upload the CI log
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: semantic-full-ci-log
+          path: ci-semantic-full.log
+          if-no-files-found: warn
+          retention-days: 30
+
   # Short multi-client soak. No corpus fetch and no self-hosted runner: the
   # fake-server selftest plus a 10-second real-binary run over the committed
   # differential fixture keep this to a few minutes. The RSS bound is the
