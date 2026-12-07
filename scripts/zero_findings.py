@@ -10,6 +10,9 @@ empty-versus-dead ambiguity a vacuous pass hides behind, one level up.
 
 So each root's file count is read and printed next to its finding count, and a
 root that read no files is a failure rather than a zero.
+Findings under intentional fixture directories (`test/fixtures`,
+`test_fixtures/fixtures`, or any `fixtures`/`test_fixtures` segment) are
+ignored and reported as an ignored count beside each root, never as findings.
 
 Exits 0 when every root reads files and reports nothing; 2 when a root cannot
 be read at all; 1 when any root reports a finding.
@@ -20,9 +23,16 @@ import subprocess
 import sys
 
 
-def measure(root: str) -> tuple[int, int]:
-    """(files indexed, findings reported) for one root."""
+def is_intentional_fixture(path: str) -> bool:
+    """Broken fixture inputs are parser-error test data, not findings."""
+    parts = pathlib.PurePath(path).parts
+    return "fixtures" in parts or "test_fixtures" in parts
+
+
+def measure(root: str) -> tuple[int, int, int]:
+    """(files indexed, active findings, ignored fixture findings) for one root."""
     counts = {}
+    ignored = 0
     for sub in ("index", "check"):
         proc = subprocess.run(
             ["target/release/bestowen-cli", sub, root, "--json"]
@@ -31,16 +41,25 @@ def measure(root: str) -> tuple[int, int]:
             capture_output=True,
             text=True,
         )
-        if proc.returncode != 0:
+        # `check` exits 1 when error-severity findings exist (parse errors);
+        # its JSON is still the finding list, so 1 is usable there.
+        allowed = (0, 1) if sub == "check" else (0,)
+        if proc.returncode not in allowed:
             print(f"{root}: {sub} exited {proc.returncode}", file=sys.stderr)
-            return (-1, -1)
+            return (-1, -1, -1)
         try:
             payload = json.loads(proc.stdout)
         except json.JSONDecodeError as exc:
             print(f"{root}: {sub} did not emit JSON: {exc}", file=sys.stderr)
-            return (-1, -1)
-        counts[sub] = payload["files"] if sub == "index" else len(payload)
-    return counts["index"], counts["check"]
+            return (-1, -1, -1)
+        if sub == "index":
+            counts[sub] = payload["files"]
+        else:
+            active = [f for f in payload
+                      if not is_intentional_fixture(f.get("file", ""))]
+            ignored = len(payload) - len(active)
+            counts[sub] = len(active)
+    return counts["index"], counts["check"], ignored
 
 
 def require_binary(path: str) -> bool:
@@ -75,30 +94,39 @@ def _selftest() -> int:
         (root / "lib").mkdir(parents=True)
         (root / "lib" / "a.ex").write_text(
             "defmodule A do\n  def go, do: :ok\nend\n")
-        files, found = measure(str(root))
-        if (files, found) != (1, 0):
+        files, found, ignored = measure(str(root))
+        if (files, found, ignored) != (1, 0, 0):
             failures.append(f"a clean root read {files} files and {found} "
-                            f"findings, expected (1, 0)")
+                            f"findings ({ignored} ignored), expected (1, 0, 0)")
 
         (root / "lib" / "b.ex").write_text(
             "defmodule B do\n  def go, do: A.absent_function(1)\nend\n")
-        files, found = measure(str(root))
-        if found != 1:
+        files, found, ignored = measure(str(root))
+        if found != 1 or ignored != 0:
             failures.append(f"a root with an unresolved call reported {found} "
-                            f"findings, expected 1 -- this checker can no "
-                            f"longer fail")
+                            f"findings ({ignored} ignored), expected 1 active "
+                            f"-- this checker can no longer fail")
+
+        broken = root / "test" / "fixtures" / "broken.ex"
+        broken.parent.mkdir(parents=True)
+        broken.write_text("defmodule Broken do\n  def go do\n")
+        files, found, ignored = measure(str(root))
+        if found != 1 or ignored == 0:
+            failures.append(f"a broken fixture beside a real finding read "
+                            f"({files}, {found}, {ignored}), expected the "
+                            f"real finding active and the fixture ignored")
 
         # -1 is the sentinel `main` turns into exit 2; a clean (0, 0) would be
         # indistinguishable from a root the walk simply skipped.
-        files, found = measure(str(pathlib.Path(tmp) / "does-not-exist"))
-        if (files, found) != (-1, -1):
-            failures.append(f"a missing root read ({files}, {found}), "
-                            f"expected the (-1, -1) unreadable sentinel")
+        files, found, ignored = measure(str(pathlib.Path(tmp) / "does-not-exist"))
+        if (files, found, ignored) != (-1, -1, -1):
+            failures.append(f"a missing root read ({files}, {found}, {ignored}), "
+                            f"expected the (-1, -1, -1) unreadable sentinel")
 
     for f in failures:
         print(f"selftest: {f}", file=sys.stderr)
-    print(f"selftest: clean root, a root with a real finding, a missing root, "
-          f"{len(failures)} failed")
+    print(f"selftest: clean root, a root with a real finding, a broken "
+          f"fixture ignored beside it, a missing root, {len(failures)} failed")
     return 1 if failures else 0
 
 
@@ -121,17 +149,24 @@ def main() -> int:
     unreadable = False
     findings = 0
     total_files = 0
+    total_ignored = 0
     print(f"  {'root':34} {'files':>6} {'findings':>9}")
     for root in roots:
-        files, found = measure(root)
-        if files < 0:
+        files, found, ignored = measure(root)
+        if files == -1:
             unreadable = True
             continue
         total_files += files
         findings += found
+        total_ignored += ignored
         print(f"  {root[-34:]:34} {files:6} {found:9}")
+        if ignored:
+            print(f"    ignored {ignored} finding(s) in intentional fixture "
+                  f"paths (test/fixtures, test_fixtures/fixtures)")
 
     print(f"  {'total':34} {total_files:6} {findings:9}")
+    if total_ignored:
+        print(f"  ignored {total_ignored} intentional fixture finding(s) total")
     if unreadable:
         print("a root could not be read; the zeros above mean nothing", file=sys.stderr)
         return 2

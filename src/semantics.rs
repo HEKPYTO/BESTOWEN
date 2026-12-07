@@ -82,6 +82,11 @@ pub struct ModuleDef {
     pub struct_declarations: usize,
     pub struct_lines: Vec<u32>,
     pub has_defexception: bool,
+    pub has_unquote_def: bool,
+    pub has_defrecord: bool,
+    pub has_function_from_string_or_file: bool,
+    pub has_defprotocol: bool,
+    pub has_defimpl: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -228,9 +233,53 @@ fn read_module(
     let mut struct_declarations = 0usize;
     let mut struct_lines = Vec::new();
     let mut has_defexception = false;
+    let mut has_unquote_def = false;
+    let first = module
+        .children_with_tokens()
+        .filter_map(|c| c.into_token())
+        .find(|t| !t.kind().is_trivia());
+    let has_defprotocol = first.as_ref().is_some_and(|t| t.text() == "defprotocol");
+    let has_defimpl = first.is_some_and(|t| t.text() == "defimpl");
+    // Whether this module itself calls a generator outside a quote. A def
+    // naming one defines the generator, not a generated function.
+    let calls_own = |names: &[&str]| {
+        module
+            .descendants_with_tokens()
+            .filter_map(|c| c.into_token())
+            .filter(|t| t.kind() == SyntaxKind::Identifier && names.contains(&t.text()))
+            .any(|t| {
+                let Some(parent) = t.parent() else {
+                    return false;
+                };
+                if parent.ancestors().any(|a| a.kind() == SyntaxKind::Quote) {
+                    return false;
+                }
+                let owned = parent
+                    .ancestors()
+                    .find(|a| a.kind() == SyntaxKind::Module)
+                    .is_some_and(|m| m == *module);
+                if !owned {
+                    return false;
+                }
+                if parent.kind() == SyntaxKind::FunctionClause {
+                    let first = parent
+                        .children_with_tokens()
+                        .filter_map(|c| c.into_token())
+                        .find(|t| !t.kind().is_trivia());
+                    if first.is_some_and(|f| f.text_range() == t.text_range()) {
+                        return false;
+                    }
+                }
+                true
+            })
+    };
+    let has_defrecord = calls_own(&["defrecord"]);
+    let has_function_from_string_or_file =
+        calls_own(&["function_from_string", "function_from_file"]);
     for def in body {
         for entry in read_def(&def, lines, src) {
             if entry.name == "unquote" {
+                has_unquote_def = true;
                 continue;
             }
             if matches!(entry.kind, DefKind::Struct | DefKind::Defexception) {
@@ -256,6 +305,11 @@ fn read_module(
         struct_declarations,
         struct_lines,
         has_defexception,
+        has_unquote_def,
+        has_defrecord,
+        has_function_from_string_or_file,
+        has_defprotocol,
+        has_defimpl,
     }
 }
 

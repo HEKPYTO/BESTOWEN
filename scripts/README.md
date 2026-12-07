@@ -30,7 +30,7 @@ Verification tooling. Nothing here is a project dependency and nothing is shippe
 | `elixir_parse_oracle.py` | Compares accept and reject sets against `Code.string_to_quoted!`. Needs Elixir on `PATH`. |
 | `bare_call_probe.py` | Asks `definition` at each bare call site and reads the answer back from the source. |
 | `qualified_call_probe.py` | Asks `definition` at each qualified call site and reads the answer back from the source. |
-| `zero_findings.py` | Runs `check` per root, with the root's file count beside its finding count. |
+| `zero_findings.py` | Runs `check` per root, with the root's file count beside its finding count. Findings in intentional fixture paths are ignored and counted separately. |
 | `unclosed_brackets.py` | Checks that broken input produces a diagnostic. |
 | `refresh_oracle_answers.py` | Re-records only Bestowen's answers in the recorded oracle. Refuses to write if an oracle answer would change. |
 | `fetch_expert.sh` | Downloads and verifies the external Elixir language server used to produce an oracle. Performs a network download when invoked without `--check`. |

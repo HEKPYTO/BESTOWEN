@@ -850,11 +850,19 @@ impl WorkspaceFacts {
                 if module.has_defexception {
                     defines.insert((module.name.clone(), "exception".to_string(), 1));
                 }
+                if module.struct_declarations > 0 {
+                    defines.insert((module.name.clone(), "__struct__".to_string(), 0));
+                }
                 let owns_use = index.directives.iter().any(|d| {
                     d.kind == crate::semantics::DirectiveKind::Use
                         && nearest_module(index, d.range).as_deref() == Some(module.name.as_str())
                 });
-                if owns_use {
+                let generates = module.has_unquote_def
+                    || module.has_defrecord
+                    || module.has_function_from_string_or_file
+                    || module.has_defprotocol
+                    || module.has_defimpl;
+                if owns_use || generates {
                     macro_derived.insert(module.name.clone());
                 }
             }
@@ -895,6 +903,12 @@ pub fn semantic_fingerprint(indexes: &[crate::semantics::ModuleIndex]) -> u64 {
         for module in &index.modules {
             module.name.hash(&mut hasher);
             module.has_defexception.hash(&mut hasher);
+            module.has_unquote_def.hash(&mut hasher);
+            module.has_defrecord.hash(&mut hasher);
+            module.has_function_from_string_or_file.hash(&mut hasher);
+            module.has_defprotocol.hash(&mut hasher);
+            module.has_defimpl.hash(&mut hasher);
+            module.struct_declarations.hash(&mut hasher);
             module.defs.len().hash(&mut hasher);
             for def in &module.defs {
                 def.name.hash(&mut hasher);
@@ -972,7 +986,9 @@ pub fn semantic_diagnostics_for(
                 continue;
             };
             let target = index.resolve_qualified_at(call.range, qualifier);
-            if matches!(call.name.as_str(), "module_info" | "__info__") && call.arity <= 1 {
+            if matches!(call.name.as_str(), "module_info" | "__info__" | "unquote")
+                && matches!(call.arity, 0 | 1)
+            {
                 continue;
             }
             if call.arity == 0 && facts.types.contains(&(target.clone(), call.name.clone())) {
@@ -1875,6 +1891,45 @@ mod tests {
             at(exception),
             at(strukt),
             "defexception defines exception/1; defstruct does not"
+        );
+    }
+
+    #[test]
+    fn every_generation_flag_moves_the_fingerprint() {
+        let at = |src: &str| {
+            let tree = parse_str(src).syntax;
+            semantic_fingerprint(&[crate::semantics::module_index(&tree, src)])
+        };
+        let base = at("defmodule A do\n  def f(x), do: x\nend\n");
+        for (what, src) in [
+            (
+                "a skipped unquote def",
+                "defmodule A do\n  for g2 in [:g] do\n    def unquote(g2)(x), do: x\n  end\n  def f(x), do: x\nend\n",
+            ),
+            (
+                "defrecord",
+                "defmodule A do\n  import Record\n  defrecord :ping, [:a]\n  def f(x), do: x\nend\n",
+            ),
+            (
+                "function_from_string",
+                "defmodule A do\n  EEx.function_from_string(:def, :g, \"x\", [])\n  def f(x), do: x\nend\n",
+            ),
+            (
+                "function_from_file",
+                "defmodule A do\n  EEx.function_from_file(:def, :g, \"x.eex\", [])\n  def f(x), do: x\nend\n",
+            ),
+        ] {
+            assert_ne!(at(src), base, "{what} generates functions; it must move the fingerprint");
+        }
+        assert_ne!(
+            at("defprotocol A do\n  def f(x)\nend\n"),
+            at("defmodule A do\n  def f(x), do: x\nend\n"),
+            "defprotocol generates impl_for/__protocol__; it must move the fingerprint"
+        );
+        assert_ne!(
+            at("defimpl A, for: B do\n  def f(x), do: x\nend\n"),
+            at("defmodule A.B do\n  def f(x), do: x\nend\n"),
+            "a defimpl module must move the fingerprint"
         );
     }
 
@@ -3192,6 +3247,160 @@ mod tests {
             "other missing functions still report: {found:?}"
         );
         assert!(found[0].1.message.contains("does not define missing/1"));
+    }
+
+    #[test]
+    fn a_defstruct_callback_is_not_reported_as_missing() {
+        let (ws, files) = workspace_of(&[
+            ("cfg.ex", "defmodule Cfg do\n  defstruct [:a]\nend\n"),
+            (
+                "caller.ex",
+                "defmodule Caller do\n  def go, do: Cfg.__struct__()\nend\n",
+            ),
+        ]);
+        let found = semantic_diagnostics(&ws, &files);
+        assert!(
+            found.is_empty(),
+            "defstruct defines __struct__/0: {found:?}"
+        );
+        let (ws, files) = workspace_of(&[
+            ("cfg.ex", "defmodule Cfg do\n  defstruct [:a]\nend\n"),
+            (
+                "caller.ex",
+                "defmodule Caller do\n  def go, do: Cfg.missing(1)\nend\n",
+            ),
+        ]);
+        let found = semantic_diagnostics(&ws, &files);
+        assert_eq!(
+            found.len(),
+            1,
+            "other missing functions still report: {found:?}"
+        );
+    }
+
+    #[test]
+    fn a_function_generated_by_a_dynamic_unquote_def_is_not_reported() {
+        let (ws, files) = workspace_of(&[
+            (
+                "repo.ex",
+                "defmodule My.Repo do\n  for fun in [:get] do\n    def unquote(fun)(x) do\n      x\n    end\n  end\nend\n",
+            ),
+            (
+                "caller.ex",
+                "defmodule Caller do\n  def go, do: My.Repo.get(1)\nend\n",
+            ),
+        ]);
+        let found = semantic_diagnostics(&ws, &files);
+        assert!(found.is_empty(), "Oban.Repo shape: {found:?}");
+        let (ws, files) = workspace_of(&[
+            (
+                "ansi.ex",
+                "defmodule Colour do\n  make = fn name, code do\n    def unquote(name)(), do: code\n  end\n  make.(:red, 31)\nend\n",
+            ),
+            (
+                "caller.ex",
+                "defmodule Caller do\n  def go, do: Colour.red()\nend\n",
+            ),
+        ]);
+        let found = semantic_diagnostics(&ws, &files);
+        assert!(found.is_empty(), "IO.ANSI shape: {found:?}");
+    }
+
+    #[test]
+    fn a_function_generated_by_defrecord_is_not_reported() {
+        let (ws, files) = workspace_of(&[
+            (
+                "frame.ex",
+                "defmodule Mint.HTTP2.Frame do\n  import Record\n  defrecord :ping, [:stream_id]\nend\n",
+            ),
+            (
+                "caller.ex",
+                "defmodule Caller do\n  def go(f), do: Mint.HTTP2.Frame.ping(f)\nend\n",
+            ),
+        ]);
+        let found = semantic_diagnostics(&ws, &files);
+        assert!(found.is_empty(), "Mint.HTTP2.Frame.ping: {found:?}");
+    }
+
+    #[test]
+    fn a_protocol_generated_function_is_not_reported() {
+        let (ws, files) = workspace_of(&[
+            (
+                "protocol.ex",
+                "defprotocol Sample do\n  def render(term)\nend\n",
+            ),
+            (
+                "caller.ex",
+                "defmodule Caller do\n  def go(x), do: Sample.impl_for(x)\nend\n",
+            ),
+        ]);
+        let found = semantic_diagnostics(&ws, &files);
+        assert!(
+            found.is_empty(),
+            "defprotocol generates impl_for/1: {found:?}"
+        );
+    }
+
+    #[test]
+    fn a_call_resolving_to_a_defimpl_module_is_not_reported() {
+        let (ws, files) = workspace_of(&[(
+            "param.ex",
+            "defprotocol Phoenix.Param do\n  def to_param(term)\nend\n\ndefimpl Phoenix.Param, for: Integer do\n  def to_param(int), do: int\nend\n\ndefimpl Phoenix.Param, for: Any do\n  def to_param(x), do: Integer.to_string(x)\nend\n",
+        )]);
+        let found = semantic_diagnostics(&ws, &files);
+        assert!(
+            found.is_empty(),
+            "Phoenix.Param shape; Integer resolves to the impl: {found:?}"
+        );
+    }
+
+    #[test]
+    fn a_function_generated_from_a_string_or_file_is_not_reported() {
+        let (ws, files) = workspace_of(&[
+            (
+                "compiled.ex",
+                "defmodule Compiled do\n  EEx.function_from_string(:def, :sample, \"x\", [:a])\n  EEx.function_from_file(:def, :from_file, \"x.eex\", [:a])\nend\n",
+            ),
+            (
+                "caller.ex",
+                "defmodule Caller do\n  def go(a), do: Compiled.sample(a) + Compiled.from_file(a)\nend\n",
+            ),
+        ]);
+        let found = semantic_diagnostics(&ws, &files);
+        assert!(found.is_empty(), "function_from_*: {found:?}");
+    }
+
+    #[test]
+    fn a_qualified_unquote_call_is_not_reported() {
+        let (ws, files) = workspace_of(&[
+            (
+                "query.ex",
+                "defmodule Ecto.Query do\n  def run(x), do: x\nend\n",
+            ),
+            (
+                "caller.ex",
+                "defmodule Caller do\n  def go(type), do: Ecto.Query.unquote(type)\nend\n",
+            ),
+        ]);
+        let found = semantic_diagnostics(&ws, &files);
+        assert!(found.is_empty(), "Ecto.Query.unquote/1: {found:?}");
+    }
+
+    #[test]
+    fn a_missing_function_on_an_ordinary_module_still_reports() {
+        let (ws, files) = workspace_of(&[
+            (
+                "helper.ex",
+                "defmodule Helper do\n  def run(x), do: x\nend\n",
+            ),
+            (
+                "caller.ex",
+                "defmodule Caller do\n  def go, do: Helper.absent(1)\nend\n",
+            ),
+        ]);
+        let found = semantic_diagnostics(&ws, &files);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].1.message.contains("does not define absent/1"));
     }
 }
 
