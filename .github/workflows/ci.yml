@@ -100,7 +100,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
-      BESTOWEN_PUBLIC_CORPUS: ${{ runner.temp }}/public-corpus
+      BESTOWEN_PUBLIC_CORPUS: ${{ github.workspace }}/../public-corpus
     steps:
       - uses: actions/checkout@v7
 
@@ -113,7 +113,7 @@ jobs:
       - name: Cache the public corpus
         uses: actions/cache@v6
         with:
-          path: ${{ runner.temp }}/public-corpus
+          path: ${{ github.workspace }}/../public-corpus
           key: public-corpus-v1-${{ hashFiles('scripts/fetch_public_corpus.sh') }}
           restore-keys: |
             public-corpus-v1-
@@ -153,7 +153,7 @@ jobs:
       - name: Run scripts/ci.sh against the corpus
         shell: bash
         env:
-          BESTOWEN_CORPUS: ${{ runner.temp }}/public-corpus/phoenixframework/phoenix:${{ runner.temp }}/public-corpus/livebook-dev/livebook
+          BESTOWEN_CORPUS: ${{ github.workspace }}/../public-corpus/phoenixframework/phoenix:${{ github.workspace }}/../public-corpus/livebook-dev/livebook
         run: |
           set -o pipefail
           bash scripts/ci.sh 2>&1 | tee ci-semantic.log
