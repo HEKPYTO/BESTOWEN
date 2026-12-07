@@ -537,7 +537,7 @@ pub fn call_sites(
         let piped = piped_before(&tokens, i, qualifier.is_some())
             && !(next_is_call && call_is_chained(&tokens, i + 1));
         let found: u32 = if next_is_call {
-            match arity_at(&tokens, i + 1) {
+            match call_arity(&tokens[i + 1]) {
                 Some(a) => {
                     if piped {
                         a + 1
@@ -600,53 +600,206 @@ fn call_is_chained(
     false
 }
 
-fn arity_at(
-    tokens: &[rowan::SyntaxToken<crate::syntax::kind::Bestowen>],
-    open: usize,
-) -> Option<u32> {
-    let mut depth = 0i32;
-    let mut blocks = 0i32;
-    let mut commas = 0u32;
-    let mut any = false;
-    let mut in_pair_run = open.saturating_add(1) < tokens.len() && starts_a_pair(tokens, open);
+fn call_arity(open: &rowan::SyntaxToken<crate::syntax::kind::Bestowen>) -> Option<u32> {
+    // Count arguments over the tokens under the node owning the call's
+    // opening paren (a Call node for qualified calls). Subtrees whose
+    // commas are internal -- a case or with block, a keyword pair, a
+    // capture -- are pruned, so their commas never separate arguments.
+    // Other child nodes are walked through: a bracket access such as
+    // `opts[:x]` is a Call node here and the parser folds the following
+    // arguments into it, so its top-level commas are this call's
+    // separators, as are the commas after a comprehension's do block.
+    // Commas inside a for/with header, before its do, are suppressed.
+    // Trailing keyword pairs collapse into the single keyword-list
+    // argument.
+    let parent = open.parent()?;
+    let mut walk = ArityWalk::default();
+    walk_node(&parent, open.text_range(), &mut walk)
+}
 
-    for (i, token) in tokens.iter().enumerate().skip(open) {
-        match token.kind() {
-            SyntaxKind::Fn => blocks += 1,
-            SyntaxKind::Do if tokens.get(i + 1).is_none_or(|t| t.text() != ":") => blocks += 1,
-            SyntaxKind::End if blocks > 0 => blocks -= 1,
-            SyntaxKind::LParen
-            | SyntaxKind::LBracket
-            | SyntaxKind::LCurly
-            | SyntaxKind::LBitstring => {
-                if depth >= 1 {
-                    any = true;
-                }
-                depth += 1;
+#[derive(Default)]
+struct ArityWalk {
+    depth: i32,
+    started: bool,
+    args: u32,
+    segment: bool,
+    segment_is_keyword: bool,
+    keyword_run: bool,
+    header_pending: bool,
+    last_kind: Option<SyntaxKind>,
+    last_text: String,
+}
+
+impl ArityWalk {
+    fn mark(&mut self, keyword: bool) {
+        if !self.segment {
+            self.segment_is_keyword = keyword;
+            self.segment = true;
+        }
+    }
+
+    fn finish_segment(&mut self) {
+        if self.segment && !(self.segment_is_keyword && self.keyword_run) {
+            self.args += 1;
+        }
+        if self.segment {
+            self.keyword_run = self.segment_is_keyword;
+        }
+        self.segment = false;
+        self.segment_is_keyword = false;
+        self.header_pending = false;
+    }
+
+    fn on_token(
+        &mut self,
+        token: &rowan::SyntaxToken<crate::syntax::kind::Bestowen>,
+        open_range: rowan::TextRange,
+    ) -> Option<u32> {
+        if token.kind().is_trivia() {
+            return None;
+        }
+        let kind = token.kind();
+        let mut done = None;
+        if !self.started {
+            if kind == SyntaxKind::LParen && token.text_range() == open_range {
+                self.started = true;
+                self.depth = 1;
             }
-            SyntaxKind::RParen
-            | SyntaxKind::RBracket
-            | SyntaxKind::RCurly
-            | SyntaxKind::RBitstring => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(u32::from(any) + commas);
+        } else {
+            match kind {
+                SyntaxKind::LParen
+                | SyntaxKind::LBracket
+                | SyntaxKind::LCurly
+                | SyntaxKind::LBitstring => {
+                    self.mark(false);
+                    self.depth += 1;
                 }
+                SyntaxKind::RParen
+                | SyntaxKind::RBracket
+                | SyntaxKind::RCurly
+                | SyntaxKind::RBitstring => {
+                    self.depth -= 1;
+                    if self.depth == 0 {
+                        self.finish_segment();
+                        done = Some(self.args);
+                    } else {
+                        self.mark(false);
+                    }
+                }
+                SyntaxKind::Comma if self.depth == 1 => {
+                    if !self.header_pending {
+                        self.finish_segment();
+                    }
+                }
+                _ => self.mark(false),
             }
-            SyntaxKind::Comma if depth == 1 && blocks == 0 => {
-                match (in_pair_run, starts_a_pair(tokens, i)) {
-                    (true, _) => {}
-                    (false, _) => {
-                        commas += 1;
-                        in_pair_run = starts_a_pair(tokens, i);
+        }
+        self.last_kind = Some(kind);
+        self.last_text = token.text().to_string();
+        done
+    }
+}
+
+fn walk_node(
+    node: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+    open_range: rowan::TextRange,
+    walk: &mut ArityWalk,
+) -> Option<u32> {
+    for element in node.children_with_tokens() {
+        match element {
+            rowan::SyntaxElement::Node(child) => {
+                if walk.started {
+                    if arity_pruned(&child, walk) {
+                        walk.mark(child.kind() == SyntaxKind::KeywordPair);
+                        if walk.header_pending && contains_do(&child) {
+                            walk.header_pending = false;
+                        }
+                        if let Some(last) = last_token(&child) {
+                            // A pruned node can absorb the comma separating
+                            // this argument from the next one; that comma
+                            // is this call's separator too. While a header
+                            // is still waiting for its do, a trailing
+                            // comma is a generator separator.
+                            if walk.depth == 1
+                                && !walk.header_pending
+                                && last.kind() == SyntaxKind::Comma
+                            {
+                                walk.finish_segment();
+                            }
+                            walk.last_kind = Some(last.kind());
+                            walk.last_text = last.text().to_string();
+                        }
+                    } else {
+                        if child.kind() == SyntaxKind::Call
+                            && walk.last_kind == Some(SyntaxKind::Identifier)
+                            && matches!(walk.last_text.as_str(), "for" | "with")
+                        {
+                            walk.header_pending = true;
+                        }
+                        if let Some(args) = walk_node(&child, open_range, walk) {
+                            return Some(args);
+                        }
                     }
                 }
             }
-            _ if depth >= 1 => any = true,
-            _ => {}
+            rowan::SyntaxElement::Token(token) => {
+                if let Some(args) = walk.on_token(&token, open_range) {
+                    return Some(args);
+                }
+            }
         }
     }
     None
+}
+
+fn arity_pruned(node: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>, walk: &ArityWalk) -> bool {
+    match node.kind() {
+        SyntaxKind::Block
+        | SyntaxKind::KeywordPair
+        | SyntaxKind::CaptureExpr
+        | SyntaxKind::Quote => true,
+        SyntaxKind::Call => {
+            let first = first_token(node);
+            let header = walk.last_kind == Some(SyntaxKind::Identifier)
+                && matches!(walk.last_text.as_str(), "for" | "with");
+            // for/with header calls are walked through with their commas
+            // suppressed until the do; pruning them would hide the comma
+            // separating this argument from a following one.
+            !header
+                && (first.is_some_and(|t| matches!(t.kind(), SyntaxKind::Fn | SyntaxKind::Dot))
+                    || node.children().any(|child| {
+                        child.kind() == SyntaxKind::Block
+                            || (child.kind() == SyntaxKind::KeywordPair
+                                && first_token(&child).is_some_and(|t| t.text() == "do:"))
+                    }))
+        }
+        _ => false,
+    }
+}
+
+fn first_token(
+    node: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+) -> Option<rowan::SyntaxToken<crate::syntax::kind::Bestowen>> {
+    node.children_with_tokens()
+        .filter_map(|e| e.into_token())
+        .find(|t| !t.kind().is_trivia())
+}
+
+fn last_token(
+    node: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>,
+) -> Option<rowan::SyntaxToken<crate::syntax::kind::Bestowen>> {
+    node.descendants_with_tokens()
+        .filter_map(|e| e.into_token())
+        .filter(|t| !t.kind().is_trivia())
+        .last()
+}
+
+fn contains_do(node: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>) -> bool {
+    node.descendants().any(|n| {
+        n.kind() == SyntaxKind::Block
+            || (n.kind() == SyntaxKind::KeywordPair
+                && first_token(&n).is_some_and(|t| t.text() == "do:"))
+    })
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -739,14 +892,6 @@ pub fn semantic_diagnostics(
         per_file(files, |_, _, src, tree| module_index(tree, src));
     let facts = WorkspaceFacts::of(&indexes);
     semantic_diagnostics_for(workspace, files, &indexes, &facts, None)
-}
-
-fn starts_a_pair(tokens: &[rowan::SyntaxToken<crate::syntax::kind::Bestowen>], at: usize) -> bool {
-    let next = tokens[at + 1..]
-        .iter()
-        .find(|t| !t.kind().is_trivia())
-        .map(|t| (t.kind(), t.text()));
-    matches!(next, Some((SyntaxKind::Identifier, text)) if text.ends_with(':'))
 }
 
 fn is_language_module(name: &str) -> bool {
@@ -1074,7 +1219,7 @@ fn all_call_sites(tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>) -> Ve
         {
             continue;
         }
-        let Some(mut arity) = arity_at(&tokens, i + 1) else {
+        let Some(mut arity) = call_arity(&tokens[i + 1]) else {
             continue;
         };
         if piped_before(&tokens, i, true) && !call_is_chained(&tokens, i + 1) {
@@ -3458,6 +3603,206 @@ mod tests {
         let found = semantic_diagnostics(&ws, &files);
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].1.message.contains("does not define absent/1"));
+    }
+    #[test]
+    fn block_and_comprehension_arguments_count_as_one_argument() {
+        for (label, src, name, arity) in [
+            (
+                "qualified for with do:",
+                "defmodule A do\n  def go(xs), do: Enum.sort(for x <- xs, do: x)\nend\n",
+                "sort",
+                1,
+            ),
+            (
+                "bare for with do:",
+                "defmodule A do\n  def go(xs), do: foo(for x <- xs, do: x)\nend\n",
+                "foo",
+                1,
+            ),
+            (
+                "for with do/end",
+                "defmodule A do\n  def go(xs), do: Enum.sort(for x <- xs do x end)\nend\n",
+                "sort",
+                1,
+            ),
+            (
+                "multi-line for with do/end",
+                "defmodule A do\n  def go(xs) do\n    Enum.sort(for x <- xs do\n      x\n    end)\n  end\nend\n",
+                "sort",
+                1,
+            ),
+            (
+                "multi-line comprehension",
+                "defmodule A do\n  def go(xs) do\n    Enum.sort(for x <- xs,\n      do: x)\n  end\nend\n",
+                "sort",
+                1,
+            ),
+            (
+                "multi-line for with a filter",
+                "defmodule A do\n  def go(entries) do\n    Enum.sort(\n      for entry <- entries,\n          String.ends_with?(entry),\n          do: entry\n    )\n  end\nend\n",
+                "sort",
+                1,
+            ),
+            (
+                "case as one argument",
+                "defmodule A do\n  def go(x), do: foo(case x do :ok -> 1 end)\nend\n",
+                "foo",
+                1,
+            ),
+            (
+                "with as one argument",
+                "defmodule A do\n  def go(x), do: foo(with {:ok, v} <- x, do: v)\nend\n",
+                "foo",
+                1,
+            ),
+            (
+                "for as second argument",
+                "defmodule A do\n  def go(xs), do: foo(1, for x <- xs, do: x)\nend\n",
+                "foo",
+                2,
+            ),
+            (
+                "for with a filter call",
+                "defmodule A do\n  def go(entries), do: Enum.sort(for entry <- entries, String.ends_with?(entry, \".ex\"), do: entry)\nend\n",
+                "sort",
+                1,
+            ),
+            (
+                "two comma args",
+                "defmodule A do\n  def go, do: foo(1, 2)\nend\n",
+                "foo",
+                2,
+            ),
+            (
+                "keyword-pair args",
+                "defmodule A do\n  def go, do: foo(1, a: 2, b: 3)\nend\n",
+                "foo",
+                2,
+            ),
+            (
+                "keyword list only",
+                "defmodule A do\n  def go, do: foo(a: 2, b: 3)\nend\n",
+                "foo",
+                1,
+            ),
+            (
+                "empty args",
+                "defmodule A do\n  def go, do: foo()\nend\n",
+                "foo",
+                0,
+            ),
+            (
+                "trailing comma",
+                "defmodule A do\n  def go, do: foo(1, 2,)\nend\n",
+                "foo",
+                2,
+            ),
+            (
+                "nested bare calls",
+                "defmodule A do\n  def go, do: foo(bar(1, 2), baz(3))\nend\n",
+                "foo",
+                2,
+            ),
+            (
+                "nested qualified calls",
+                "defmodule A do\n  def go(xs), do: Enum.sort(Enum.map(xs, fn x -> x end))\nend\n",
+                "sort",
+                1,
+            ),
+            (
+                "inner nested call",
+                "defmodule A do\n  def go(xs), do: Enum.sort(Enum.map(xs, fn x -> x end))\nend\n",
+                "map",
+                2,
+            ),
+            (
+                "piped with for",
+                "defmodule A do\n  def go(xs), do: xs |> Enum.sort(for x <- xs, do: x)\nend\n",
+                "sort",
+                2,
+            ),
+            (
+                "piped simple",
+                "defmodule A do\n  def go(xs), do: xs |> foo(1)\nend\n",
+                "foo",
+                2,
+            ),
+        ] {
+            let tree = tree_of(src);
+            let sites = call_sites(&tree, Some(name), None);
+            assert_eq!(
+                sites.len(),
+                1,
+                "{label}: expected one {name} call site, got {sites:?}"
+            );
+            assert_eq!(sites[0].arity, arity, "{label}: {name} arity");
+            assert_eq!(
+                call_sites(&tree, Some(name), Some(arity)).len(),
+                1,
+                "{label}: site filtered by arity"
+            );
+        }
+    }
+
+    #[test]
+    fn a_comprehension_argument_does_not_report_a_wrong_arity() {
+        let (ws, files) = workspace_of(&[
+            (
+                "enum.ex",
+                "defmodule Enum do\n  def sort(list), do: list\nend\n",
+            ),
+            (
+                "caller.ex",
+                "defmodule Caller do\n  def go(entries), do: Enum.sort(for entry <- entries, String.ends_with?(entry, \".ex\"), do: entry)\nend\n",
+            ),
+        ]);
+        let found = semantic_diagnostics(&ws, &files);
+        assert!(found.is_empty(), "{found:?}");
+    }
+    #[test]
+    fn a_bracket_access_argument_does_not_absorb_the_following_arguments() {
+        for (label, src, name, arity) in [
+            (
+                "access then plain argument",
+                "defmodule A do\n  def go(opts), do: Enum.each(opts[:formatters], fun)\nend\n",
+                "each",
+                2,
+            ),
+            (
+                "access then access",
+                "defmodule A do\n  def go(opts), do: ExUnit.Filters.normalize(opts[:include], opts[:exclude])\nend\n",
+                "normalize",
+                2,
+            ),
+            (
+                "access in the middle",
+                "defmodule A do\n  def go(opts), do: Mix.Project.in_project(app, opts[:dest], config, fun)\nend\n",
+                "in_project",
+                4,
+            ),
+            (
+                "multi-generator for with do/end",
+                "defmodule A do\n  def go(xs, ys), do: Enum.sort(for x <- xs, y <- ys do {x, y} end)\nend\n",
+                "sort",
+                1,
+            ),
+            (
+                "for do/end then plain argument",
+                "defmodule A do\n  def go do\n    Enum.reduce(\n      for e1 <- 1..5, e2 <- 1..5 do\n        tuple([e1])\n      end,\n      fun\n    )\n  end\nend\n",
+                "reduce",
+                2,
+            ),
+            (
+                "for do/end then capture",
+                "defmodule A do\n  def go do\n    opt_union(atom([:x]), Enum.reduce(\n      for e1 <- 1..5, e2 <- 1..5 do\n        tuple([atom([e1]), atom([e2])])\n      end,\n      &opt_union/2\n    ))\n  end\nend\n",
+                "reduce",
+                2,
+            ),
+        ] {
+            let sites = call_sites(&tree_of(src), Some(name), None);
+            assert_eq!(sites.len(), 1, "{label}: {sites:?}");
+            assert_eq!(sites[0].arity, arity, "{label}: {name} arity");
+        }
     }
 }
 
