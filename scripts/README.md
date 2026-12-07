@@ -16,6 +16,7 @@ Verification tooling. Nothing here is a project dependency and nothing is shippe
 | `measure_lsp.py` | Load and warm-query latency over LSP on one project, with no comparison tool involved. |
 | `edit_profile.py` | Times an edit that moves the workspace against one that does not. |
 | `broken_project_check.py` | Breaks one real file, opens the whole project and checks that the other files still answer. |
+| `lsp_soak.py` | Soaks one server over a corpus: repeated didChange edits plus references, definition, hover and documentSymbol queries at a known probe, a corpus-wide rename by didChange, a restart, server RSS growth against a printed bound, and per-feature p50/p95 latency. `--selftest` drives a fake server at the process boundary over a tiny fixture. |
 | `protocol_robustness.py` | Sends malformed input to the CLI and the server and fails on a crash or hang. |
 | `recall_check.py` | For each probe target, requires every qualified call in the source to appear in `references`. |
 | `verify_references.py` | Reads every reported reference position out of the corpus source and rejects unjustified positions. |
