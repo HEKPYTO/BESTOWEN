@@ -690,8 +690,14 @@ impl<'a> Lexer<'a> {
                 }
                 Some(b'~') if matches!(self.peek_at(1), Some(c) if is_ident_start(c)) => {
                     let save = self.pos;
-                    if !self.skip_sigil() {
+                    let save_diags = self.diagnostics.len();
+                    let kind = self.lex_sigil(true);
+                    if kind == Error {
+                        if self.pos == self.src.len() {
+                            return false;
+                        }
                         self.pos = save;
+                        self.diagnostics.truncate(save_diags);
                         self.bump();
                     }
                 }
@@ -925,18 +931,6 @@ impl<'a> Lexer<'a> {
                 }
             }
         }
-    }
-
-    fn skip_sigil(&mut self) -> bool {
-        let save = self.pos;
-        let save_diags = self.diagnostics.len();
-        let kind = self.lex_sigil(true);
-        if kind == Error {
-            self.pos = save;
-            self.diagnostics.truncate(save_diags);
-            return false;
-        }
-        true
     }
 
     fn scan_modifiers(&mut self) {
