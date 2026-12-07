@@ -42,6 +42,8 @@ import json
 import os
 import re
 import shlex
+import signal
+import subprocess
 import sys
 import threading
 import time
@@ -246,6 +248,33 @@ def measure(argv, root, files, sites, cold_rounds, warm_repeats, log,
     started = time.perf_counter()
     deadline = started + timeout
     expired = threading.Event()
+    spawned = []
+    watchdogs = []
+
+    def kill_server(holder):
+        """Kill a server process and every descendant it spawned."""
+        descendants = []
+        frontier = [holder.proc.pid]
+        while frontier:
+            pid = frontier.pop()
+            listing = subprocess.run(["pgrep", "-P", str(pid)],
+                                     capture_output=True, text=True)
+            for child in listing.stdout.split():
+                try:
+                    known = int(child)
+                except ValueError:
+                    continue
+                descendants.append(known)
+                frontier.append(known)
+        for pid in reversed(descendants):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        try:
+            holder.proc.kill()
+        except ProcessLookupError:
+            pass
 
     def spawn():
         """A fresh process, killed outright once the deadline passes.
@@ -255,15 +284,17 @@ def measure(argv, root, files, sites, cold_rounds, warm_repeats, log,
         timeout is ever reached.
         """
         holder = IntIdServer(argv, log)
+        spawned.append(holder)
 
         def expire():
             expired.set()
-            holder.proc.kill()
+            kill_server(holder)
 
         watchdog = threading.Timer(max(deadline - time.perf_counter(), 0.1),
                                    expire)
         watchdog.daemon = True
         watchdog.start()
+        watchdogs.append(watchdog)
         return holder, watchdog
 
 
@@ -286,6 +317,8 @@ def measure(argv, root, files, sites, cold_rounds, warm_repeats, log,
         record["cold_ms"].append(ready * 1000)
         record["cold_rounds_done"] = 1
         for round_number in range(1, cold_rounds):
+            kill_server(server)
+            watchdog.cancel()
             began = time.perf_counter()
             server, watchdog = spawn()
             ready = up(server, began)
@@ -335,8 +368,10 @@ def measure(argv, root, files, sites, cold_rounds, warm_repeats, log,
         record["error"] = "%s: %s" % (type(failure).__name__, failure)
     finally:
         expired.set()
-        watchdog.cancel()
-        server.kill()
+        for timer in watchdogs:
+            timer.cancel()
+        for holder in spawned:
+            kill_server(holder)
         record["elapsed_s"] = time.perf_counter() - started
         record["timed_out"] = record["elapsed_s"] >= timeout
         if record["timed_out"] and not record["cold_ms"]:
