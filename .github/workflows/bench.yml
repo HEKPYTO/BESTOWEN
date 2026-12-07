@@ -39,6 +39,7 @@ jobs:
     timeout-minutes: 300
     env:
       ImageOS: macos26
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
       - name: Checkout
         env:
