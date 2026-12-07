@@ -17,6 +17,7 @@ process boundary over a tiny fixture; the corpus path always uses the real
 binary named by --binary.
 """
 import argparse
+import json
 import os
 import pathlib
 import re
@@ -61,6 +62,41 @@ class SoakServer(Server):
             time.sleep(0.001)
         return self.replies.pop(ident)
 
+    def send(self, payload):
+        """Bounded non-blocking send with the same deadline as await_reply.
+
+        measure_lsp.Server.send flushes a buffered writer, which blocks
+        forever when the pipe fills because the server stopped reading
+        stdin. Writing the frame with os.write on a non-blocking fd turns
+        that hang into a timeout. open_file and edit below call send, so
+        didOpen and didChange take the bounded path too.
+        """
+        body = json.dumps(payload).encode()
+        frame = b"Content-Length: %d\r\n\r\n" % len(body) + body
+        fd = self.proc.stdin.fileno()
+        os.set_blocking(fd, False)
+        view = memoryview(frame)
+        deadline = time.time() + self.timeout
+        while view:
+            code = self.proc.poll()
+            if code is not None:
+                raise SoakError(
+                    f"server exited rc={code} sending {payload.get('method')}")
+            try:
+                view = view[os.write(fd, view):]
+            except BlockingIOError:
+                if time.time() > deadline:
+                    raise SoakError(
+                        f"timeout after {self.timeout:.0f}s sending "
+                        f"{payload.get('method')} (server stopped reading stdin)")
+                time.sleep(0.001)
+
+    def open_file(self, path):
+        super().open_file(path)
+
+    def edit(self, path, text, version):
+        super().edit(path, text, version)
+
 
 class Client:
     """A SoakServer with timed requests, versions and an in-memory text mirror.
@@ -71,10 +107,14 @@ class Client:
         self.ident = 100
         self.versions = {}
         self.texts = {p: p.read_text(errors="replace") for p in files}
-        self.server.initialize(root)
-        for path in files:
-            self.server.open_file(path)
-            self.versions[path] = 1
+        try:
+            self.server.initialize(root)
+            for path in files:
+                self.server.open_file(path)
+                self.versions[path] = 1
+        except BaseException:
+            self.server.proc.kill()
+            raise
 
     def close(self):
         try:
@@ -336,7 +376,7 @@ def run(root, binary, cycles, queries, timeout, max_growth_mib):
 
 
 FAKE_SERVER = r"""#!/usr/bin/env python3
-import json, os, re, sys
+import json, os, re, sys, time
 mode = os.environ.get("SOAK_FAKE_MODE", "ok")
 stream_in = sys.stdin.buffer
 stream_out = sys.stdout.buffer
@@ -399,6 +439,8 @@ while True:
     else:
         result = None
     send({"jsonrpc": "2.0", "id": message["id"], "result": result})
+    if mode == "hang" and method == "initialize":
+        time.sleep(3600)
 """
 
 
@@ -423,13 +465,15 @@ def _selftest():
             "defmodule A do\n  def go(x), do: x\nend\n")
         (fixture / "lib" / "b.ex").write_text(
             "defmodule B do\n  def go2, do: A.go(1)\nend\n")
+        (fixture / "lib" / "big.ex").write_text(
+            "# soak padding pad pad pad pad pad\n" * 6000)
 
-        def run_fake(mode):
+        def run_fake(mode, timeout="10"):
             env = dict(os.environ)
             env["SOAK_FAKE_MODE"] = mode
             return sp.run([sys.executable, str(pathlib.Path(__file__).resolve()),
                            str(fixture), "--binary", str(fake),
-                           "--cycles", "2", "--queries", "1", "--timeout", "10"],
+                           "--cycles", "2", "--queries", "1", "--timeout", timeout],
                           capture_output=True, text=True, env=env, timeout=120)
 
         out = run_fake("ok")
@@ -444,11 +488,22 @@ def _selftest():
         out = run_fake("die")
         if out.returncode == 0:
             failures.append("dying fake exited 0, expected a failure")
+        started = time.time()
+        out = run_fake("hang", timeout="5")
+        elapsed = time.time() - started
+        if out.returncode != 1:
+            failures.append(f"hanging fake exited {out.returncode}, expected 1")
+        if elapsed > 20:
+            failures.append(f"hanging fake took {elapsed:.0f}s, "
+                            f"expected exit within the 5s deadline")
+        if "timeout" not in out.stderr or "sending" not in out.stderr:
+            failures.append("hanging fake did not fail on the bounded send: "
+                            + out.stderr.strip()[:160])
 
     for failure in failures:
         print(f"selftest: {failure}", file=sys.stderr)
-    print(f"selftest: passes a good fake, refuses empty and dying ones, "
-          f"{len(failures)} failed")
+    print(f"selftest: passes a good fake, refuses empty, dying and hanging "
+          f"ones, {len(failures)} failed")
     return 1 if failures else 0
 
 
