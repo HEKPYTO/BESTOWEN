@@ -210,7 +210,7 @@ echo "  $TIMEOUT s, because an unanswered corpus is a missing measurement,"
 echo "  not a fast one"
 LSP_ARGS=()
 for corpus in "${USABLE[@]}"; do LSP_ARGS+=(--corpus "$corpus"); done
-python3 -u scripts/benchmark_lsp.py --expert "$EXPERT" --bestowen "$BESTOWEN" \
+python3 -u scripts/benchmark_lsp.py --tool "bestowen=$BESTOWEN --stdio" --tool "expert=$EXPERT --stdio" \
     "${LSP_ARGS[@]}" --probes "$PROBES" --cold-rounds "$COLD_N" \
     --warm-repeats "$REPEATS" --timeout "$TIMEOUT" \
     --logs "$ARTIFACTS" --out "$ARTIFACTS/lsp.json"

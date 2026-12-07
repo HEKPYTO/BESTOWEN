@@ -1,48 +1,36 @@
 #!/usr/bin/env python3
-"""Time `bestowen` and `expert` over the same corpus and the same positions.
+"""Time LSP servers over one corpus at identical probe positions.
 
-The release bar and the publication rules. This is the LSP half of
-`scripts/benchmark.sh`; the measurement is `tests/differential/capture.py`'s
-`Server`, imported rather than reimplemented, so both tools are driven by
-exactly the code the differential oracle was captured with.
+Every tool named with a repeatable `--tool NAME=COMMAND` is driven through
+`tests/differential/capture.Server`: initialize, didOpen for every source
+file, then `textDocument/references` at the same generated positions in
+the same order. COMMAND is split with `shlex.split`, so a tool that needs
+arguments or environment assignments is named in full, for example
+`--tool elixir-ls='env ELS_MODE=language_server elixir launch.exs'`.
 
-Every timed figure is a median over repeated samples, printed with the min and
-max it spans. One sample is not a measurement: the same committed test on this
-box has been seen at 594 us and at 19 us minutes apart with no code change,
-because the box is shared and saturated. A single figure would hand the next
-reader a number they cannot reproduce.
+Cold is process launch to the first non-empty references answer, repeated
+with a fresh process per round. Warm is per-request latency over the same
+positions. Results are medians with min, max and sample counts; the box is
+shared, so a single sample is never presented as a measurement.
 
-Two numbers per tool, reported separately because they are different questions:
+Answered means a non-empty result list. An empty list or a null result is
+counted beside the answered count and never enters a latency figure: a
+server still indexing must not look fast by answering nothing. A tool that
+never answers is reported TIMEOUT or FAILED, a missing measurement. The
+shared comparison uses only probe positions every measured tool answered
+non-empty, because medians over different subsets are not a comparison.
+A phase that runs out of its deadline keeps the samples it completed.
+The 1-minute load average is sampled before and after each tool.
 
-* **cold** -- process launch to the first answered `references`, with every
-  source file already opened, repeated `cold_rounds` times with a fresh process
-  each time. For `expert` that is where its ElixirSense engine build lands, so
-  it is tens of seconds rather than milliseconds. It is also why this phase
-  gets fewer repeats than the warm one: each sample is a whole server start.
-* **warm** -- per-request latency once the tool is answering, over the same
-  positions, repeated `warm_repeats` times.
-
-Five rules keep the number from flattering us:
-
-* the probe positions are generated once and sent to both tools in the same
-  order;
-* the median is taken over the probes a tool actually **answered**, so a tool
-  that declines to answer cannot look fast by doing nothing;
-* the two rows are over different subsets whenever one tool declines what the
-  other answers, so the last line of a corpus compares them on the probes
-  **both** answered -- that line is the comparison, the rows above it are not;
-* a tool that fails to answer at all is reported as `TIMEOUT`, killed at the
-  deadline, and counted as a missing measurement, never as a quick one;
-* a phase that ran out of deadline before finishing keeps the samples it did
-  take and says how many rounds it completed.
-
-The box is shared, so the 1-minute load average is sampled before and after
-every run and printed next to the numbers.
+Transport ids are integers offset by 1000000: elixir-ls terminates on the
+string ids `capture.Server` sends, and the offset keeps our ids clear of
+the id space expert uses for its own server-to-client requests.
 """
 import argparse
 import json
 import os
 import re
+import shlex
 import sys
 import threading
 import time
@@ -51,20 +39,49 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "tests" / "differential"))
 
-import capture  # noqa: E402 -- the harness lives with the differential oracle
+import capture
 
-# Build output and vendored dependencies are not what either server is asked
-# to navigate, and indexing them would measure `deps/`.
 SKIP = {"_build", "_deps", "deps", ".git", "node_modules", ".elixir_ls", ".lexical"}
-# One request, once the server is up, should answer in milliseconds. The
-# harness default is 300 s, which lets a single wedged request eat a quarter
-# of an hour of a shared box; this bounds it instead.
 REQUEST_TIMEOUT = 60
-# A call site, which is what `sites.json` probes and what both servers answer.
-# A `def` name is a different request: `expert` answers it, we return null by
-# design, and a probe neither tool answers measures nothing.
-CALL = re.compile(r"(?<![A-Za-z0-9_.:])([a-z_][A-Za-z0-9_]*[?!]?)\s*\(")
+CALL = re.compile(r"(?:^|[^A-Za-z0-9_.:])([a-z_][A-Za-z0-9_]*[?!]?)\s*\(")
 DEF = re.compile(r"^\s*(def|defp|defmacro|defmacrop|defmodule|defprotocol|defimpl)\b")
+
+
+class IntIdServer(capture.Server):
+    """A capture.Server that sends integer request ids offset by 1000000."""
+
+    def request(self, method, params, timeout=300):
+        self.sent += 1
+        request_id = 1000000 + self.sent
+        self._raw({"jsonrpc": "2.0", "id": request_id, "method": method,
+                   "params": params})
+        deadline = time.time() + timeout
+        while deadline - time.time() > 0:
+            with self.lock:
+                if request_id in self.responses:
+                    return self.responses.pop(request_id)
+            if self.proc.poll() is not None:
+                raise SystemExit("server exited; see its stderr log")
+            time.sleep(0.02)
+        raise SystemExit("timed out waiting for %s" % method)
+
+
+def parse_tools(specs):
+    """Parse repeatable NAME=COMMAND specs into ordered (name, argv) pairs."""
+    tools = []
+    seen = set()
+    for spec in specs:
+        name, sep, command = spec.partition("=")
+        if not sep or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
+            raise SystemExit("tool spec must look like NAME=COMMAND: %r" % spec)
+        if name in seen:
+            raise SystemExit("duplicate tool name: %s" % name)
+        argv = shlex.split(command)
+        if not argv:
+            raise SystemExit("tool spec has an empty command: %r" % spec)
+        seen.add(name)
+        tools.append((name, argv))
+    return tools
 
 
 def sources(root):
@@ -85,8 +102,6 @@ def probes(root, files, limit):
     """
     out = []
     for path in files:
-        # Relative to the root, because that is what `Server.references`
-        # joins: a basename would ask about a file that is not there.
         if len(out) >= limit:
             break
         try:
@@ -113,13 +128,13 @@ def load1():
 
 
 def wait_ready(server, root, sites, timeout):
-    """Seconds from now until some probe comes back non-null.
+    """Seconds until some probe returns a non-empty answer.
 
-    `capture.wait_until_answered` is not reused here: it sleeps 5 s between
-    attempts to confirm a stable answer, which is right for a harness and too
-    coarse for a stopwatch. A null answer means the server is still building,
-    so it does not count; a probe that is genuinely unanswerable is skipped
-    rather than waited out.
+    Empty and null answers mean the server has not finished indexing, so
+    they never end the wait; probes are cycled until one answers or the
+    deadline passes. A request that times out is skipped the same way,
+    so one wedged probe cannot abort a cold start other probes would
+    answer; a dead server process ends the wait at once.
     """
     start = time.perf_counter()
     deadline = start + timeout
@@ -127,34 +142,34 @@ def wait_ready(server, root, sites, timeout):
     while time.perf_counter() < deadline:
         for offset in range(len(sites)):
             site = sites[(position + offset) % len(sites)]
-            # Clamped to what is left of the deadline: `Server.request`'s own
-            # 300 s default is longer than a whole measurement, so one wedged
-            # call would otherwise overrun it.
             remaining = deadline - time.perf_counter()
             if remaining <= 0:
                 return None
-            answer = server.references(root, site,
-                                       timeout=min(REQUEST_TIMEOUT, remaining))
-            if answer is not None:
+            try:
+                answer = server.references(root, site,
+                                           timeout=min(REQUEST_TIMEOUT,
+                                                       remaining))
+            except SystemExit:
+                if server.proc.poll() is not None:
+                    return None
+                continue
+            if answer:
                 return time.perf_counter() - start
         position += len(sites)
         time.sleep(0.2)
     return None
 
 
-def measure(binary, root, files, sites, cold_rounds, warm_repeats, log,
+def measure(argv, root, files, sites, cold_rounds, warm_repeats, log,
             timeout):
     """Cold and warm for one tool over one corpus, within `timeout` seconds.
 
-    The deadline is a hard backstop, not a courtesy: a server that stops
-    draining stdin blocks the `didOpen` writes below forever, and no timeout
-    inside a request ever gets reached. The watchdog kills the process, the
-    write fails, and the row is reported as a timeout -- a missing
-    measurement, which is what it is.
+    A watchdog kills the process at the deadline, so a wedged server is
+    reported as a timeout rather than blocking the measurement forever.
     """
-    record = {"binary": binary, "cold_ms": [], "answered_ms": [],
-              "asked": 0, "answered": 0, "cold_rounds_done": 0,
-              "error": None, "timed_out": False}
+    record = {"command": argv, "cold_ms": [], "answered_ms": [],
+              "asked": 0, "answered": 0, "empty": 0, "null": 0,
+              "cold_rounds_done": 0, "error": None, "timed_out": False}
     started = time.perf_counter()
     deadline = started + timeout
     expired = threading.Event()
@@ -166,7 +181,7 @@ def measure(binary, root, files, sites, cold_rounds, warm_repeats, log,
         stdin blocks inside `initialize` on a full pipe, where no request
         timeout is ever reached.
         """
-        holder = capture.Server([binary, "--stdio"], log)
+        holder = IntIdServer(argv, log)
 
         def expire():
             expired.set()
@@ -200,15 +215,9 @@ def measure(binary, root, files, sites, cold_rounds, warm_repeats, log,
         record["cold_ms"].append(ready * 1000)
         record["cold_rounds_done"] = 1
         for round_number in range(1, cold_rounds):
-            # A fresh process per round is the only honest cold start: state
-            # held inside a live server is not a cold start. The last one is
-            # kept alive: it is the one the warm pass below is measured on,
-            # so no phase has to fit a server start the deadline already spent.
             server, watchdog = spawn()
             ready = up(server, watchdog)
             if ready is None:
-                # Keep the rounds that did come up: a cold start we measured
-                # is not worth discarding because the next one timed out.
                 record["error"] = ("cold start %d of %d: no probe answered "
                                    "within %ds" % (round_number + 1,
                                                    cold_rounds, timeout))
@@ -216,17 +225,9 @@ def measure(binary, root, files, sites, cold_rounds, warm_repeats, log,
             record["cold_ms"].append(ready * 1000)
             record["cold_rounds_done"] = round_number + 1
         if ready is None:
-            # Timing requests against a server that never finished building
-            # measures the build, not the tool. Say so instead of averaging.
             record["samples"] = []
             return record
-        # Warm: ask again from a server that is already answering -- same
-        # positions, same order, one row per tool. Kept per probe, not as one
-        # flat list, because the two tools do not answer the same probes and
-        # medians over different subsets are not a comparison.
         samples = []
-        # Published before the loop and appended in place, so a pass that dies
-        # half way through still leaves the passes that finished in the row.
         record["samples"] = samples
         for _ in range(warm_repeats):
             row = []
@@ -235,16 +236,19 @@ def measure(binary, root, files, sites, cold_rounds, warm_repeats, log,
                 answer = server.references(root, site,
                                            timeout=REQUEST_TIMEOUT)
                 elapsed = (time.perf_counter() - began) * 1000
-                row.append(elapsed if answer is not None else None)
+                row.append(elapsed if answer else None)
                 record["asked"] += 1
-                if answer is not None:
+                if answer:
                     record["answered"] += 1
                     record["answered_ms"].append(elapsed)
+                elif answer is None:
+                    record["null"] += 1
+                else:
+                    record["empty"] += 1
             samples.append(row)
     except SystemExit as failure:
         record["error"] = str(failure)
     except Exception as failure:
-        # A dead pipe, once the watchdog has fired, lands here.
         record["error"] = "%s: %s" % (type(failure).__name__, failure)
     finally:
         expired.set()
@@ -291,15 +295,28 @@ def per_probe(record):
             for index in range(len(rows[0]))]
 
 
-def shared(ours, theirs):
-    """Per-probe medians over the probes BOTH tools answered, and how many.
+def shared_all(records):
+    """Probe indexes answered non-empty by every measured tool, with medians.
 
-    Two medians over two different subsets are not a comparison, and ours is
-    the smaller subset wherever we decline a request expert answers.
+    Two medians over two different subsets are not a comparison. Tools with
+    no warm samples are excluded here and reported as missing above.
     """
-    pairs = [(a, b) for a, b in zip(per_probe(ours), per_probe(theirs))
-             if a is not None and b is not None]
-    return [a for a, _ in pairs], [b for _, b in pairs]
+    measured = {}
+    for name, record in records.items():
+        values = per_probe(record)
+        if values:
+            measured[name] = values
+    if not measured:
+        return [], {}
+    indexes = []
+    for index in range(len(next(iter(measured.values())))):
+        answered_everywhere = True
+        for values in measured.values():
+            if values[index] is None:
+                answered_everywhere = False
+        if answered_everywhere:
+            indexes.append(index)
+    return indexes, measured
 
 
 def show(name, record):
@@ -309,12 +326,13 @@ def show(name, record):
         return "  %-9s %-8s %s" % (name, label,
                                    record["error"] or "no requests answered")
     warm = record["answered_ms"]
-    line = "  %-9s cold %-34s warm %-34s p95 %-26s answered %d/%d" % (
+    line = "  %-9s cold %-34s warm %-34s p95 %-26s answered %d/%d empty %d null %d" % (
         name,
         stat(record["cold_ms"], 0),
         stat(warm),
         "%.1f ms" % percentile(warm, 0.95) if warm else "n/a",
-        record["answered"], record["asked"])
+        record["answered"], record["asked"], record["empty"],
+        record["null"])
     if record["error"]:
         line += "\n             [partial: " + record["error"] + "]"
     return line
@@ -322,8 +340,10 @@ def show(name, record):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--expert", required=True)
-    parser.add_argument("--bestowen", required=True)
+    parser.add_argument("--tool", action="append", required=True,
+                        help="NAME=COMMAND, repeatable; COMMAND is split "
+                             "with shlex.split, so quote arguments or "
+                             "environment assignments inside it")
     parser.add_argument("--corpus", action="append", default=[],
                         required=True)
     parser.add_argument("--probes", type=int, default=30)
@@ -337,10 +357,12 @@ def main():
     parser.add_argument("--logs", default="/tmp/bestowen-benchmark")
     parser.add_argument("--out", default="/tmp/bestowen-benchmark/lsp.json")
     arguments = parser.parse_args()
+    tools = parse_tools(arguments.tool)
 
     logs = Path(arguments.logs)
     logs.mkdir(parents=True, exist_ok=True)
     report = {"probes": arguments.probes,
+              "tool_names": [name for name, argv in tools],
               "cold_rounds": arguments.cold_rounds,
               "warm_repeats": arguments.warm_repeats, "corpora": []}
     failed = 0
@@ -357,13 +379,12 @@ def main():
             continue
         entry = {"root": str(root), "files": len(files),
                  "probe_positions": sites, "tools": {}}
-        for name, binary in (("bestowen", arguments.bestowen),
-                             ("expert", arguments.expert)):
+        for name, argv in tools:
             print("  %s: %d cold starts (fresh process each), then the %d "
                   "probe positions asked %d times"
                   % (name, arguments.cold_rounds, len(sites),
                      arguments.warm_repeats))
-            record = measure(binary, root, files, sites, arguments.cold_rounds,
+            record = measure(argv, root, files, sites, arguments.cold_rounds,
                              arguments.warm_repeats,
                              str(logs / ("%s-%s.log" % (name, root.name))),
                              arguments.timeout)
@@ -371,17 +392,29 @@ def main():
             print(show(name, record))
             if not record["asked"] and not record["cold_ms"]:
                 failed += 1
-        mine, other = shared(entry["tools"].get("bestowen", {}),
-                             entry["tools"].get("expert", {}))
-        if mine:
-            print("  the %d probe(s) both tools answered -- the only fair"
-                  % len(mine))
-            print("  comparison, since the rows above are over different subsets:")
-            print("    bestowen %-34s expert %s"
-                  % (stat(mine), stat(other)))
+        indexes, measured = shared_all(entry["tools"])
+        entry["shared_probe_indexes"] = indexes
+        entry["shared"] = {}
+        if indexes:
+            for shared_name, values_all in measured.items():
+                shared_values = []
+                for i in indexes:
+                    shared_values.append(values_all[i])
+                entry["shared"][shared_name] = {
+                    "median_ms": median(shared_values),
+                    "min_ms": min(shared_values),
+                    "max_ms": max(shared_values),
+                    "n": len(shared_values),
+                    "values_ms": shared_values}
+            print("  the %d probe(s) every measured tool answered -- the only"
+                  % len(indexes))
+            print("  fair comparison, since rows above are over subsets:")
+            for shared_name in entry["shared"]:
+                print("    %-12s %s" % (shared_name,
+                                        stat(entry["shared"][shared_name]["values_ms"])))
         else:
-            print("  no probe was answered by both tools here, so there is no")
-            print("  latency comparison on this corpus.")
+            print("  no probe was answered by every measured tool here, so")
+            print("  there is no shared latency comparison on this corpus.")
         report["corpora"].append(entry)
 
     Path(arguments.out).write_text(json.dumps(report, indent=2) + "\n")
