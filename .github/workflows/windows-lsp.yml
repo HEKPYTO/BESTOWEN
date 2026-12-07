@@ -1,0 +1,40 @@
+name: windows-lsp
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows-lsp:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install rustup
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Install the pinned toolchain
+        shell: bash
+        run: rustup show active-toolchain
+
+      - name: Build release binary
+        shell: bash
+        run: cargo build --release --locked --bin bestowen
+
+      # Stdio proof on the built bestowen.exe: initialize, open a fixture,
+      # then definition/references/hover/documentSymbol. The check script
+      # is stdlib-only Python with binary-mode pipes, so it runs the same
+      # locally on macOS/Linux; this job is the Windows-native evidence.
+      - name: Run the stdio check
+        shell: bash
+        run: python scripts/windows_lsp_check.py --binary target/release/bestowen.exe
