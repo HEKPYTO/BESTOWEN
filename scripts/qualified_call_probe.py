@@ -32,6 +32,8 @@ import time
 
 from recall_check import code_only
 
+import probe_scope
+
 BIN = "target/release/bestowen"
 CLI = "target/release/bestowen-cli"
 # `def`, `defp`, `defmacro`, `defmacrop`, `defguard`, `defguardp`, `defdelegate`,
@@ -101,7 +103,9 @@ def macro_modules(root: pathlib.Path, defined):
 
 
 def main() -> int:
-    if len(sys.argv) < 2:
+    if len(sys.argv) > 1 and sys.argv[1] == "--selftest":
+        return probe_scope.qualified_selftest()
+    if len(sys.argv) in (0, 1):
         print(__doc__, file=sys.stderr)
         return 2
     root = pathlib.Path(sys.argv[1]).resolve()
@@ -181,12 +185,16 @@ def main() -> int:
     # cannot tell a call into stdlib from a call into a module sitting right
     # there in the corpus, and the second is the grouped-alias class -- the one
     # the bare sweep's equivalent split exposed all three of its defects with.
-    defined = set()
-    idx = subprocess.run([CLI, "index", str(root), "--json"],
-                         capture_output=True, text=True).stdout
-    for m in json.loads(idx).get("table", []):
-        if isinstance(m, dict) and m.get("name"):
-            defined.add(m["name"])
+    # Which modules exist here is read from the source, not the engine index:
+    # the index is the thing under test, so using it as the oracle for
+    # "defined here" lets an indexing miss reclassify itself as external.
+    # `probe_scope` segments each file and records, per module, the defs,
+    # types and generation mechanisms (`use`, `defexception`, `defrecord`,
+    # `def unquote(...)` in a loop, `function_from_string`) that explain an
+    # unresolved call without a written definition.
+    scope = probe_scope.scan(root)
+    defined = set(scope.modules)
+    injected_modules = macro_modules(root, defined)
 
     aliases: dict[pathlib.Path, dict[str, str]] = {}
 
@@ -215,6 +223,8 @@ def main() -> int:
     here = 0
     absent = 0
     injected_here = 0
+    compiler_here = 0
+    type_here = 0
     here_names = {}
     for n, (path, i, _c, name, qualifier, arity) in enumerate(wanted):
         if 100 + n not in replies:
@@ -223,39 +233,26 @@ def main() -> int:
         result = (replies.get(100 + n) or {}).get("result")
         if not result:
             unresolved += 1
-            amap = alias_map(path)
-            # Strictly the alias table, never a short-name match. `Application`
-            # written bare in a file that does not alias it means *Elixir's*
-            # Application, not the workspace's `Peer.Application`, and
-            # matching on the last segment called `Application.get_env` a false
-            # negative. A short name with no alias is stdlib; a name written out
-            # in full stands for itself.
-            target = amap.get(qualifier)
-            if target is not None:
-                is_here = target in defined
-            elif "." in qualifier:
-                # Written out in full, so it stands for itself -- and `target` has
-                # to be set here too, or the injection check below reads whatever
-                # the alias branch happened to leave behind.
-                target = qualifier
-                is_here = qualifier in defined
-            else:
-                is_here = False
-            if is_here:
-                # The module is here but the function is not written down.
-                # `defmodule Controller.Repo do use Ecto.Repo end` gains `get`,
-                # `insert!` and `transaction` from the macro; Phoenix's
-                # `Endpoint.config_change` arrives the same way. Those need macro
-                # expansion, which this project deliberately does not do, so
-                # reporting them as defects would file the same known gap over
-                # and over. A module that says `use` is where they come from.
-                injected = target in macro_modules(root, defined)
-                if injected:
-                    injected_here += 1
-                    continue
+            # Alias first, then the written-out name, then Elixir's own
+            # relative expansion (`Diff` inside `Phoenix.LiveView` can mean
+            # `Phoenix.LiveView.Diff` with no alias at all). Never a bare
+            # last-segment match: `Application` written with no alias and no
+            # enclosing module match is stdlib, not a same-named module here.
+            # A textual def in the target module is checked before every
+            # generation mechanism, so none of them can hide a real miss.
+            verdict = probe_scope.classify_qualified(
+                scope, path, i, name, qualifier, arity, alias_map(path),
+                injected_modules)
+            if verdict == "real":
                 here += 1
                 here_names.setdefault(f"{qualifier}.{name}", []).append(
                     f"{_rel(path, root)}:{i+1}")
+            elif verdict == "macro":
+                injected_here += 1
+            elif verdict == "compiler":
+                compiler_here += 1
+            elif verdict == "type":
+                type_here += 1
             else:
                 absent += 1
             continue
@@ -341,10 +338,12 @@ def main() -> int:
     print(f"  resolved to a definition of that name: {resolved} ({pct:.1f}%)")
     print(f"  answered with the wrong definition: {wrong}")
     print(f"  no answer: {unresolved}  -- qualifier not a module this corpus "
-          f"defines (stdlib, mostly): {absent}; qualifier IS defined here and "
-          f"the function is macro-injected, needing expansion: "
-          f"{injected_here}; qualifier defined here and still unresolved: "
-          f"{here}")
+          f"defines (external, mostly): {absent}; qualifier IS defined here "
+          f"and the function is macro-generated, needing expansion: "
+          f"{injected_here}; compiler-generated (__info__/module_info/"
+          f"__struct__): {compiler_here}; a type reference, not a call: "
+          f"{type_here}; qualifier defined here and still unresolved "
+          f"(no written def, no generation evidence): {here}")
     for k, where in sorted(here_names.items())[:10]:
         print(f"      CANDIDATE FALSE NEGATIVE {k} at {', '.join(where[:3])}")
     if unanswered:
