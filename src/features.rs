@@ -841,7 +841,6 @@ impl WorkspaceFacts {
                     defines.insert((module.name.clone(), def.name.clone(), def.arity));
                 }
                 if module.has_defexception {
-                    // defexception generates exception/1.
                     defines.insert((module.name.clone(), "exception".to_string(), 1));
                 }
                 let owns_use = index.directives.iter().any(|d| {
@@ -888,6 +887,7 @@ pub fn semantic_fingerprint(indexes: &[crate::semantics::ModuleIndex]) -> u64 {
         index.modules.len().hash(&mut hasher);
         for module in &index.modules {
             module.name.hash(&mut hasher);
+            module.has_defexception.hash(&mut hasher);
             module.defs.len().hash(&mut hasher);
             for def in &module.defs {
                 def.name.hash(&mut hasher);
@@ -1797,6 +1797,21 @@ mod tests {
             at(alias_x),
             at(alias_y),
             "an alias rename changes what the short name resolves to"
+        );
+    }
+
+    #[test]
+    fn defexception_and_defstruct_move_the_fingerprint_apart() {
+        let at = |src: &str| {
+            let tree = parse_str(src).syntax;
+            semantic_fingerprint(&[crate::semantics::module_index(&tree, src)])
+        };
+        let exception = "defmodule A do\n  defexception message: \"boom\"\nend\n";
+        let strukt = "defmodule A do\n  defstruct message: \"boom\"\nend\n";
+        assert_ne!(
+            at(exception),
+            at(strukt),
+            "defexception defines exception/1; defstruct does not"
         );
     }
 
