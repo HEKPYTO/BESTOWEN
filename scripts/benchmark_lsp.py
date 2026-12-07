@@ -2,8 +2,9 @@
 """Time LSP servers over one corpus at identical probe positions.
 
 Every tool named with a repeatable `--tool NAME=COMMAND` is driven through
-`tests/differential/capture.Server`: initialize, didOpen for every source
-file, then `textDocument/references` at the same positions in the same
+`tests/differential/capture.Server`: initialize, didOpen for every
+`.ex` source file and for every probe file, then
+`textDocument/references` at the same positions in the same
 order for every tool: positions loaded from a repeatable
 `--sites NAME=PATH` file per corpus when one is named for that corpus
 basename, otherwise the first call site in each of the first `--probes`
@@ -11,15 +12,17 @@ files that has one. COMMAND is split with `shlex.split`, so a tool that
 needs arguments or environment assignments is named in full, for
 example `--tool elixir-ls='env ELS_MODE=language_server elixir launch.exs'`.
 
-Cold is process launch to the first non-empty references answer, repeated
-with a fresh process per round. Warm is per-request latency over the same
+Cold is process launch (spawn, initialize and didOpen included) to the
+first non-empty references answer, repeated with a fresh process per
+round. Warm is per-request latency over the same
 positions. Results are medians with min, max and sample counts; the box is
 shared, so a single sample is never presented as a measurement.
 
 Answered means a non-empty result list. An empty list or a null result is
 counted beside the answered count and never enters a latency figure: a
-server still indexing must not look fast by answering nothing. A tool that
-never answers is reported TIMEOUT or FAILED, a missing measurement. The
+server still indexing must not look fast by answering nothing. A tool
+that never returns a non-empty answer is reported TIMEOUT or FAILED, a
+missing measurement. The
 shared comparison uses only probe positions every measured tool answered
 non-empty, because medians over different subsets are not a comparison.
 A phase that runs out of its deadline keeps the samples it completed.
@@ -29,8 +32,10 @@ Transport ids are integers offset by 1000000: elixir-ls terminates on the
 string ids `capture.Server` sends, and the offset keeps our ids clear of
 the id space expert uses for its own server-to-client requests. This
 server also polls for responses every 0.001 s instead of capture's
-0.02 s default, so warm timings are not floored at the polling interval;
-the differential harness keeps the default unchanged.
+0.02 s default, which lowers the polling floor to about 1 ms rather
+than removing it: a measured warm latency is the true latency rounded
+up to the next poll tick, so sub-2 ms medians are floor-adjacent. The
+differential harness keeps the 0.02 s default unchanged.
 """
 import argparse
 import json
@@ -130,10 +135,13 @@ def load_sites(path, root):
             bad.append(repr(site))
             continue
         if relative not in counts:
-            target = root / relative
-            counts[relative] = target.read_text(errors="replace").split("\n") if target.exists() else None
+            target = (root / relative).resolve()
+            if target.exists() and root.resolve() in target.parents:
+                counts[relative] = target.read_text(errors="replace").split("\n")
+            else:
+                counts[relative] = None
         lines = counts[relative]
-        if lines is None or line >= len(lines) or not (line >= 0 and char >= 0):
+        if lines is None or line >= len(lines) or not (line >= 0 and char >= 0) or char > len(lines[line]):
             bad.append("%s:%s:%s" % (relative, line, char))
     if bad:
         raise SystemExit("sites file %s has %d probe(s) outside corpus %s, first: %s" % (path, len(bad), root, bad[0]))
@@ -183,34 +191,40 @@ def load1():
         return None
 
 
-def wait_ready(server, root, sites, timeout):
-    """Seconds until some probe returns a non-empty answer.
+def wait_ready(server, root, sites, timeout, started, record):
+    """Seconds since `started` until some probe returns a non-empty answer.
 
     Empty and null answers mean the server has not finished indexing, so
     they never end the wait; probes are cycled until one answers or the
-    deadline passes. A request that times out is skipped the same way,
-    so one wedged probe cannot abort a cold start other probes would
-    answer; a dead server process ends the wait at once.
+    deadline passes. Every attempt is counted in the record cold fields.
+    A request that times out is skipped the same way, so one wedged
+    probe cannot abort a cold start other probes would answer; a dead
+    server process ends the wait at once.
     """
-    start = time.perf_counter()
-    deadline = start + timeout
+    deadline = started + timeout
     position = 0
-    while time.perf_counter() < deadline:
+    while deadline - time.perf_counter() > 0:
         for offset in range(len(sites)):
             site = sites[(position + offset) % len(sites)]
             remaining = deadline - time.perf_counter()
-            if remaining <= 0:
+            if not (remaining > 0):
                 return None
+            record["cold_asked"] += 1
             try:
                 answer = server.references(root, site,
                                            timeout=min(REQUEST_TIMEOUT,
                                                        remaining))
             except SystemExit:
+                record["cold_timeouts"] += 1
                 if server.proc.poll() is not None:
                     return None
                 continue
             if answer:
-                return time.perf_counter() - start
+                return time.perf_counter() - started
+            if answer is None:
+                record["cold_null"] += 1
+            else:
+                record["cold_empty"] += 1
         position += len(sites)
         time.sleep(0.2)
     return None
@@ -225,7 +239,10 @@ def measure(argv, root, files, sites, cold_rounds, warm_repeats, log,
     """
     record = {"command": argv, "cold_ms": [], "answered_ms": [],
               "asked": 0, "answered": 0, "empty": 0, "null": 0,
-              "cold_rounds_done": 0, "error": None, "timed_out": False}
+              "cold_asked": 0, "cold_empty": 0, "cold_null": 0,
+              "cold_timeouts": 0, "cold_rounds_done": 0,
+              "error": None, "timed_out": False}
+    record["load_before"] = load1()
     started = time.perf_counter()
     deadline = started + timeout
     expired = threading.Event()
@@ -249,21 +266,19 @@ def measure(argv, root, files, sites, cold_rounds, warm_repeats, log,
         watchdog.start()
         return holder, watchdog
 
-    def disarm(watchdog):
-        watchdog.cancel()
 
-    def up(server, watchdog):
-        """Bring one process up and time it. Returns seconds, or None."""
+    def up(server, began):
+        """Bring one process up and time it since `began`. Returns seconds, or None."""
         server.initialize(root, files)
-        ready = wait_ready(server, root, sites, deadline - time.perf_counter())
-        disarm(watchdog)
-        return ready
+        return wait_ready(server, root, sites, deadline - began, began,
+                          record)
 
+    began = time.perf_counter()
     server, watchdog = spawn()
     try:
-        ready = up(server, watchdog)
+        ready = up(server, began)
         if ready is None:
-            record["error"] = ("cold start 1 of %d: no probe answered within "
+            record["error"] = ("cold start 1 of %d: no non-empty answer within "
                                "%ds; the engine never finished building -- "
                                "see %s" % (cold_rounds, timeout, log))
             record["samples"] = []
@@ -271,12 +286,13 @@ def measure(argv, root, files, sites, cold_rounds, warm_repeats, log,
         record["cold_ms"].append(ready * 1000)
         record["cold_rounds_done"] = 1
         for round_number in range(1, cold_rounds):
+            began = time.perf_counter()
             server, watchdog = spawn()
-            ready = up(server, watchdog)
+            ready = up(server, began)
             if ready is None:
-                record["error"] = ("cold start %d of %d: no probe answered "
+                record["error"] = ("cold start %d of %d: no non-empty answer "
                                    "within %ds" % (round_number + 1,
-                                                   cold_rounds, timeout))
+                                                  cold_rounds, timeout))
                 break
             record["cold_ms"].append(ready * 1000)
             record["cold_rounds_done"] = round_number + 1
@@ -325,9 +341,8 @@ def measure(argv, root, files, sites, cold_rounds, warm_repeats, log,
         record["timed_out"] = record["elapsed_s"] >= timeout
         if record["timed_out"] and not record["cold_ms"]:
             record["error"] = ("TIMEOUT after %ds with %d files open; no "
-                               "request was answered -- see %s"
+                               "non-empty answer -- see %s"
                                % (timeout, len(files), log))
-        record["load_before"] = load1()
         record["load_after"] = load1()
     return record
 
@@ -391,7 +406,7 @@ def show(name, record):
     if not record["asked"] and not record["cold_ms"]:
         label = "TIMEOUT" if record.get("timed_out") else "FAILED"
         return "  %-9s %-8s %s" % (name, label,
-                                   record["error"] or "no requests answered")
+                                   record["error"] or "no non-empty answer")
     warm = record["answered_ms"]
     line = "  %-9s cold %-34s warm %-34s p95 %-26s answered %d/%d empty %d null %d" % (
         name,
@@ -434,11 +449,12 @@ def main():
     unmatched = [name for name in sites_map if name not in corpus_names]
     if unmatched:
         raise SystemExit("--sites name(s) match no corpus basename %s: %s" % (corpus_names, unmatched))
+    if sites_map and len(set(corpus_names)) != len(corpus_names):
+        raise SystemExit("--sites maps by corpus basename but corpus basenames repeat: %s" % corpus_names)
 
     logs = Path(arguments.logs)
     logs.mkdir(parents=True, exist_ok=True)
-    report = {"probes": arguments.probes,
-              "tool_names": [name for name, argv in tools],
+    report = {"tool_names": [name for name, argv in tools],
               "sites_files": {name: str(path) for name, path in sites_map.items()},
               "cold_rounds": arguments.cold_rounds,
               "warm_repeats": arguments.warm_repeats, "corpora": []}
@@ -452,15 +468,26 @@ def main():
             sites = load_sites(site_path, root)
         else:
             sites = probes(root, files, arguments.probes)
+        opened = list(files)
+        known = {path.resolve() for path in files}
+        for site in sites:
+            probe_path = root / site["file"]
+            key = probe_path.resolve()
+            if key not in known:
+                known.add(key)
+                opened.append(probe_path)
         print("\ncorpus %s -- %d .ex files, %d probe positions"
               % (root, len(files), len(sites)))
         if site_path is not None:
             print("  probe positions from %s" % site_path)
+        if len(opened) != len(files):
+            print("  opening %d files including every probe file" % len(opened))
         if not files or not sites:
             print("  SKIPPED: no Elixir sources or no call sites to probe")
             failed += 1
             continue
         entry = {"root": str(root), "files": len(files),
+                 "opened_files": len(opened),
                  "probe_file": str(site_path) if site_path else None,
                  "probe_positions": sites, "tools": {}}
         for name, argv in tools:
@@ -468,7 +495,7 @@ def main():
                   "probe positions asked %d times"
                   % (name, arguments.cold_rounds, len(sites),
                      arguments.warm_repeats))
-            record = measure(argv, root, files, sites, arguments.cold_rounds,
+            record = measure(argv, root, opened, sites, arguments.cold_rounds,
                              arguments.warm_repeats,
                              str(logs / ("%s-%s.log" % (name, root.name))),
                              arguments.timeout)
