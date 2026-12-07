@@ -47,6 +47,7 @@ jobs:
           rm -rf "$home"
           mkdir -p "$home"
           export HOME="$home"
+          cd "$RUNNER_TEMP"
           rm -rf "$GITHUB_WORKSPACE"
           mkdir -p "$GITHUB_WORKSPACE"
           auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"

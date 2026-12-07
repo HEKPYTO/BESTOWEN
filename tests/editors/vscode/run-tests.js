@@ -46,6 +46,30 @@ async function main() {
   console.log("VSCODE tmp profile: " + tmp);
   console.log("VSCODE executable/version: " +
     (process.env.VSCODE_EXECUTABLE_PATH || options.vscodeExecutablePath || options.version));
+  const resultPath = process.env.EDITORS_RESULT_JSON ||
+    path.resolve(__dirname, "../vscode-result.json");
+  const started = Date.now();
+  const watcher = setInterval(() => {
+    if (fs.existsSync(resultPath)) {
+      try {
+        const result = JSON.parse(fs.readFileSync(resultPath, "utf8"));
+        if (result.ok === true) {
+          clearInterval(watcher);
+          process.exit(0);
+        }
+        if (result.ok === false) {
+          clearInterval(watcher);
+          process.exit(1);
+        }
+      } catch (error) {
+        // Result is mid-write; retry.
+      }
+    }
+    if (Date.now() - started > 120000) {
+      clearInterval(watcher);
+      process.exit(1);
+    }
+  }, 250);
   await runTests(options);
 }
 
