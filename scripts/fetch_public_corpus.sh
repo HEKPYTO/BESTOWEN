@@ -14,7 +14,7 @@
 #
 # Shallow clones (`--depth 1`), and a repo that fails to clone is reported and
 # skipped rather than failing the run: a network hiccup on one project must not
-# look like a parser defect on the other nine.
+# look like a parser defect on the other eighteen.
 
 set -uo pipefail
 
@@ -50,9 +50,7 @@ REPOS=(
   "hexpm/hex"
   "elixir-ecto/ecto_sql"
   "sneako/finch"
-  "wojianda/req"
   "nccgroup/sobelow"
-  "open-telemetry/opentelemetry-elixir"
   "elixir-lang/gen_stage"
   "dashbitco/nimble_options"
 )
