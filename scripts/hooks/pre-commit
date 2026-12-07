@@ -10,4 +10,4 @@ set -eu
 
 # fmt first: it takes milliseconds and is the gate most commits trip.
 cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
+cargo clippy --all-targets --locked -- -D warnings

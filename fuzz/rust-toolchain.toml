@@ -9,5 +9,5 @@
 # root pin selects the cargo-fuzz binary, or with the toolchain named
 # explicitly: `cargo +nightly fuzz run parse`.
 [toolchain]
-channel = "nightly"
+channel = "nightly-2026-12-01"
 profile = "minimal"

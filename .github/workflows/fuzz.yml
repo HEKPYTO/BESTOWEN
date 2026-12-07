@@ -35,8 +35,8 @@ jobs:
       # `rust-src` is what --build-std rebuilds the standard library from.
       - name: Install nightly
         run: |
-          rustup toolchain install nightly --profile minimal --component rust-src
-          cargo +nightly install cargo-fuzz --locked
+          rustup toolchain install nightly-2026-12-01 --profile minimal --component rust-src
+          cargo +nightly-2026-12-01 install cargo-fuzz --locked
 
       # `working-directory` is load-bearing. cargo-fuzz shells out to
       # `cargo --manifest-path fuzz/Cargo.toml` from the directory it was

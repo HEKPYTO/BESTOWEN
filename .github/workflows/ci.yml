@@ -53,6 +53,12 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+      - name: Install Elixir and Erlang
+        uses: erlef/setup-beam@v1
+        with:
+          otp-version: '29'
+          elixir-version: '1.20'
+
       # The checker scripts carry logic that no Rust test covers -- a
       # per-module alias map, a vacuous-pass guard. `--selftest` needs no corpus,
       # so it runs here rather than only when someone has an Elixir tree to hand.
@@ -67,6 +73,19 @@ jobs:
           # it -- a side effect nothing states. Building it here makes the
           # dependency explicit rather than incidental.
           cargo build --release --bin bestowen-cli --bin bestowen
+          python3 scripts/protocol_robustness.py
           python3 scripts/recall_check.py --selftest
+          python3 scripts/zero_findings.py --selftest
           python3 scripts/verify_references.py --selftest
+          python3 scripts/compare_compiler.py --selftest
+          python3 scripts/verify_definition.py --selftest
+          python3 scripts/check_readme_claims.py --selftest
+          python3 scripts/broken_project_check.py --selftest
           python3 scripts/unclosed_brackets.py
+
+      - name: SARIF schema validation
+        run: bash scripts/validate-sarif.sh .
+
+      - name: README claims against the public corpus
+        if: ${{ vars.BESTOWEN_PUBLIC_CORPUS != '' }}
+        run: python3 scripts/check_readme_claims.py "${{ vars.BESTOWEN_PUBLIC_CORPUS }}"
