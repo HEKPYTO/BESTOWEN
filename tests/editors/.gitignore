@@ -1,0 +1,4 @@
+*-result.json
+vscode/node_modules/
+vscode/.vscode-test/
+*.log
