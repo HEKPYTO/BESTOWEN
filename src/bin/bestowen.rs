@@ -716,7 +716,15 @@ fn request_target(
             )));
         }
     }
-    Ok((path, line as u32 + 1, character as u32 + 1))
+    let line = u32::try_from(line)
+        .ok()
+        .and_then(|line| line.checked_add(1))
+        .expect("position line overflows u32");
+    let character = u32::try_from(character)
+        .ok()
+        .and_then(|character| character.checked_add(1))
+        .expect("position character overflows u32");
+    Ok((path, line, character))
 }
 
 fn file_at<'a>(
