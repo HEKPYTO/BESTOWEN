@@ -5,17 +5,29 @@ on:
     branches: [main]
   pull_request:
 
-# One job, three gates. Clippy and the tests share a target directory, so
-# splitting them into parallel jobs would compile the crate twice for nothing.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  ci:
-    runs-on: ubuntu-latest
+  test:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v7
 
-      # The runner image has git and node, not Rust. Bootstrap rustup; the
+      # The runner images have git and node, not Rust. Bootstrap rustup; the
       # pinned channel and its components are installed by the next step.
+      # `shell: bash` keeps this one bootstrap usable on Windows too, where
+      # the default shell is PowerShell.
       - name: Install rustup
+        shell: bash
         run: |
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
@@ -24,36 +36,94 @@ jobs:
       # with it, so `rustup show` is the whole toolchain step. No third-party
       # action is involved.
       - name: Install the pinned toolchain
+        shell: bash
         run: rustup show active-toolchain
 
       - name: Format
+        shell: bash
         run: cargo fmt --all -- --check
 
       - name: Clippy
+        shell: bash
         run: cargo clippy --all-targets --locked -- -D warnings
 
-      # The corpus sweep in tests/corpus.rs wants BESTOWEN_CORPUS, a
-      # colon-separated list of real Elixir project roots. That corpus is
-      # private and never committed or uploaded, so CI does not
-      # set it -- and `roots()` falls back to the committed Elixir fixture,
-      # printing a notice to stderr. So this run *does* parse: seven real
-      # `.ex` files, through the same losslessness and shape checks the full
-      # corpus gets.
-      #
-      # It is a small population, and the honest limit is that: CI proves the
-      # parser works on real Elixir, not that it holds up on a project. The
-      # 0.73%-error figure over 1,646 files, and the parser defects that came
-      # out of it, came from running the corpus locally. See
-      # the project guidelines for how, and the testing bar for what it found.
-      #
-      # This comment once claimed the run "checks nothing". It was wrong in the
-      # stricter direction than it sounds -- CI was parsing, and saying
-      # otherwise would have been trusting a weaker guarantee than the one that
-      # holds.
-      - name: Test
-        run: cargo test --locked
+      # No BESTOWEN_CORPUS here: the committed fixture is the population (see
+      # the note that used to live on this step in the one-job workflow), and
+      # the real-corpus gate is the `semantic` job below.
+      - name: Test (release)
+        shell: bash
+        run: cargo test --release --locked
+
       - name: Package
+        shell: bash
         run: cargo package --allow-dirty
+
+      - name: SARIF schema validation
+        shell: bash
+        run: bash scripts/validate-sarif.sh .
+
+  # Windows proof is build + package only. `cargo test` is deliberately not
+  # run here: it is not verified to pass on Windows without platform-specific
+  # hacks, and a red-by-default leg teaches people to ignore the matrix. Add
+  # the test step once a Windows run shows the suite passing as-is. The
+  # packaged-install proof on Windows is the `install` job below.
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install rustup
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Install the pinned toolchain
+        shell: bash
+        run: rustup show active-toolchain
+
+      - name: Build (release)
+        shell: bash
+        run: cargo build --release --locked
+
+      - name: Package
+        shell: bash
+        run: cargo package --allow-dirty
+
+  # The corpus gate. NOT continue-on-error: this job is a required status
+  # check (branch protection is configured in repo settings, not in YAML --
+  # see the PR/commit report). It runs scripts/ci.sh, which is where the
+  # checker-script self-tests and the corpus probes live; the `test` matrix
+  # above deliberately does not duplicate them.
+  semantic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      BESTOWEN_PUBLIC_CORPUS: ${{ runner.temp }}/public-corpus
+    steps:
+      - uses: actions/checkout@v7
+
+      # The fetched tree is network-heavy, so it is cached. The key is a
+      # snapshot pin, not a mirror: fetch_public_corpus.sh skips repos that
+      # already have a .git dir, so cached contents do not drift under the
+      # ratchet baselines in scripts/public_corpus_check.sh. Bump the `v1`
+      # (and re-measure those baselines) to refresh the snapshot.
+      # restore-keys lets a repo-list change reuse the unchanged clones.
+      - name: Cache the public corpus
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/public-corpus
+          key: public-corpus-v1-${{ hashFiles('scripts/fetch_public_corpus.sh') }}
+          restore-keys: |
+            public-corpus-v1-
+
+      - name: Fetch the public corpus
+        shell: bash
+        run: |
+          bash scripts/fetch_public_corpus.sh
+          test -d "$BESTOWEN_PUBLIC_CORPUS/phoenixframework/phoenix"
+          test -d "$BESTOWEN_PUBLIC_CORPUS/livebook-dev/livebook"
 
       - name: Install Elixir and Erlang
         uses: erlef/setup-beam@v1
@@ -61,33 +131,86 @@ jobs:
           otp-version: '29'
           elixir-version: '1.20'
 
-      # The checker scripts carry logic that no Rust test covers -- a
-      # per-module alias map, a vacuous-pass guard. `--selftest` needs no corpus,
-      # so it runs here rather than only when someone has an Elixir tree to hand.
-      - name: Script self-tests
+      - name: Install rustup
+        shell: bash
         run: |
-          # The checker resolves positions through the release binary, so it has
-          # to exist. Without this the self-test exits 1 on a clean checkout --
-          # which would read as the checker failing rather than as a missing
-          # build step.
-          # Both binaries. The self-tests below drive the *server* over stdio,
-          # and it was only present because `cargo test` happened to build
-          # it -- a side effect nothing states. Building it here makes the
-          # dependency explicit rather than incidental.
-          cargo build --release --bin bestowen-cli --bin bestowen
-          python3 scripts/protocol_robustness.py
-          python3 scripts/recall_check.py --selftest
-          python3 scripts/zero_findings.py --selftest
-          python3 scripts/verify_references.py --selftest
-          python3 scripts/compare_compiler.py --selftest
-          python3 scripts/verify_definition.py --selftest
-          python3 scripts/check_readme_claims.py --selftest
-          python3 scripts/broken_project_check.py --selftest
-          python3 scripts/unclosed_brackets.py
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
-      - name: SARIF schema validation
-        run: bash scripts/validate-sarif.sh .
+      - name: Install the pinned toolchain
+        shell: bash
+        run: rustup show active-toolchain
 
-      - name: README claims against the public corpus
-        if: ${{ vars.BESTOWEN_PUBLIC_CORPUS != '' }}
-        run: python3 scripts/check_readme_claims.py "${{ vars.BESTOWEN_PUBLIC_CORPUS }}"
+      - name: Build release binaries
+        shell: bash
+        run: cargo build --release --locked --bin bestowen --bin bestowen-cli
+
+      # BESTOWEN_CORPUS names the two feature-probe roots; BESTOWEN_PUBLIC_
+      # CORPUS is the whole fetched tree scripts/ci.sh derives the rest from.
+      # BESTOWEN_EBIN/BESTOWEN_SITES stay unset, so the steps needing a
+      # compiled corpus or a sites file report as skipped in the log rather
+      # than passing vacuously.
+      - name: Run scripts/ci.sh against the corpus
+        shell: bash
+        env:
+          BESTOWEN_CORPUS: ${{ runner.temp }}/public-corpus/phoenixframework/phoenix:${{ runner.temp }}/public-corpus/livebook-dev/livebook
+        run: |
+          set -o pipefail
+          bash scripts/ci.sh 2>&1 | tee ci-semantic.log
+
+      - name: Upload the CI log
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: semantic-ci-log
+          path: ci-semantic.log
+          if-no-files-found: warn
+          retention-days: 30
+
+  install:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install rustup
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Install the pinned toolchain
+        shell: bash
+        run: rustup show active-toolchain
+
+      - name: Build the crate package
+        shell: bash
+        run: cargo package --allow-dirty
+
+      # Extract the packaged .crate into a clean directory and install from
+      # there, so what users receive -- not the checkout -- is what is proved.
+      # Both binaries are named: a package with two [[bin]]s is not fully
+      # installed by a bare `cargo install --path`.
+      - name: Install from the packaged tarball and check versions
+        shell: bash
+        run: |
+          crate_file="$(ls target/package/bestowen-*.crate | head -n 1)"
+          pkg_src="$(mktemp -d)"
+          tar -xzf "$crate_file" -C "$pkg_src"
+          pkg_dir="$pkg_src/$(basename "$crate_file" .crate)"
+          cargo install --path "$pkg_dir" --locked --bin bestowen --bin bestowen-cli
+          export PATH="$HOME/.cargo/bin:$PATH"
+          bestowen --version
+          bestowen-cli --version
+
+      - name: Upload the crate package
+        uses: actions/upload-artifact@v7
+        with:
+          name: crate-package-${{ matrix.os }}
+          path: target/package/bestowen-*.crate
+          if-no-files-found: error
+          retention-days: 14
