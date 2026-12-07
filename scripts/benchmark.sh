@@ -253,7 +253,7 @@ else
     # ignored tests ran zero of them and the step always reported
     # "NOT MEASURED". It was un-ignored when the fixture reached its bar.
     PARITY=$(cargo test --test differential -- --nocapture 2>&1 \
-        | grep -E 'full result set:|spec-defined:|expert answered|measured path:')
+        | rg 'full result set:|spec-defined:|expert answered|measured path:')
     echo "$PARITY" | sed 's/^/  /'
     [ -n "$PARITY" ] || { echo "  NOT MEASURED: the differential test printed no parity line"; LSP_STATUS=2; }
 fi

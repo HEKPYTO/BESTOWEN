@@ -52,6 +52,8 @@ jobs:
       # holds.
       - name: Test
         run: cargo test --locked
+      - name: Package
+        run: cargo package --allow-dirty
 
       - name: Install Elixir and Erlang
         uses: erlef/setup-beam@v1

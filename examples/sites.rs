@@ -1,21 +1,3 @@
-//! Pick `references` probe positions out of a corpus, reproducibly.
-//!
-//!     cargo run --release --example sites -- <root> --probes 60 --out sites.json
-//!
-//! The probe list must not be hand-picked: a hand-picked list measures the
-//! picker. So this walks the trees Bestowen already builds and takes every
-//! call site that resolves to a definition inside the corpus, sorted by
-//! `(file, line, column)`, then samples every `step`-th one, where
-//! `step = ceil(candidates / requested)`. Same corpus, same list, every run
-//! on every machine.
-//!
-//! Calls that resolve to nothing in the corpus -- `Enum.map`, `Logger.info`,
-//! anything from a dependency -- are counted and reported, not silently
-//! dropped: they are probes we could not answer by construction, and the
-//! number is printed so a reader can see how much of the corpus it covers.
-//! `--unresolved N` adds a systematic sample of those as probes too, so the
-//! cost of that filter is measurable rather than assumed.
-
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -45,23 +27,12 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The offset of every identifier token Bestowen reads as a call site.
-///
-/// `site_under` is the same entry point an editor's cursor goes through, so a
-/// probe picked here is a position Bestowen answers by construction.
 fn call_offsets(tree: &Tree, cap: usize) -> Vec<u32> {
     let mut out = Vec::new();
     for token in tree
         .descendants_with_tokens()
         .filter_map(|c| c.into_token())
     {
-        // Stop early. Building the *complete* call-site set before sampling
-        // made `--probes` irrelevant to cost: 210 probes over 327 files took
-        // the same time as 120 over 1249, because the scan, not the sample,
-        // was the work. A cap per file keeps the sample reproducible -- the
-        // first N call sites in file order are a fixed set -- while making the
-        // scan bounded. It does not sample call sites, so it introduces no
-        // bias beyond "early in each file".
         if out.len() >= cap {
             break;
         }
@@ -83,14 +54,6 @@ struct Probe {
     resolved: bool,
 }
 
-/// Whether the call at `offset` is written with a parenthesis after its name.
-///
-/// The harness accepts a call only when the parenthesis follows the name, so
-/// a no-parenthesis call is not a probe at all.
-///
-/// The line and the column count characters, so the name starts one character
-/// into the line it is on. A byte index into the line points into the middle
-/// of a non-ASCII character, and the probe is dropped.
 fn parenthesized(src: &str, lines: &LineIndex, offset: u32, name_len: usize) -> bool {
     let (line, col) = lines.line_col(src, offset as usize);
     let Some(text) = src.lines().nth(line as usize - 1) else {
@@ -109,8 +72,6 @@ fn main() {
     let mut out = String::new();
     let mut wanted = 60usize;
     let mut unresolved = 0usize;
-    // Per-file cap on candidates. Bounds the scan without biasing it: the
-    // first N call sites in file order are a fixed, reproducible set.
     let mut per_file = 20usize;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -165,8 +126,6 @@ fn main() {
     }
     eprintln!("parsed: {} file(s)", files.len());
 
-    // How many modules define each `name/arity`. Built from the same trees the
-    // probes come from, so the filter is a property of the corpus.
     let mut defining_modules: HashMap<(String, u32), BTreeSet<String>> = HashMap::new();
     for (_, src, tree) in &files {
         for m in module_index(tree, src).modules.iter() {
@@ -181,9 +140,6 @@ fn main() {
     let mut ambiguous_probes = 0usize;
     let mut macro_sites: Vec<serde_json::Value> = Vec::new();
 
-    // One resolver for the whole corpus. `definition_target` rebuilds every
-    // file's index per call, so calling it per candidate cost thousands of
-    // index builds and never finished on a real corpus.
     let pre = features::FileIndexes::build(&files);
     let resolver = features::Resolver::with_indexes(&files, &pre);
 
@@ -198,10 +154,6 @@ fn main() {
             let Some(site) = site_under(tree, offset) else {
                 continue;
             };
-            // `capture.py`'s `check_position` only accepts a call whose
-            // parenthesis follows the name, so a no-parenthesis call -- the
-            // target of a `|>` pipe, or `f a, b` -- is rejected and the whole
-            // capture aborts. Emit only what the harness will accept.
             let name_len = site
                 .name
                 .char_indices()
@@ -221,10 +173,6 @@ fn main() {
                     ambiguous_probes += 1;
                 }
             }
-            // A macro call site yields no runtime reference: `expert` answers
-            // `[]` for one, and the testing bar counts macro results
-            // separately, never as failures. Probing one measures expansion, so
-            // they are excluded from the reference probe set entirely.
             if let Some((m, n, a)) = &target {
                 if matches!(
                     resolver.def_kind(m, n, *a),
@@ -233,11 +181,6 @@ fn main() {
                         | Some(bestowen::semantics::DefKind::Defguard)
                         | Some(bestowen::semantics::DefKind::Defguardp)
                 ) {
-                    // Recorded, not just counted: the differential counts a
-                    // macro call site's result separately and never as a
-                    // failure, and it finds them by comparing against this
-                    // list. A corpus run that omits it scores every macro hit
-                    // as a missed reference.
                     let (ml, mc) = lines.line_col(src, offset as usize);
                     macro_sites.push(serde_json::json!({
                         "file": path,
@@ -288,8 +231,6 @@ fn main() {
         probes.len()
     );
 
-    // The root's name, never its path: this file is committed, and a machine
-    // path in it is a leak that ages badly.
     let mut json = String::from("{\n  \"corpus\": ");
     json.push_str(&quote(
         root.file_name()
@@ -330,10 +271,6 @@ fn quote(s: String) -> String {
 mod tests {
     use super::*;
 
-    /// A call whose line holds a non-ASCII character is still a probe.
-    ///
-    /// The column counts characters, so a byte index into the line points
-    /// into the middle of a non-ASCII character and the probe is dropped.
     #[test]
     fn a_call_after_a_non_ascii_character_is_found() {
         let src = "defmodule A do\n  def f, do: \"héllo\" <> g(1)\nend\n";
@@ -342,7 +279,6 @@ mod tests {
         assert!(parenthesized(src, &lines, offset, 1));
     }
 
-    /// A call whose name is not followed by a parenthesis is not a probe.
     #[test]
     fn a_call_without_a_parenthesis_is_not_a_probe() {
         let src = "defmodule A do\n  def f, do: g 1\nend\n";

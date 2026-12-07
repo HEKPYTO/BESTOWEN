@@ -39,7 +39,7 @@ Set `BESTOWEN_CORPUS` to a colon-separated list of public Elixir repository root
 
 ```sh
 BESTOWEN_CORPUS=/path/to/public/a:/path/to/public/b scripts/ci.sh
-scripts/fetch_public_corpus.sh --check
+BESTOWEN_PUBLIC_CORPUS=/path/to/public_corpus scripts/fetch_public_corpus.sh --check
 python3 scripts/check_readme_claims.py /path/to/public/a
 ```
 
@@ -95,12 +95,12 @@ Recorded run, with the command above (curated `/tmp/sites-phoenix.json` with 58 
 
 ## Prerequisites
 
-`validate-sarif.sh` needs `python3`, `cargo` and `npx` on `PATH`. It fetches `ajv-cli@5.0.0` through `npx` (no global install) and the SARIF 2.1.0 schema over the network, checks the fetched schema against a pinned SHA-256, then validates. A failed fetch or a digest mismatch exits non-zero with the cause named; validation never runs against an unfetched or changed schema. The same script runs in CI against the repository root. The offline invariants live in `tests/sarif.rs`.
+`validate-sarif.sh` needs `python3`, `cargo`, `curl` and `npx` on `PATH`. It fetches `ajv-cli@5.0.0` through `npx` (no global install) and the SARIF 2.1.0 schema over the network with `curl`, checks the fetched schema against a pinned SHA-256, then validates. A failed fetch or a digest mismatch exits non-zero with the cause named; validation never runs against an unfetched or changed schema. The same script runs in CI against the repository root. The offline invariants live in `tests/sarif.rs`.
 
 The full claims check is a release step, not a pull-request gate step. Run it on a host with the public corpus, or set the `BESTOWEN_PUBLIC_CORPUS` repository variable to the colon-separated root list: that enables the claims step in `.github/workflows/ci.yml`. Without the variable the step is skipped and CI stays green on a runner with no corpus; the `--selftest` form runs in the gate either way.
 
 `fuzz/README.md` needs the pinned nightly in `fuzz/rust-toolchain.toml` (`nightly-2026-12-01`, with the `rust-src` component for the standard-library rebuild) and `cargo-fuzz`. Bump the pin in that file and in `.github/workflows/fuzz.yml` together; Dependabot updates the fuzz Cargo dependencies but not the toolchain pin. Linux is the fuzzing platform because macOS cannot link the address sanitizer; use `--sanitizer none` on macOS. The nightly fuzz job runs on a schedule, not per push.
 
-`benchmark.sh` needs `python3`, Elixir and the external language server binary when a comparison is requested. Every figure it prints carries its repeats, load and result counts. A missing corpus or tool fails the run rather than being dropped from the result.
+`benchmark.sh` needs `python3`, `rg` and `pgrep`, Elixir and the external language server binary when a comparison is requested. Every figure it prints carries its repeats, load and result counts. A missing corpus or tool fails the run rather than being dropped from the result.
 
 `fetch_competitors.sh` needs `curl`, `unzip` or `python3`, `patch`, and network access. Its elixir-ls pre-install and Lexical build additionally need Elixir and git on `PATH`; without Elixir the pre-install is skipped with a warning and the first benchmark launch installs on demand (inside elixir-ls cold start). `benchmark_lsp.py` needs `python3`, `pgrep` (used to find each server's descendants when killing it; without it, descendant processes are not killed), and whatever runtime each named tool needs.
