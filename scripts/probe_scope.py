@@ -36,6 +36,7 @@ import os
 import tempfile
 
 from recall_check import code_only
+import gate_exceptions
 
 SKIP = {"deps", "_build", "node_modules"}
 TEST_PATH_SEGMENTS = {"test", "tests", "test_fixtures"}
@@ -57,6 +58,21 @@ def library_only_from_args(argv):
     enabled = "--library-only" in argv or \
         os.environ.get("BESTOWEN_LIBRARY_ONLY") == "1"
     return enabled, [arg for arg in argv if arg != "--library-only"]
+
+
+
+def exception_match(entries, kind, root, path, line, column=None,
+                    symbol=None, arity=None):
+    """The manifest entry exactly classifying this candidate site, or None.
+
+    `line` is 1-based here (the probes print it that way); `column` is the
+    engine's raw site column, the same value `bestowen-cli sites` reports,
+    so manifest columns compare like with like.
+    """
+    return gate_exceptions.find(
+        entries, kind, gate_exceptions.corpus_label(root),
+        gate_exceptions.rel_file(root, path), line=line, column=column,
+        symbol=symbol, arity=arity)
 
 _BLOCK = re.compile(
     r"^\s*(defmodule|defprotocol)\s+([A-Z][\w.]*)"
@@ -565,9 +581,35 @@ def bare_selftest() -> int:
     if not only or rest != ["root"]:
         print("bare selftest FAIL BESTOWEN_LIBRARY_ONLY=1 not honoured")
         return 1
+    # Manifest classification: an exact entry classifies this candidate
+    # site, and the same entry at the wrong line, wrong symbol, or wrong
+    # kind classifies nothing -- an unlisted candidate must still fail.
+    exc_line = _line_of(root, "lib/real.ex",
+                        "def run(x), do: helper(x)") + 1
+    entries = [{"kind": "bare_probe",
+                "corpus": gate_exceptions.corpus_label(root),
+                "file": "lib/real.ex", "line": exc_line, "column": 7,
+                "symbol": "helper", "arity": 1, "category": "selftest",
+                "reason": "selftest entry"}]
+    hit = exception_match(entries, "bare_probe", root, root / "lib/real.ex",
+                          exc_line, 7, "helper", 1)
+    if hit is None:
+        print("bare selftest FAIL: an exact manifest entry did not "
+              "classify a candidate site")
+        return 1
+    for bad in (dict(entries[0], line=exc_line + 1),
+                dict(entries[0], column=8),
+                dict(entries[0], symbol="other"),
+                dict(entries[0], kind="qualified_probe")):
+        if exception_match([bad], "bare_probe", root,
+                           root / "lib/real.ex", exc_line, 7, "helper", 1):
+            print(f"bare selftest FAIL: non-exact entry {bad} classified "
+                  f"a candidate site")
+            return 1
     print("bare selftest ok: external import, use-injected and quoted calls "
           "are not misses; a same-module definition still is; a test/ miss "
-          "is active by default and ignored under --library-only")
+          "is active by default and ignored under --library-only; an exact "
+          "manifest entry classifies a candidate and a non-exact one does not")
     return 0
 
 
@@ -628,8 +670,35 @@ def qualified_selftest() -> int:
         print(f"qualified selftest FAIL lib/caller.ex FixtureReal.gone "
               f"under library-only: got {got}, want real")
         return 1
+    # Manifest classification: an exact entry classifies this candidate
+    # site, and the same entry at the wrong line, column, symbol, or kind
+    # classifies nothing -- an unlisted candidate must still fail.
+    exc_line = _line_of(root, "lib/caller.ex", "FixtureReal.gone(x)") + 1
+    entries = [{"kind": "qualified_probe",
+                "corpus": gate_exceptions.corpus_label(root),
+                "file": "lib/caller.ex", "line": exc_line, "column": 3,
+                "symbol": "FixtureReal.gone", "arity": 1,
+                "category": "selftest", "reason": "selftest entry"}]
+    hit = exception_match(entries, "qualified_probe", root,
+                          root / "lib/caller.ex", exc_line, 3,
+                          "FixtureReal.gone", 1)
+    if hit is None:
+        print("qualified selftest FAIL: an exact manifest entry did not "
+              "classify a candidate site")
+        return 1
+    for bad in (dict(entries[0], line=exc_line + 1),
+                dict(entries[0], column=4),
+                dict(entries[0], symbol="FixtureReal.other"),
+                dict(entries[0], kind="bare_probe")):
+        if exception_match([bad], "qualified_probe", root,
+                           root / "lib/caller.ex", exc_line, 3,
+                           "FixtureReal.gone", 1):
+            print(f"qualified selftest FAIL: non-exact entry {bad} "
+                  f"classified a candidate site")
+            return 1
     print("qualified selftest ok: defexception, defrecord, dynamic def, "
           "__info__ and unquote are not misses; a defined module's missing "
           "function still is; a test/ miss is active by default and its "
-          "file is unscanned under --library-only")
+          "file is unscanned under --library-only; an exact manifest entry "
+          "classifies a candidate and a non-exact one does not")
     return 0

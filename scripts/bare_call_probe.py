@@ -11,6 +11,10 @@ files and nothing else -- it is a sample and has to be reported as one.
 paths (`test`, `tests`, `test_fixtures`) before scanning and probing, so
 deliberate test-fixture calls are not production misses. Default: all files.
 
+Candidate false negatives (a name defined in the caller's own module but
+unresolved) fail unless they exactly match a reviewed entry in
+`scripts/gate_exceptions.json`; classified sites are counted by category.
+
 Bare calls are a large share of real call sites but not the majority: across the
 7 corpus roots `bestowen-cli sites` counts 4,829 bare against 6,307 qualified,
 43%. An earlier version of this docstring claimed 91%, from a text scan that
@@ -49,6 +53,8 @@ import threading
 import time
 
 import probe_scope
+import collections
+import gate_exceptions
 
 def _rel(root, path):
     try:
@@ -231,6 +237,8 @@ def main() -> int:
     resolved = unresolved = wrong = 0
     absent = present = external = macro = 0
     present_names = {}
+    classified = collections.Counter()
+    exceptions = gate_exceptions.load()
     for n, (path, i, _c, name, arity) in enumerate(wanted):
         result = (replies.get(100 + n) or {}).get("result")
         if not result:
@@ -242,8 +250,18 @@ def main() -> int:
             # not by assumption.
             verdict = probe_scope.classify_bare(scope, path, i, name, arity)
             if verdict == "real":
-                present += 1
-                present_names.setdefault(name, []).append(f"{_rel(root, path)}:{i+1}")
+                # A candidate false negative. An exact reviewed entry in
+                # gate_exceptions.json classifies this one site; anything
+                # unlisted still fails the probe.
+                entry = probe_scope.exception_match(
+                    exceptions, "bare_probe", root, path, i + 1, _c,
+                    name, arity)
+                if entry is not None:
+                    classified[gate_exceptions.category_of(entry)] += 1
+                else:
+                    present += 1
+                    present_names.setdefault(name, []).append(
+                        f"{_rel(root, path)}:{i+1}:{_c}/{arity}")
             elif verdict == "external":
                 external += 1
             elif verdict == "macro":
@@ -283,8 +301,14 @@ def main() -> int:
           f"import: {external}; macro-generated (quote block or use): "
           f"{macro}; name DEFINED in the caller's own module but "
           f"unresolved: {present}")
+    n_classified = sum(classified.values())
+    if n_classified:
+        by = ", ".join(f"{c} x{n}" for c, n in sorted(classified.items()))
+        print(f"  classified candidate false negatives: {n_classified} "
+              f"(gate_exceptions.json: {by})")
     for nm, where in sorted(present_names.items()):
-        print(f"      false negative {nm!r} x{len(where)} at {', '.join(where[:3])}")
+        print(f"      UNCLASSIFIED false negative {nm!r} x{len(where)} "
+              f"at {', '.join(where)}")
     # Closed loop. `definition` and `references` answer different questions, so a
     # site resolving does not by itself prove the site is findable: `references`
     # asks "does this bare call mean module M", `definition` asks "what is this
@@ -468,7 +492,7 @@ def main() -> int:
               f"excluded from the figure above, not counted as misses")
     print("  Not a parity figure: without `expert` there is nothing to compare "
           "against.")
-    return 1 if (wrong or singles or unanswered) else 0
+    return 1 if (wrong or singles or unanswered or present) else 0
 
 
 if __name__ == "__main__":

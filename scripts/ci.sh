@@ -117,6 +117,8 @@ fi
 step "protocol_robustness"      python3 scripts/protocol_robustness.py
 step "recall_check --selftest"   python3 scripts/recall_check.py --selftest
 step "zero_findings --selftest" python3 scripts/zero_findings.py --selftest
+step "bare_call_probe --selftest" python3 scripts/bare_call_probe.py --selftest
+step "qualified_call_probe --selftest" python3 scripts/qualified_call_probe.py --selftest
 # The other half of references: how many real calls did it *miss*. Both scripts
 # take ONE root, because the paths in a sites file are relative to that root;
 # handing them a colon-separated multi-root list resolves nothing and they
@@ -199,18 +201,13 @@ step "compare_compiler"    python3 scripts/compare_compiler.py \
 # Per-root diagnostics with the file count beside every number, for the same
 # reason `compare_compiler` is here rather than in CI: a root the walk skipped
 # comes back as a clean zero, and a row of zeros needs its denominator.
-# BESTOWEN_ZERO_FINDINGS_LIBRARY_ONLY=1 scopes the sweep to library source:
-# findings under test paths are counted and labelled, not active. Unset
-# keeps the strict all-files scope. The scope is printed either way.
-if [ "${BESTOWEN_ZERO_FINDINGS_LIBRARY_ONLY:-}" = "1" ]; then
-  echo "  zero_findings scope: library-only (test/, tests/, test_fixtures/ findings ignored and counted)"
-  step "zero_findings"       python3 scripts/zero_findings.py --library-only \
-    "$BESTOWEN_CORPUS"
-else
-  echo "  zero_findings scope: all files (strict)"
-  step "zero_findings"       python3 scripts/zero_findings.py \
-    "$BESTOWEN_CORPUS"
-fi
+# Scope is every file: a finding passes only via an exact reviewed entry in
+# scripts/gate_exceptions.json (classified and counted by category), and any
+# unclassified finding fails. There is no library-only mode in the gate;
+# --library-only remains available when invoking the checker directly.
+echo "  zero_findings scope: all files (classified via gate_exceptions.json)"
+step "zero_findings"       python3 scripts/zero_findings.py \
+  "$BESTOWEN_CORPUS"
 
 # Goto-definition, verified against the source text at the position the engine
 # returns: a definition must really declare the name that was asked about.
@@ -235,29 +232,18 @@ fi
 # reports. Skips when unset.
 ROOTS=()
 IFS=':' read -r -a _probe_roots <<< "$BESTOWEN_CORPUS"
-# BESTOWEN_LIBRARY_ONLY=1 scopes both probes to library source: sites under
-# test paths are dropped before scanning and probing, so deliberate
-# test-fixture calls over the full corpus are not production misses. The
-# scope is printed either way; unset keeps the all-files population.
-if [ "${BESTOWEN_LIBRARY_ONLY:-}" = "1" ]; then
-  echo "  bare/qualified probe scope: library-only (test/, tests/, test_fixtures/ skipped)"
-else
-  echo "  bare/qualified probe scope: all files"
-fi
+# Scope is every file: candidate false negatives pass only via an exact
+# reviewed entry in scripts/gate_exceptions.json (classified and counted by
+# category); an unlisted candidate fails the probe. --library-only remains
+# available when invoking a probe directly, but the gate never uses it.
+echo "  bare/qualified probe scope: all files (classified via gate_exceptions.json)"
 for bare_probe in "${_probe_roots[@]}"; do
   [ -d "$bare_probe" ] || continue
   ROOTS+=("$bare_probe")
-  if [ "${BESTOWEN_LIBRARY_ONLY:-}" = "1" ]; then
-    step "bare_call_probe ${bare_probe##*/}" \
-      python3 scripts/bare_call_probe.py --library-only "$bare_probe"
-    step "qualified_call_probe ${bare_probe##*/}" \
-      python3 scripts/qualified_call_probe.py --library-only "$bare_probe"
-  else
-    step "bare_call_probe ${bare_probe##*/}" \
-      python3 scripts/bare_call_probe.py "$bare_probe"
-    step "qualified_call_probe ${bare_probe##*/}" \
-      python3 scripts/qualified_call_probe.py "$bare_probe"
-  fi
+  step "bare_call_probe ${bare_probe##*/}" \
+    python3 scripts/bare_call_probe.py "$bare_probe"
+  step "qualified_call_probe ${bare_probe##*/}" \
+    python3 scripts/qualified_call_probe.py "$bare_probe"
 done
 if [ "${#ROOTS[@]}" -eq 0 ]; then
   echo "  (bare/qualified probes: no corpus roots, skipped -- not checked)"

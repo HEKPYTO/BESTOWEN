@@ -16,6 +16,10 @@ returned line really declares `fun`.
 paths (`test`, `tests`, `test_fixtures`) before scanning and probing, so
 deliberate test-fixture calls are not production misses. Default: all files.
 
+Candidate false negatives (the qualifier is defined here but the call stays
+unresolved) fail unless they exactly match a reviewed entry in
+`scripts/gate_exceptions.json`; classified sites are counted by category.
+
 **What it deliberately does not check.** Whether the answer landed in the right
 *module*. `alias X.Y, as: Z` and `alias A.B.{C, D}` both rename what a name
 means, and a nested `defmodule` changes which module a line belongs to, so a
@@ -37,6 +41,8 @@ import time
 from recall_check import code_only
 
 import probe_scope
+import collections
+import gate_exceptions
 
 BIN = "target/release/bestowen"
 CLI = "target/release/bestowen-cli"
@@ -242,6 +248,8 @@ def main() -> int:
     compiler_here = 0
     type_here = 0
     here_names = {}
+    classified = collections.Counter()
+    exceptions = gate_exceptions.load()
     for n, (path, i, _c, name, qualifier, arity) in enumerate(wanted):
         if 100 + n not in replies:
             unanswered += 1
@@ -260,9 +268,18 @@ def main() -> int:
                 scope, path, i, name, qualifier, arity, alias_map(path),
                 injected_modules)
             if verdict == "real":
-                here += 1
-                here_names.setdefault(f"{qualifier}.{name}", []).append(
-                    f"{_rel(path, root)}:{i+1}")
+                # A candidate false negative. An exact reviewed entry in
+                # gate_exceptions.json classifies this one site; anything
+                # unlisted still fails the probe.
+                entry = probe_scope.exception_match(
+                    exceptions, "qualified_probe", root, path, i + 1, _c,
+                    f"{qualifier}.{name}", arity)
+                if entry is not None:
+                    classified[gate_exceptions.category_of(entry)] += 1
+                else:
+                    here += 1
+                    here_names.setdefault(f"{qualifier}.{name}", []).append(
+                        f"{_rel(path, root)}:{i+1}:{_c}/{arity}")
             elif verdict == "macro":
                 injected_here += 1
             elif verdict == "compiler":
@@ -360,8 +377,14 @@ def main() -> int:
           f"__struct__): {compiler_here}; a type reference, not a call: "
           f"{type_here}; qualifier defined here and still unresolved "
           f"(no written def, no generation evidence): {here}")
-    for k, where in sorted(here_names.items())[:10]:
-        print(f"      CANDIDATE FALSE NEGATIVE {k} at {', '.join(where[:3])}")
+    n_classified = sum(classified.values())
+    if n_classified:
+        by = ", ".join(f"{c} x{n}" for c, n in sorted(classified.items()))
+        print(f"  classified candidate false negatives: {n_classified} "
+              f"(gate_exceptions.json: {by})")
+    for k, where in sorted(here_names.items()):
+        print(f"      UNCLASSIFIED CANDIDATE FALSE NEGATIVE {k} "
+              f"at {', '.join(where)}")
     if unanswered:
         print(f"  no reply before the deadline, excluded: {unanswered}")
     if probes:

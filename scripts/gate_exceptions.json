@@ -1,0 +1,747 @@
+{
+  "exceptions": [
+    {
+      "kind": "bare_probe",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/exception_test.exs",
+      "line": 566,
+      "column": 36,
+      "symbol": "foo",
+      "arity": 0,
+      "category": "test_harness_capture",
+      "reason": "Exception-blame harness capture `& &1.foo()` on a value with no foo/0, written to assert the blame message; it is not a bare call to a same-module foo."
+    },
+    {
+      "kind": "bare_probe",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/exception_test.exs",
+      "line": 664,
+      "column": 37,
+      "symbol": "foo",
+      "arity": 0,
+      "category": "test_harness_capture",
+      "reason": "Exception-blame harness capture `& &1.foo()` on a value with no foo/0, written to assert the blame message; it is not a bare call to a same-module foo."
+    },
+    {
+      "kind": "bare_probe",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/exception_test.exs",
+      "line": 724,
+      "column": 37,
+      "symbol": "foo",
+      "arity": 0,
+      "category": "test_harness_capture",
+      "reason": "Exception-blame harness capture `& &1.foo()` on a value with no foo/0, written to assert the blame message; it is not a bare call to a same-module foo."
+    },
+    {
+      "kind": "bare_probe",
+      "corpus": "phoenixframework/phoenix_live_view",
+      "file": "lib/phoenix_live_view/html_algebra.ex",
+      "line": 490,
+      "column": 24,
+      "symbol": "render_attribute",
+      "arity": 1,
+      "category": "dynamic_remote_call",
+      "reason": "Production pipe into a dynamic remote call: formatters[name] is a map value holding a formatter module, so .render_attribute(opts) is a remote call on that module (attr piped in), not a bare local call -- the local render_attribute/3 clauses below are a different function."
+    },
+    {
+      "kind": "bare_probe",
+      "corpus": "phoenixframework/phoenix_live_view",
+      "file": "test/phoenix_live_view/async_test.exs",
+      "line": 121,
+      "column": 49,
+      "symbol": "function_that_returns_the_func",
+      "arity": 1,
+      "category": "dynamic_module_name",
+      "reason": "Test defines the enclosing module dynamically with Module.concat inside a generated test; function_that_returns_the_func/1 is the defp right below the call in that same dynamic module."
+    },
+    {
+      "kind": "qualified_probe",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/code_normalizer/quoted_ast_test.exs",
+      "line": 89,
+      "column": 48,
+      "symbol": "Foo.Bar.baz",
+      "arity": 3,
+      "category": "quoted_fake_module",
+      "reason": "Inside a `quote do:` block in an Elixir test: Foo/Bar are fake modules written as quoted AST for a normalizer/printing assertion, not calls this module makes."
+    },
+    {
+      "kind": "qualified_probe",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/code_normalizer/quoted_ast_test.exs",
+      "line": 90,
+      "column": 48,
+      "symbol": "Foo.Bar.baz",
+      "arity": 1,
+      "category": "quoted_fake_module",
+      "reason": "Inside a `quote do:` block in an Elixir test: Foo/Bar are fake modules written as quoted AST for a normalizer/printing assertion, not calls this module makes."
+    },
+    {
+      "kind": "qualified_probe",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/code_normalizer/quoted_ast_test.exs",
+      "line": 104,
+      "column": 48,
+      "symbol": "Foo.Bar.bar",
+      "arity": 2,
+      "category": "quoted_fake_module",
+      "reason": "Inside a `quote do:` block in an Elixir test: Foo/Bar are fake modules written as quoted AST for a normalizer/printing assertion, not calls this module makes."
+    },
+    {
+      "kind": "qualified_probe",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/kernel/alias_test.exs",
+      "line": 111,
+      "column": 24,
+      "symbol": "Parent.Child.b",
+      "arity": 0,
+      "category": "macro_generated_quote",
+      "reason": "Parent.Child is defined inside a quote block in the Kernel.AliasNestingGenerator.create/0 macro in this same test file; b/0 exists only after that macro expands."
+    },
+    {
+      "kind": "qualified_probe",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/kernel/quote_test.exs",
+      "line": 652,
+      "column": 43,
+      "symbol": "Kernel.QuoteTest.AliasHygiene.with_argument",
+      "arity": 2,
+      "category": "macro_only_definition",
+      "reason": "Kernel.QuoteTest.AliasHygiene defines with_argument/1 as a defmacro in this file; the alias-as call is written with a keyword argument, so no plain with_argument/2 def exists."
+    },
+    {
+      "kind": "qualified_probe",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/macro_test.exs",
+      "line": 1186,
+      "column": 47,
+      "symbol": "Foo.Bar.baz",
+      "arity": 3,
+      "category": "quoted_fake_module",
+      "reason": "Inside a `quote do:` block in an Elixir test: Foo/Bar are fake modules written as quoted AST for a normalizer/printing assertion, not calls this module makes."
+    },
+    {
+      "kind": "qualified_probe",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/macro_test.exs",
+      "line": 1187,
+      "column": 47,
+      "symbol": "Foo.Bar.baz",
+      "arity": 1,
+      "category": "quoted_fake_module",
+      "reason": "Inside a `quote do:` block in an Elixir test: Foo/Bar are fake modules written as quoted AST for a normalizer/printing assertion, not calls this module makes."
+    },
+    {
+      "kind": "qualified_probe",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/macro_test.exs",
+      "line": 1461,
+      "column": 61,
+      "symbol": "Bar.bat",
+      "arity": 0,
+      "category": "quoted_fake_module",
+      "reason": "Inside a `quote do:` block in an Elixir test: Foo/Bar are fake modules written as quoted AST for a normalizer/printing assertion, not calls this module makes."
+    },
+    {
+      "kind": "qualified_probe",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/macro_test.exs",
+      "line": 1620,
+      "column": 43,
+      "symbol": "Bar.foo",
+      "arity": 3,
+      "category": "quoted_fake_module",
+      "reason": "Inside a `quote do:` block in an Elixir test: Foo/Bar are fake modules written as quoted AST for a normalizer/printing assertion, not calls this module makes."
+    },
+    {
+      "kind": "qualified_probe",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/protocol/consolidation_test.exs",
+      "line": 151,
+      "column": 25,
+      "symbol": "WithAnyNoImpl.impl_for!",
+      "arity": 1,
+      "category": "protocol_introspection",
+      "reason": "Protocol-generated introspection: this protocol is compiled from consolidation fixtures and consolidated/loaded at test runtime, and __protocol__/impl_for! are generated by defprotocol, not written defs."
+    },
+    {
+      "kind": "qualified_probe",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/protocol/consolidation_test.exs",
+      "line": 159,
+      "column": 25,
+      "symbol": "WithAnyNoImpl.__protocol__",
+      "arity": 1,
+      "category": "protocol_introspection",
+      "reason": "Protocol-generated introspection: this protocol is compiled from consolidation fixtures and consolidated/loaded at test runtime, and __protocol__/impl_for! are generated by defprotocol, not written defs."
+    },
+    {
+      "kind": "qualified_probe",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/protocol/consolidation_test.exs",
+      "line": 181,
+      "column": 18,
+      "symbol": "Sample.__protocol__",
+      "arity": 1,
+      "category": "protocol_introspection",
+      "reason": "Protocol-generated introspection: this protocol is compiled from consolidation fixtures and consolidated/loaded at test runtime, and __protocol__/impl_for! are generated by defprotocol, not written defs."
+    },
+    {
+      "kind": "qualified_probe",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/protocol/consolidation_test.exs",
+      "line": 182,
+      "column": 18,
+      "symbol": "Sample.__protocol__",
+      "arity": 1,
+      "category": "protocol_introspection",
+      "reason": "Protocol-generated introspection: this protocol is compiled from consolidation fixtures and consolidated/loaded at test runtime, and __protocol__/impl_for! are generated by defprotocol, not written defs."
+    },
+    {
+      "kind": "qualified_probe",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/protocol/consolidation_test.exs",
+      "line": 183,
+      "column": 19,
+      "symbol": "WithAny.__protocol__",
+      "arity": 1,
+      "category": "protocol_introspection",
+      "reason": "Protocol-generated introspection: this protocol is compiled from consolidation fixtures and consolidated/loaded at test runtime, and __protocol__/impl_for! are generated by defprotocol, not written defs."
+    },
+    {
+      "kind": "qualified_probe",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/protocol/consolidation_test.exs",
+      "line": 184,
+      "column": 19,
+      "symbol": "WithAny.__protocol__",
+      "arity": 1,
+      "category": "protocol_introspection",
+      "reason": "Protocol-generated introspection: this protocol is compiled from consolidation fixtures and consolidated/loaded at test runtime, and __protocol__/impl_for! are generated by defprotocol, not written defs."
+    },
+    {
+      "kind": "qualified_probe",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/protocol/consolidation_test.exs",
+      "line": 185,
+      "column": 18,
+      "symbol": "NoImpl.__protocol__",
+      "arity": 1,
+      "category": "protocol_introspection",
+      "reason": "Protocol-generated introspection: this protocol is compiled from consolidation fixtures and consolidated/loaded at test runtime, and __protocol__/impl_for! are generated by defprotocol, not written defs."
+    },
+    {
+      "kind": "qualified_probe",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/protocol/consolidation_test.exs",
+      "line": 186,
+      "column": 18,
+      "symbol": "NoImpl.__protocol__",
+      "arity": 1,
+      "category": "protocol_introspection",
+      "reason": "Protocol-generated introspection: this protocol is compiled from consolidation fixtures and consolidated/loaded at test runtime, and __protocol__/impl_for! are generated by defprotocol, not written defs."
+    },
+    {
+      "kind": "qualified_probe",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/iex/test/iex/helpers_test.exs",
+      "line": 927,
+      "column": 41,
+      "symbol": "Mix.Task.stop",
+      "arity": 0,
+      "category": "test_harness_intentional_undefined",
+      "reason": "IEx.Helpers b/1 callback-documentation lookup is handed the deliberately undefined Mix.Task.stop/0 to assert the 'no documentation' message."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/code_normalizer/quoted_ast_test.exs",
+      "line": 91,
+      "column": 48,
+      "message": "Bar does not define baz/1 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "quoted_fake_module",
+      "reason": "Inside a `quote do:` block in an Elixir test: Foo/Bar are fake modules written as quoted AST for a normalizer/printing assertion, not calls this module makes."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/code_normalizer/quoted_ast_test.exs",
+      "line": 92,
+      "column": 45,
+      "message": "Code.Normalizer.QuotedASTTest.Foo does not define bar/2 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "quoted_fake_module",
+      "reason": "Inside a `quote do:` block in an Elixir test: Foo/Bar are fake modules written as quoted AST for a normalizer/printing assertion, not calls this module makes."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/code_normalizer/quoted_ast_test.exs",
+      "line": 109,
+      "column": 45,
+      "message": "Code.Normalizer.QuotedASTTest.Foo does not define bar/1 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "quoted_fake_module",
+      "reason": "Inside a `quote do:` block in an Elixir test: Foo/Bar are fake modules written as quoted AST for a normalizer/printing assertion, not calls this module makes."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/code_normalizer/quoted_ast_test.exs",
+      "line": 110,
+      "column": 45,
+      "message": "Code.Normalizer.QuotedASTTest.Foo does not define bar/1 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "quoted_fake_module",
+      "reason": "Inside a `quote do:` block in an Elixir test: Foo/Bar are fake modules written as quoted AST for a normalizer/printing assertion, not calls this module makes."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/code_normalizer/quoted_ast_test.exs",
+      "line": 429,
+      "column": 45,
+      "message": "Code.Normalizer.QuotedASTTest.Foo does not define integer/0 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "quoted_fake_module",
+      "reason": "Inside a `quote do:` block in an Elixir test: Foo/Bar are fake modules written as quoted AST for a normalizer/printing assertion, not calls this module makes."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/code_normalizer/quoted_ast_test.exs",
+      "line": 432,
+      "column": 45,
+      "message": "Code.Normalizer.QuotedASTTest.Foo does not define integer/0 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "quoted_fake_module",
+      "reason": "Inside a `quote do:` block in an Elixir test: Foo/Bar are fake modules written as quoted AST for a normalizer/printing assertion, not calls this module makes."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/code_normalizer/quoted_ast_test.exs",
+      "line": 432,
+      "column": 63,
+      "message": "Bar does not define bat/0 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "quoted_fake_module",
+      "reason": "Inside a `quote do:` block in an Elixir test: Foo/Bar are fake modules written as quoted AST for a normalizer/printing assertion, not calls this module makes."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/kernel/expansion_test.exs",
+      "line": 3091,
+      "column": 30,
+      "message": "Foo does not define bar/0 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "quoted_fake_module",
+      "reason": "Inside a `quote do:` block in an Elixir test: Foo/Bar are fake modules written as quoted AST for a normalizer/printing assertion, not calls this module makes."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/kernel/fn_test.exs",
+      "line": 29,
+      "column": 55,
+      "message": "expected `->` in `fn`",
+      "category": "known_parser_gap_test_syntax",
+      "reason": "Elixir's own fn_test writes the unquoted atom :nonode@nohost in a guard; the engine's fn parser rejects it. Recorded explicitly as a known parser gap in test-suite syntax, not production source."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/kernel/guard_test.exs",
+      "line": 214,
+      "column": 1,
+      "message": "`foo/1` is defined more than once in Kernel.GuardTest.OverriddenPrivateFunUsage (as `defp` and `defguard`); one of them is unreachable",
+      "category": "intentional_duplicate_definition",
+      "reason": "Intentional duplicate-definition test: the surrounding assert_compile_error/def/overridable case defines the same function twice on purpose to assert Elixir's compile error."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/kernel/guard_test.exs",
+      "line": 221,
+      "column": 1,
+      "message": "`foo/1` is defined more than once in Kernel.GuardTest.OverriddenPrivateFunUsage (as `defmacrop` and `defguard`); one of them is unreachable",
+      "category": "intentional_duplicate_definition",
+      "reason": "Intentional duplicate-definition test: the surrounding assert_compile_error/def/overridable case defines the same function twice on purpose to assert Elixir's compile error."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/kernel/guard_test.exs",
+      "line": 228,
+      "column": 1,
+      "message": "`foo/1` is defined more than once in Kernel.GuardTest.OverriddenFunUsage (as `def` and `defguardp`); one of them is unreachable",
+      "category": "intentional_duplicate_definition",
+      "reason": "Intentional duplicate-definition test: the surrounding assert_compile_error/def/overridable case defines the same function twice on purpose to assert Elixir's compile error."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/kernel/guard_test.exs",
+      "line": 242,
+      "column": 1,
+      "message": "`foo/1` is defined more than once in Kernel.GuardTest.OverriddenPrivateFunUsage (as `defmacro` and `defguardp`); one of them is unreachable",
+      "category": "intentional_duplicate_definition",
+      "reason": "Intentional duplicate-definition test: the surrounding assert_compile_error/def/overridable case defines the same function twice on purpose to assert Elixir's compile error."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/kernel/guard_test.exs",
+      "line": 472,
+      "column": 40,
+      "message": "Module does not define fun/0 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "compile_error_test_module",
+      "reason": "Inside assert_compile_error: a throwaway defmodule puts a remote call Module.fun() in a guard to assert Elixir rejects it; Module is deliberately fake."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/kernel/macros_test.exs",
+      "line": 109,
+      "column": 19,
+      "message": "Nested does not define outer_cond/0 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "macro_only_definition",
+      "reason": "Kernel.MacrosTest.Nested defines outer_cond/value_with_local_arrow with defmacro in this same test file (required as Nested); there is no plain def of that name for the diagnostic to credit."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/kernel/macros_test.exs",
+      "line": 125,
+      "column": 19,
+      "message": "Nested does not define value_with_local_arrow/1 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "macro_only_definition",
+      "reason": "Kernel.MacrosTest.Nested defines outer_cond/value_with_local_arrow with defmacro in this same test file (required as Nested); there is no plain def of that name for the diagnostic to credit."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/kernel/overridable_test.exs",
+      "line": 115,
+      "column": 1,
+      "message": "`public_to_private/0` is defined more than once in Kernel.Overridable (as `def` and `defp`); one of them is unreachable",
+      "category": "intentional_duplicate_definition",
+      "reason": "Intentional duplicate-definition test: the surrounding assert_compile_error/def/overridable case defines the same function twice on purpose to assert Elixir's compile error."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/kernel/quote_test.exs",
+      "line": 102,
+      "column": 62,
+      "message": "Foo does not define l/0 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "quoted_fake_module",
+      "reason": "Inside a `quote do:` block in an Elixir test: Foo/Bar are fake modules written as quoted AST for a normalizer/printing assertion, not calls this module makes."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/kernel/quote_test.exs",
+      "line": 103,
+      "column": 69,
+      "message": "Foo does not define l/1 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "quoted_fake_module",
+      "reason": "Inside a `quote do:` block in an Elixir test: Foo/Bar are fake modules written as quoted AST for a normalizer/printing assertion, not calls this module makes."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/kernel/quote_test.exs",
+      "line": 154,
+      "column": 39,
+      "message": "Foo does not define bar/0 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "quoted_fake_module",
+      "reason": "Inside a `quote do:` block in an Elixir test: Foo/Bar are fake modules written as quoted AST for a normalizer/printing assertion, not calls this module makes."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/kernel/quote_test.exs",
+      "line": 652,
+      "column": 44,
+      "message": "Kernel.QuoteTest.AliasHygiene does not define with_argument/2 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "macro_only_definition",
+      "reason": "Kernel.QuoteTest.AliasHygiene defines with_argument/1 as a defmacro in this file; the alias-as call is written with a keyword argument, so no plain with_argument/2 def exists."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/macro_test.exs",
+      "line": 252,
+      "column": 46,
+      "message": "MacroTest.Foo does not define bar/0 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "quoted_fake_module",
+      "reason": "Inside a `quote do:` block in an Elixir test: Foo/Bar are fake modules written as quoted AST for a normalizer/printing assertion, not calls this module makes."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/macro_test.exs",
+      "line": 252,
+      "column": 84,
+      "message": "MacroTest.Foo does not define bar/0 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "quoted_fake_module",
+      "reason": "Inside a `quote do:` block in an Elixir test: Foo/Bar are fake modules written as quoted AST for a normalizer/printing assertion, not calls this module makes."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/macro_test.exs",
+      "line": 1188,
+      "column": 44,
+      "message": "MacroTest.Foo does not define bar/2 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "quoted_fake_module",
+      "reason": "Inside a `quote do:` block in an Elixir test: Foo/Bar are fake modules written as quoted AST for a normalizer/printing assertion, not calls this module makes."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/macro_test.exs",
+      "line": 1192,
+      "column": 44,
+      "message": "MacroTest.Foo does not define bar/1 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "quoted_fake_module",
+      "reason": "Inside a `quote do:` block in an Elixir test: Foo/Bar are fake modules written as quoted AST for a normalizer/printing assertion, not calls this module makes."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/macro_test.exs",
+      "line": 1193,
+      "column": 44,
+      "message": "MacroTest.Foo does not define bar/1 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "quoted_fake_module",
+      "reason": "Inside a `quote do:` block in an Elixir test: Foo/Bar are fake modules written as quoted AST for a normalizer/printing assertion, not calls this module makes."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/macro_test.exs",
+      "line": 1458,
+      "column": 44,
+      "message": "MacroTest.Foo does not define integer/0 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "quoted_fake_module",
+      "reason": "Inside a `quote do:` block in an Elixir test: Foo/Bar are fake modules written as quoted AST for a normalizer/printing assertion, not calls this module makes."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/macro_test.exs",
+      "line": 1461,
+      "column": 44,
+      "message": "MacroTest.Foo does not define integer/0 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "quoted_fake_module",
+      "reason": "Inside a `quote do:` block in an Elixir test: Foo/Bar are fake modules written as quoted AST for a normalizer/printing assertion, not calls this module makes."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/macro_test.exs",
+      "line": 1461,
+      "column": 62,
+      "message": "Foo does not define bat/0 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "quoted_fake_module",
+      "reason": "Inside a `quote do:` block in an Elixir test: Foo/Bar are fake modules written as quoted AST for a normalizer/printing assertion, not calls this module makes."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/macro_test.exs",
+      "line": 1620,
+      "column": 44,
+      "message": "Foo does not define foo/3 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "quoted_fake_module",
+      "reason": "Inside a `quote do:` block in an Elixir test: Foo/Bar are fake modules written as quoted AST for a normalizer/printing assertion, not calls this module makes."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/map_test.exs",
+      "line": 420,
+      "column": 22,
+      "message": "MapTest.Module does not define concat/2 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "dynamic_module_name",
+      "reason": "Test defines a module with a dynamic name (defmodule Module.concat(...)); Module.concat/2 is stdlib, keyed to the dynamically built module name under test."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/module/types/expr_test.exs",
+      "line": 3094,
+      "column": 32,
+      "message": "System does not define unknown_function_get_env/1 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "test_harness_intentional_undefined",
+      "reason": "Type-diagnostic harness test calls the deliberately nonexistent System.unknown_function_get_env/1 to assert its warning is discarded; the undefined call is the fixture."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/module/types/expr_test.exs",
+      "line": 4810,
+      "column": 35,
+      "message": "GenServer does not define behaviour_info/1 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "compiler_introspection",
+      "reason": "behaviour_info/1 is compiler-generated for every behaviour module; the test asserts on that generated callback list, and no written def exists to credit."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/module/types/helpers_test.exs",
+      "line": 13,
+      "column": 43,
+      "message": "Foo does not define bar/1 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "quoted_fake_module",
+      "reason": "Inside a `quote do:` block in an Elixir test: Foo/Bar are fake modules written as quoted AST for a normalizer/printing assertion, not calls this module makes."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/module_test.exs",
+      "line": 180,
+      "column": 41,
+      "message": "ModuleTest.OverridableWithBeforeCompile does not define constant/0 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "before_compile_generated",
+      "reason": "constant/0 is injected by ModuleTest.__before_compile__ via a quoted def for the @before_compile overridable test; no written def exists in OverridableWithBeforeCompile."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/typespec_test.exs",
+      "line": 1711,
+      "column": 40,
+      "message": "TypespecTest.SampleCallbacks does not define behaviour_info/1 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "compiler_introspection",
+      "reason": "behaviour_info/1 is compiler-generated for every behaviour module; the test asserts on that generated callback list, and no written def exists to credit."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/elixir/test/elixir/typespec_test.exs",
+      "line": 1715,
+      "column": 40,
+      "message": "TypespecTest.SampleCallbacks does not define behaviour_info/1 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "compiler_introspection",
+      "reason": "behaviour_info/1 is compiler-generated for every behaviour module; the test asserts on that generated callback list, and no written def exists to credit."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/iex/test/iex/helpers_test.exs",
+      "line": 42,
+      "column": 38,
+      "message": "PryExampleModule does not define two/0 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "test_harness_capture",
+      "reason": "IEx.Pry breakpoint capture syntax: break!(PryExampleModule.two() / 2) captures a two/2 call (defined in iex test_helper) as a pattern; it is not a real two/0 call."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/iex/test/iex/helpers_test.exs",
+      "line": 74,
+      "column": 38,
+      "message": "PryExampleModule does not define two/0 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "test_harness_capture",
+      "reason": "IEx.Pry breakpoint capture syntax: break!(PryExampleModule.two() / 2) captures a two/2 call (defined in iex test_helper) as a pattern; it is not a real two/0 call."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/iex/test/iex/helpers_test.exs",
+      "line": 80,
+      "column": 38,
+      "message": "PryExampleModule does not define two/0 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "test_harness_capture",
+      "reason": "IEx.Pry breakpoint capture syntax: break!(PryExampleModule.two() / 2) captures a two/2 call (defined in iex test_helper) as a pattern; it is not a real two/0 call."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/iex/test/iex/helpers_test.exs",
+      "line": 529,
+      "column": 45,
+      "message": "Application does not define compile_env/0 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "test_harness_capture",
+      "reason": "IEx.Helpers h/1 takes Application.compile_env() / 2 (resp. /3) as an arity capture of the compile_env macro to print its spec; there is no compile_env/0 call."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/iex/test/iex/helpers_test.exs",
+      "line": 530,
+      "column": 45,
+      "message": "Application does not define compile_env/0 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "test_harness_capture",
+      "reason": "IEx.Helpers h/1 takes Application.compile_env() / 2 (resp. /3) as an arity capture of the compile_env macro to print its spec; there is no compile_env/0 call."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/iex/test/iex/helpers_test.exs",
+      "line": 927,
+      "column": 42,
+      "message": "Mix.Task does not define stop/0 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "test_harness_intentional_undefined",
+      "reason": "IEx.Helpers b/1 callback-documentation lookup is handed the deliberately undefined Mix.Task.stop/0 to assert the 'no documentation' message."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/iex/test/iex/helpers_test.exs",
+      "line": 930,
+      "column": 42,
+      "message": "Mix.Task does not define run/0 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "test_harness_capture",
+      "reason": "IEx.Helpers b/1 is handed Mix.Task.run() / 1-style capture form to look up the run callback documentation; it is not a real run/0 call (run/1 exists)."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/iex/test/iex/helpers_test.exs",
+      "line": 1026,
+      "column": 38,
+      "message": "Enum does not define doesnt_exist/0 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "test_harness_intentional_undefined",
+      "reason": "IEx.Helpers t/1 type lookup is handed the deliberately nonexistent Enum.doesnt_exist/0 to assert the no-type-information message."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/mix/test/mix/dep_test.exs",
+      "line": 387,
+      "column": 18,
+      "message": "A does not define env/0 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "runtime_fixture_module",
+      "reason": "Mix integration test: module A comes from a fixture project Mix compiles at test runtime (the no_mixfile fixture A is empty; env/0 is provided by the running Mix project), not from indexed source."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lang/elixir",
+      "file": "lib/mix/test/mix/umbrella_test.exs",
+      "line": 287,
+      "column": 20,
+      "message": "Bar does not define bar/0 in this workspace. It may be generated by a macro or come from a module that is not indexed here.",
+      "category": "runtime_fixture_module",
+      "reason": "Mix umbrella integration test: Bar.bar/0 comes from the umbrella_dep fixture project compiled by Mix.Project.in_project at test runtime, not from indexed source in this root."
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lsp/elixir-ls",
+      "file": "apps/language_server/test/fixtures/token_missing_error/lib/has_error.ex",
+      "line": 15,
+      "column": 4,
+      "message": "unterminated `do` block, expected `end`",
+      "category": "broken_fixture",
+      "reason": "Intentionally broken language-server fixture: unterminated do-block is the error input under test, not source to parse clean. (apps/language_server/test/fixtures/token_missing_error/lib/has_error.ex is a fixture project loaded by elixir-ls tests.)"
+    },
+    {
+      "kind": "zero_findings",
+      "corpus": "elixir-lsp/elixir-ls",
+      "file": "apps/language_server/test_fixtures/fixtures/project_with_tests/test/error_test.exs",
+      "line": 21,
+      "column": 4,
+      "message": "unterminated `do` block, expected `end`",
+      "category": "broken_fixture",
+      "reason": "Intentionally broken language-server fixture: unterminated do-block is the error input under test, not source to parse clean. (apps/language_server/test_fixtures/fixtures/project_with_tests/test/error_test.exs is a fixture project loaded by elixir-ls tests.)"
+    }
+  ]
+}

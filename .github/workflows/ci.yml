@@ -174,9 +174,9 @@ jobs:
   # Full-corpus semantic gate, parallel to `semantic` above: same fetched
   # tree, but BESTOWEN_CORPUS is deliberately unset, so scripts/ci.sh derives
   # every root under BESTOWEN_PUBLIC_CORPUS (all 19 fetched roots) instead of
-  # the two feature-probe roots. BESTOWEN_ZERO_FINDINGS_LIBRARY_ONLY=1 scopes
-  # the zero-findings sweep to library source over that full tree.
-  # BESTOWEN_LIBRARY_ONLY=1 gives the bare/qualified probes the same scope.
+  # the two feature-probe roots. The sweep is all-files: findings and probe
+  # candidates pass only via exact reviewed entries in
+  # scripts/gate_exceptions.json, and anything unclassified fails.
   # BESTOWEN_SITES stays unset too, so the sites-reading feature-probe steps
   # (references, definition, hover) report as skipped in the log rather than
   # passing vacuously against a sites file generated for one root.
@@ -185,8 +185,6 @@ jobs:
     timeout-minutes: 150
     env:
       BESTOWEN_PUBLIC_CORPUS: ${{ github.workspace }}/../public-corpus
-      BESTOWEN_ZERO_FINDINGS_LIBRARY_ONLY: "1"
-      BESTOWEN_LIBRARY_ONLY: "1"
     steps:
       - uses: actions/checkout@v7
 
