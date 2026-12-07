@@ -37,6 +37,8 @@ jobs:
     # publication rules. See scripts/README.md for provisioning.
     runs-on: [self-hosted, benchmark]
     timeout-minutes: 300
+    env:
+      ImageOS: macos26
     steps:
       - name: Checkout
         env:
