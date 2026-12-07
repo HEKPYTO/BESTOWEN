@@ -104,6 +104,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Install ripgrep
+        shell: bash
+        run: sudo apt-get update && sudo apt-get install -y ripgrep
+
       # The fetched tree is network-heavy, so it is cached. The key is a
       # snapshot pin, not a mirror: fetch_public_corpus.sh skips repos that
       # already have a .git dir, so cached contents do not drift under the
@@ -185,6 +189,10 @@ jobs:
       BESTOWEN_LIBRARY_ONLY: "1"
     steps:
       - uses: actions/checkout@v7
+
+      - name: Install ripgrep
+        shell: bash
+        run: sudo apt-get update && sudo apt-get install -y ripgrep
 
       - name: Cache the public corpus
         uses: actions/cache@v6
