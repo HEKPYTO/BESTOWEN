@@ -248,7 +248,9 @@ jobs:
   # Short multi-client soak. No corpus fetch and no self-hosted runner: the
   # fake-server selftest plus a 10-second real-binary run over the committed
   # differential fixture keep this to a few minutes. The RSS bound is the
-  # soak default: 64 MiB growth per client (--max-rss-growth-mib).
+  # soak default: 64 MiB growth per client (--max-rss-growth-mib). The
+  # conformance selftest plus a bounded fixture run (20 memory files,
+  # 512 MiB peak / 256 MiB growth) gate the same committed fixture.
   soak:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -265,6 +267,11 @@ jobs:
       - name: Soak selftest (fake server, multi-client bounds)
         shell: bash
         run: python3 scripts/lsp_soak.py --selftest
+      - name: Conformance selftest (fake server)
+        shell: bash
+        run: |
+          set -o pipefail
+          python3 scripts/lsp_conformance.py --selftest 2>&1 | tee conformance-selftest.log
       - name: Build release binary
         shell: bash
         run: cargo build --release --locked --bin bestowen
@@ -273,7 +280,12 @@ jobs:
         run: |
           set -o pipefail
           python3 scripts/lsp_soak.py tests/differential/fixture --binary target/release/bestowen --clients 2 --duration 10 --json soak.json 2>&1 | tee soak.log
-      - name: Upload soak log and JSON
+      - name: LSP conformance (committed fixture, 20 memory files)
+        shell: bash
+        run: |
+          set -o pipefail
+          python3 scripts/lsp_conformance.py tests/differential/fixture --memory-files 20 --rss-bound-mib 512 --rss-growth-mib 256 2>&1 | tee conformance.log
+      - name: Upload soak and conformance logs
         if: ${{ always() }}
         uses: actions/upload-artifact@v7
         with:
@@ -281,6 +293,8 @@ jobs:
           path: |
             soak.log
             soak.json
+            conformance.log
+            conformance-selftest.log
           if-no-files-found: warn
           retention-days: 30
 
