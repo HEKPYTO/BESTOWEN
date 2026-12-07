@@ -477,6 +477,17 @@ fn main() {
                 if conn.handle_shutdown(&request).unwrap_or(false) {
                     break;
                 }
+                if request.method == "initialize" {
+                    let _ = conn.sender.send(
+                        Response::new_err(
+                            request.id.clone(),
+                            INVALID_REQUEST,
+                            "initialize must be sent only once".to_string(),
+                        )
+                        .into(),
+                    );
+                    continue;
+                }
                 let kind = request.method.as_str().to_string();
                 let at = std::time::Instant::now();
                 let id = request.id.clone();

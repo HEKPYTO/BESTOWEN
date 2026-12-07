@@ -607,6 +607,42 @@ fn a_malformed_request_gets_the_protocol_error() {
 }
 
 #[test]
+fn a_second_initialize_is_an_invalid_request() {
+    let root = fixture("duplicate-initialize");
+    let mut session = Session::start();
+    session.initialize(&root);
+
+    let reply = session.request(
+        2,
+        "initialize",
+        json!({
+            "processId": null,
+            "rootUri": path_to_uri(&root.to_string_lossy()),
+            "capabilities": {},
+        }),
+    );
+    assert_refused(&reply, "a second initialize");
+    assert_eq!(
+        reply["error"]["message"],
+        json!("initialize must be sent only once"),
+        "the refusal should say why: {reply}"
+    );
+
+    let caller = path_to_uri(&root.join("lib/caller.ex").to_string_lossy());
+    let symbols = session.request(
+        3,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": caller}}),
+    );
+    assert!(
+        symbols["result"].is_array(),
+        "the server must keep serving after a second initialize: {symbols}"
+    );
+    session.request(4, "shutdown", json!(null));
+    session.notify("exit", json!(null));
+}
+
+#[test]
 fn opening_broken_code_publishes_a_diagnostic() {
     // The whole product promise: keep answering while the file does not
     // compile. A truncated `def` must produce a squiggle, not a dead server.
