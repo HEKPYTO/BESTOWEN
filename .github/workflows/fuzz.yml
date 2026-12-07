@@ -45,4 +45,6 @@ jobs:
       # resolves the stable pin and dies on `-Zsanitizer`.
       - name: Fuzz the lexer and parser for one hour
         working-directory: fuzz
-        run: cargo fuzz run parse -- -max_total_time=3600
+        env:
+          ASAN_OPTIONS: quarantine_size_mb=32
+        run: cargo fuzz run parse -- -max_total_time=3600 -rss_limit_mb=4096

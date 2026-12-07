@@ -23,9 +23,11 @@ A request the server cannot make sense of gets JSON-RPC error `-32600`. An unsup
 
 ### The view
 
-A `View` holds the file snapshot, the `Workspace`, the per-file `ModuleIndex` set and the `ReferenceIndex`. It is built lazily on the first request after the file set changes.
+A `View` holds the file snapshot, the `Workspace`, the per-file `ModuleIndex` set, the `ReferenceIndex`, and the source paths of direct Mix dependencies. It is built lazily on the first request after the file set changes. Dependency source under `deps/<name>/lib` is loaded for navigation; diagnostics are not published for those paths.
 
 Opening a file changes the file set, so the view is dropped. Editing a file leaves the set alone, so `fold_edit` applies the change on the next request. Diagnostics are rechecked for the edited file alone, guarded by a fingerprint over definitions and modules reached through `use`. If the fingerprint moves, the whole workspace is rechecked.
+
+A bare call resolves through the enclosing module, explicit imports, and `use` bindings. A `use` target is treated as a binding source for source-defined functions and macros; macro expansion is not performed.
 
 A request reads the view and nothing else. Text, line indexes and import graphs come from the view, so an answer does not rebuild them per symbol or per result.
 

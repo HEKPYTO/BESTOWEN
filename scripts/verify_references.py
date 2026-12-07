@@ -99,7 +99,7 @@ PIPE_INTO = re.compile(r"\|>\s*(?:[A-Z][\w.]*\.)?\s*$")
 
 
 # The identifier sitting immediately before an opening parenthesis.
-NAME_BEFORE_OPEN = re.compile(r"[A-Za-z_]\w*\??\s*\(")
+NAME_BEFORE_OPEN = re.compile(r"[A-Za-z_]\w*[!?]?\s*\(")
 
 
 def name_offset(text: str, at: int) -> int:
@@ -146,6 +146,12 @@ def selftest() -> int:
     qualified = "    assert :ok = Peer.Limits.set(100_000, 50_000)"
     if not re.search(r"[\w.]*set\??\s*\(", qualified):
         print("selftest: a qualified call is not recognised", file=sys.stderr)
+        failed += 1
+
+    bang = "    mix_run!(~w(a b), root)"
+    at = name_offset(bang, 4)
+    if at != 4 or call_arity(bang[at:]) != 2:
+        print("selftest: a bang name was not read as its own call", file=sys.stderr)
         failed += 1
 
     # 2. A bitstring's commas are not argument separators.

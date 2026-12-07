@@ -7,7 +7,7 @@ Integration tests drive the shipped binaries over real files and protocols.
 | `cli.rs` | CLI output surfaces: findings, text and JSON agreement, character columns, parse errors, the file index and `references`. |
 | `corpus.rs` | Lossless parsing, error tolerance, cached edits and the parse-failure rate over a corpus. Set `BESTOWEN_CORPUS` to public roots. The sweep needs a corpus to have a denominator. |
 | `differential.rs` | Reference parity against the committed oracle and fixture. `BESTOWEN_DIFF_ROOT`, `BESTOWEN_DIFF_SITES` and `BESTOWEN_DIFF_ORACLE` retarget the same comparison. |
-| `lsp.rs` | The LSP surface: the four features, UTF-16 positions, multibyte cursors, references on definition names and malformed requests. |
+| `lsp.rs` | The LSP surface: the four features, UTF-16 positions, multibyte cursors, references on definition names, dependency source navigation, and malformed requests. |
 | `sarif.rs` | The SARIF 2.1.0 log emitted by `check`, finding locations and `--fail-on` behavior. |
 
 Run one file at a time:

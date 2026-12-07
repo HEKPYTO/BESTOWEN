@@ -30,6 +30,8 @@ import sys
 import threading
 import time
 
+from recall_check import code_only
+
 BIN = "target/release/bestowen"
 CLI = "target/release/bestowen-cli"
 # `def`, `defp`, `defmacro`, `defmacrop`, `defguard`, `defguardp`, `defdelegate`,
@@ -69,14 +71,32 @@ def macro_modules(root: pathlib.Path, defined):
     distinguishes an injected function from one that was deleted.
     """
     out = set()
-    for m in sorted(root.rglob("*.ex")):
+    for m in sorted(list(root.rglob("*.ex")) + list(root.rglob("*.exs"))):
         try:
             text = m.read_text(errors="replace")
         except OSError:
             continue
-        head = re.search(r"^\s*defmodule\s+([A-Z][\w.]*)", text, re.M)
-        if head and re.search(r"^\s*use\s+[A-Z]", text, re.M):
-            out.add(head.group(1))
+        text = code_only(text)
+        stack: list[tuple[int, str]] = []
+        for line in text.splitlines():
+            if not line.strip():
+                continue
+            indent = len(line) - len(line.lstrip())
+            if re.match(r"end\b", line.lstrip()):
+                while stack and indent <= stack[-1][0]:
+                    stack.pop()
+                continue
+            module = re.match(r"\s*defmodule\s+([A-Z][\w.]*)", line)
+            if module:
+                name = module.group(1)
+                parent = stack[-1][1] if stack else ""
+                if "." not in name and parent:
+                    name = f"{parent}.{name}"
+                stack.append((indent, name))
+                continue
+            if stack and re.match(r"\s*use\s+[A-Z]", line) \
+                    and indent <= stack[-1][0] + 2:
+                out.add(stack[-1][1])
     return out & defined
 
 

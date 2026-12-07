@@ -5,7 +5,7 @@ The library is split by concern. Each layer has one job.
 | File | What it holds |
 |---|---|
 | `lib.rs` | Crate root and re-exports |
-| `collector.rs` | The walk both binaries share, plus the links it refuses |
+| `collector.rs` | The walk both binaries share, the direct Mix dependency sources it selects, and the links it refuses |
 | `db.rs` | The salsa database and the tracked input `SourceFile::text` |
 | `semantics.rs` | `ModuleIndex`, `StructIndex`, `AliasTable`, `ImportGraph` and `Workspace` |
 | `features.rs` | The consumer API: `references_at`, `reference_target`, `hover`, `document_symbols`, `goto_definition_in` and `diagnostics` |
@@ -30,6 +30,12 @@ The server holds one `View` in `bin/bestowen.rs`. It owns the file snapshot, the
 A module entry is the union of every file that declares that module. Replacing a file withdraws its old declarations and adds its new ones, so the other declaring files keep theirs.
 
 `call_sites` answers navigation. `all_call_sites` answers diagnostics. Both use the same rule for attributes, so a qualified call inside an attribute is treated the same by both.
+
+A bare call resolves through the enclosing module, explicit imports, and `use` bindings. A `use` target is treated as a binding source for source-defined functions and macros; it is not macro-expanded. Macro-generated functions, and source available only as compiled artifacts, remain outside the source model.
+
+## Dependencies
+
+`collector::collect_dependencies` reads direct `deps/<name>/lib/**/*.ex{,s}` source with the same hidden-directory, `_build`, `node_modules`, nested-`deps`, symlink-cycle, and outside-root rules as the project walk. The server loads those files for navigation and suppresses diagnostics for dependency paths. Dependency files outside `deps/<name>/lib`, and dependencies generated only during compilation, are not collected.
 
 ## Tests
 

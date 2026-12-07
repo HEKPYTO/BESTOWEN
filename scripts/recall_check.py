@@ -29,6 +29,26 @@ import sys
 BIN = "target/release/bestowen-cli"
 
 
+def strip_typespecs(text: str) -> str:
+    """Blank `@type`/`@spec`/`@callback` bodies; they are not call sites."""
+    out: list[str] = []
+    block_indent: int | None = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if block_indent is not None:
+            if stripped and len(line) - len(line.lstrip()) <= block_indent:
+                block_indent = None
+            else:
+                out.append("")
+                continue
+        if re.match(r"\s*@(?:type|typep|opaque|spec|callback|macrocallback)\b", line):
+            block_indent = len(line) - len(line.lstrip())
+            out.append("")
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
 def code_only(text: str) -> str:
     out = list(text)
 
@@ -231,7 +251,7 @@ def main() -> int:
         }
         want_arity = int(arity)
         for rel, text in sources.items():
-            clean = code_only(text)
+            clean = strip_typespecs(code_only(text))
             rows = spellings_by_line(clean)
             original = text.split("\n")
             for row, line in enumerate(clean.split("\n")):
@@ -259,6 +279,8 @@ def main() -> int:
                             elif not c.isspace():
                                 seen = True
                         i += 1
+                    if depth != 0:
+                        continue
                     if (args + 1 if seen else 0) != want_arity:
                         continue
                     checked += 1

@@ -524,10 +524,11 @@ pub fn call_sites(
         } else {
             None
         };
-        let piped = piped_before(&tokens, i, qualifier.is_some());
         let next_is_call = tokens
             .get(i + 1)
             .is_some_and(|t| t.kind() == SyntaxKind::LParen);
+        let piped = piped_before(&tokens, i, qualifier.is_some())
+            && !(next_is_call && call_is_chained(&tokens, i + 1));
         let found: u32 = if next_is_call {
             match arity_at(&tokens, i + 1) {
                 Some(a) => {
@@ -562,6 +563,34 @@ fn is_definition_keyword(previous: &str) -> bool {
         previous,
         "def" | "defp" | "defmacro" | "defmacrop" | "defdelegate" | "defguard" | "defguardp"
     )
+}
+
+fn call_is_chained(
+    tokens: &[rowan::SyntaxToken<crate::syntax::kind::Bestowen>],
+    open: usize,
+) -> bool {
+    let mut depth = 0i32;
+    for (i, token) in tokens.iter().enumerate().skip(open) {
+        match token.kind() {
+            SyntaxKind::LParen
+            | SyntaxKind::LBracket
+            | SyntaxKind::LCurly
+            | SyntaxKind::LBitstring => depth += 1,
+            SyntaxKind::RParen
+            | SyntaxKind::RBracket
+            | SyntaxKind::RCurly
+            | SyntaxKind::RBitstring => {
+                depth -= 1;
+                if depth == 0 {
+                    return tokens
+                        .get(i + 1)
+                        .is_some_and(|t| t.kind() == SyntaxKind::Dot);
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn arity_at(
@@ -1023,7 +1052,7 @@ fn all_call_sites(tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>) -> Ve
         let Some(mut arity) = arity_at(&tokens, i + 1) else {
             continue;
         };
-        if piped_before(&tokens, i, true) {
+        if piped_before(&tokens, i, true) && !call_is_chained(&tokens, i + 1) {
             arity += 1;
         }
         out.push(CallSite {
@@ -2200,6 +2229,14 @@ mod tests {
         let src = "defmodule A do\n  def go, do: [1] |> Enum.map(& &1)\nend\n";
         let sites = call_sites(&tree_of(src), Some("map"), Some(2));
         assert_eq!(sites.len(), 1, "`|> Enum.map(f)` calls `map/2`");
+    }
+
+    #[test]
+    fn a_chained_receiver_does_not_take_the_pipe_argument() {
+        let src = "defmodule A do\n  def go(x), do: x |> Phoenix.json_library().decode!()\nend\n";
+        let sites = call_sites(&tree_of(src), Some("json_library"), Some(0));
+        assert_eq!(sites.len(), 1, "{sites:?}");
+        assert_eq!(sites[0].arity, 0);
     }
 
     #[test]

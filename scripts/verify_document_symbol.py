@@ -29,33 +29,33 @@ DEF = re.compile(r"^\s*def(?:p|macro|macrop|delegate|guard|guardp)?\s+([A-Za-z_]
 MODULE = re.compile(r"^\s*defmodule\s+([A-Z][\w.]*)")
 
 
-TRIPLE = {chr(34) * 3, chr(39) * 3}
+TRIPLE = (chr(34) * 3, chr(39) * 3)
 
 
 def strip_heredocs(src: str) -> str:
-    """Remove `@doc` / `@moduledoc` heredoc bodies before counting.
+    """Remove every triple-quoted string or sigil heredoc before counting.
 
-    A `def` written inside a doc block is documentation, not a declaration.
-    Counting it made this checker disagree with the engine about a file that
-    was perfectly correct -- found by a control built for the opposite purpose,
-    which is the only reason that control existed.
+    Generated projects and macros keep real `defmodule`/`def` text inside
+    triple-quoted strings. Those are data, not declarations in the file that
+    holds them; counting them flagged correct files.
     """
     out: list[str] = []
     open_delim: str | None = None
     for line in src.splitlines():
+        if open_delim is not None:
+            if line.lstrip().startswith(open_delim):
+                open_delim = None
+            continue
         stripped = line.strip()
-        if open_delim is None:
-            if stripped.startswith(("@doc", "@moduledoc")):
-                for delim in TRIPLE:
-                    if delim in stripped:
-                        if delim not in stripped.split(delim, 1)[1]:
-                            open_delim = delim
-                        break
-                continue
+        if not stripped or stripped.startswith("#") or stripped.startswith("\\"):
             out.append(line)
             continue
-        if open_delim in stripped:
-            open_delim = None
+        for delim in TRIPLE:
+            if stripped.endswith(delim) and stripped.count(delim) == 1:
+                open_delim = delim
+                break
+        else:
+            out.append(line)
     return "\n".join(out)
 
 
@@ -69,6 +69,7 @@ def source_expectation(src: str) -> tuple[set[str], set[str]]:
     modules: set[str] = set()
     functions: set[str] = set()
     stack: list[tuple[int, str]] = []  # (indent, qualified name)
+    quoted: list[int] = []
 
     for line in strip_heredocs(src).splitlines():
         # A blank line has an indent of 0, and one of those popped the module
@@ -79,9 +80,18 @@ def source_expectation(src: str) -> tuple[set[str], set[str]]:
         indent = len(line) - len(line.lstrip())
         while stack and indent <= stack[-1][0]:
             stack.pop()
+        while quoted and indent <= quoted[-1]:
+            quoted.pop()
+        if quoted:
+            continue
+        if re.match(r"\s*quote\b", line) and re.search(r"\bdo\b", line):
+            quoted.append(indent)
+            continue
 
         m = MODULE.match(line)
         if m:
+            if re.match(r"\s*\(", line[m.end():]):
+                continue
             parent = stack[-1][1] if stack else ""
             qualified = f"{parent}.{m.group(1)}" if parent else m.group(1)
             modules.add(qualified)
@@ -89,7 +99,7 @@ def source_expectation(src: str) -> tuple[set[str], set[str]]:
             continue
 
         d = DEF.match(line)
-        if d:
+        if d and d.group(1) != "unquote":
             functions.add(d.group(1))
     return modules, functions
 
