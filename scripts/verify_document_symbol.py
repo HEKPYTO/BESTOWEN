@@ -192,7 +192,8 @@ def source_expectation(src: str) -> tuple[set[str], set[str]]:
     modules: set[str] = set()
     functions: set[str] = set()
     stack: list[tuple[int, str]] = []  # (indent, qualified name)
-    quoted: list[int] = []
+    quoted: list[int] = []   # quote indents whose `do` has been seen
+    pending: list[int] = []  # quote indents whose `do` is on a later line
 
     for line in strip_strings(src).splitlines():
         # A blank line has an indent of 0, and one of those popped the module
@@ -201,14 +202,24 @@ def source_expectation(src: str) -> tuple[set[str], set[str]]:
         if not line.strip():
             continue
         indent = len(line) - len(line.lstrip())
-        while stack and indent <= stack[-1][0]:
+        while stack and stack[-1][0] >= indent:
             stack.pop()
-        while quoted and indent <= quoted[-1]:
-            quoted.pop()
-        if quoted:
+        # The line carrying a late `do` (`] do`) can sit at the quote's own
+        # indent, so promote pending before the dedent pop below drops it.
+        if pending and re.search(r"\bdo\b", line):
+            quoted.append(pending.pop())
             continue
-        if re.match(r"\s*quote\b", line) and re.search(r"\bdo\b", line):
-            quoted.append(indent)
+        while quoted and quoted[-1] >= indent:
+            quoted.pop()
+        while pending and pending[-1] > indent:
+            pending.pop()
+        if quoted or pending:
+            continue
+        if re.match(r"\s*quote\b", line):
+            if re.search(r"\bdo\b", line):
+                quoted.append(indent)
+            else:
+                pending.append(indent)
             continue
 
         m = MODULE.match(line)
@@ -298,6 +309,17 @@ DYNAMIC_SRC = """defmodule Outer.Inner.concat([Foo, Bar]) do
 end
 """
 
+QUOTE_SRC = """defmodule Real do
+  quote bind_quoted: [
+    x: 1
+  ] do
+    defp do_match(x), do: x
+  end
+
+  def after, do: :ok
+end
+"""
+
 
 def selftest() -> int:
     failures = 0
@@ -322,6 +344,12 @@ def selftest() -> int:
         print(f"selftest: dynamic defmodule gave modules {sorted(modules)}, "
               f"functions {sorted(functions)}", file=sys.stderr)
         failures += 1
+    modules, functions = source_expectation(QUOTE_SRC)
+    if modules != {"Real"} or functions != {"after"}:
+        print(f"selftest: multi-line quote gave modules {sorted(modules)}, "
+              f"functions {sorted(functions)}, expected ['Real'] and "
+              "['after']", file=sys.stderr)
+        failures += 1
     if len(strip_strings(SELFTEST_SRC).splitlines()) != len(
             SELFTEST_SRC.splitlines()):
         print("selftest: stripped line count differs; line numbers moved",
@@ -329,7 +357,8 @@ def selftest() -> int:
         failures += 1
     print("selftest: declarations inside a sigil, a heredoc and a quoted "
           "string are data, not counted; a sigil opener does not nest; a "
-          "dynamic defmodule drops only its final segment")
+          "dynamic defmodule drops only its final segment; a quote block "
+          "whose do is on a later line hides its declarations")
     return 1 if failures else 0
 
 
