@@ -1,0 +1,82 @@
+name: soak
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Nightly 03:17 UTC. Deliberately not a PR/push check: the run holds
+    # 8 clients against the corpus for 7200 seconds.
+    - cron: "17 3 * * *"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  BESTOWEN_PUBLIC_CORPUS: ${{ github.workspace }}/../public-corpus
+
+jobs:
+  soak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v7
+
+      # Same cache/fetch shape as the corpus gate in ci.yml: the cache key
+      # is a snapshot pin, and fetch_public_corpus.sh checks repos out at
+      # the pinned SHAs in its PINS table.
+      - name: Cache the public corpus
+        uses: actions/cache@v6
+        with:
+          path: ${{ github.workspace }}/../public-corpus
+          key: public-corpus-v1-${{ hashFiles('scripts/fetch_public_corpus.sh') }}
+          restore-keys: |
+            public-corpus-v1-
+
+      - name: Fetch the public corpus
+        shell: bash
+        run: |
+          bash scripts/fetch_public_corpus.sh
+          test -d "$BESTOWEN_PUBLIC_CORPUS/phoenixframework/phoenix"
+
+      - name: Install rustup
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Install the pinned toolchain
+        shell: bash
+        run: rustup show active-toolchain
+
+      - name: Build release binary
+        shell: bash
+        run: cargo build --release --locked --bin bestowen
+
+      # Bounds: 512 MiB sampled peak per client. The leak slope bound is
+      # 50 MiB/h: the bounded local proof (2 clients, 120 s, pinned
+      # Phoenix, macOS) measured slopes of 6.5 and 9.2 MiB/h at a peak of
+      # about 98 MiB, so 50 MiB/h is more than 5x the observed worst slope
+      # while still far below the 256 MiB total-growth bound. Tighten it
+      # once longer nightly history exists.
+      - name: Run the 8-client soak
+        shell: bash
+        run: |
+          set -o pipefail
+          python3 scripts/lsp_soak.py \
+            "$BESTOWEN_PUBLIC_CORPUS/phoenixframework/phoenix" \
+            --clients 8 --duration 7200 --sample-seconds 60 \
+            --max-rss-mib 512 --max-leak-mib-per-hour 50 \
+            --max-rss-growth-mib 256 \
+            --binary target/release/bestowen \
+            --json soak.json 2>&1 | tee soak.log
+
+      - name: Upload soak results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: soak-results
+          path: |
+            soak.json
+            soak.log
+          if-no-files-found: warn
+          retention-days: 30
