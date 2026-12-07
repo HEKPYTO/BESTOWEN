@@ -91,12 +91,11 @@ def strip_strings(src: str) -> str:
                 i += 2
                 continue
             if skind == "pair":
-                if ch == delim:
-                    top[3] += 1
-                elif ch == PAIRS[delim]:
-                    top[3] -= 1
-                    if top[3] == 0:
-                        stack.pop()
+                # First unescaped closer ends it: an opener inside the
+                # content is data, not nesting, or an unbalanced opener
+                # swallows the real code after the sigil.
+                if ch == PAIRS[delim]:
+                    stack.pop()
                 blanks(1)
                 i += 1
                 continue
@@ -220,7 +219,7 @@ def source_expectation(src: str) -> tuple[set[str], set[str]]:
                 # literal module to count, but the engine reports the call
                 # head and nests children under it. Skipping the line left
                 # a nested module bare and flagged form_live.ex.
-                name = name.split(".", 1)[0]
+                name = name.rsplit(".", 1)[0]
             parent = stack[-1][1] if stack else ""
             qualified = f"{parent}.{name}" if parent else name
             modules.add(qualified)
@@ -282,6 +281,23 @@ end
 end
 """
 
+OPENER_SRC = """defmodule OpenerReal do
+  @text ~s{open { defmodule OpenerFake do
+    def opener_fn, do: :nope
+  }
+  def after_fn, do: :ok
+end
+"""
+
+DYNAMIC_SRC = """defmodule Outer.Inner.concat([Foo, Bar]) do
+  defmodule Nested do
+    def nested_fn, do: :ok
+  end
+
+  def dyn_fn, do: :ok
+end
+"""
+
 
 def selftest() -> int:
     failures = 0
@@ -294,13 +310,26 @@ def selftest() -> int:
         print(f"selftest: functions {sorted(functions)}, expected ['real_fn']",
               file=sys.stderr)
         failures += 1
+    modules, functions = source_expectation(OPENER_SRC)
+    if modules != {"OpenerReal"} or functions != {"after_fn"}:
+        print(f"selftest: opener in sigil gave modules {sorted(modules)}, "
+              f"functions {sorted(functions)}, expected ['OpenerReal'] and "
+              "['after_fn']", file=sys.stderr)
+        failures += 1
+    modules, functions = source_expectation(DYNAMIC_SRC)
+    if modules != {"Outer.Inner", "Outer.Inner.Nested"} or functions != {
+            "dyn_fn", "nested_fn"}:
+        print(f"selftest: dynamic defmodule gave modules {sorted(modules)}, "
+              f"functions {sorted(functions)}", file=sys.stderr)
+        failures += 1
     if len(strip_strings(SELFTEST_SRC).splitlines()) != len(
             SELFTEST_SRC.splitlines()):
         print("selftest: stripped line count differs; line numbers moved",
               file=sys.stderr)
         failures += 1
     print("selftest: declarations inside a sigil, a heredoc and a quoted "
-          "string are data, not counted")
+          "string are data, not counted; a sigil opener does not nest; a "
+          "dynamic defmodule drops only its final segment")
     return 1 if failures else 0
 
 
