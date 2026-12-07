@@ -38,7 +38,20 @@ jobs:
     runs-on: [self-hosted, benchmark]
     timeout-minutes: 300
     steps:
-      - uses: actions/checkout@v7
+      - name: Checkout
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          home="$RUNNER_TEMP/checkout-home"
+          rm -rf "$home"
+          mkdir -p "$home"
+          export HOME="$home"
+          rm -rf "$GITHUB_WORKSPACE"
+          mkdir -p "$GITHUB_WORKSPACE"
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+            clone --depth 1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_WORKSPACE"
 
       - name: Install Elixir and Erlang
         uses: erlef/setup-beam@v1

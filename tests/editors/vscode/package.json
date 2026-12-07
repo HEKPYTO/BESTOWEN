@@ -14,6 +14,14 @@
     "onStartupFinished",
     "onLanguage:elixir"
   ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "elixir",
+        "extensions": [".ex", ".exs"]
+      }
+    ]
+  },
   "main": "./extension.js",
   "scripts": {},
   "dependencies": {
