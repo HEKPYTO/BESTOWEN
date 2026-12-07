@@ -65,15 +65,18 @@ fi
 corpus=$(IFS=:; echo "${roots[*]}")
 out=$(BESTOWEN_CORPUS="$corpus" BESTOWEN_EBIN="${BESTOWEN_EBIN:-}" \
       cargo test --release --test corpus -- --nocapture 2>&1)
-echo "$out" | rg "^corpus:|files with errors|lost bytes|empty trees|structural problems" \
+out_tmp=$(mktemp)
+trap 'rm -f "$out_tmp"' EXIT
+printf '%s\n' "$out" > "$out_tmp"
+rg "^corpus:|files with errors|lost bytes|empty trees|structural problems" "$out_tmp" \
   | sed 's/^ *//; s/^/  /'
 
 # `tests/corpus.rs` prints one `failing file:` line per offending path, so the
 # split is read off the same measurement the total comes from rather than from
 # a second, differently-scoped walk.
-failing=$(echo "$out" | rg "failing file:" | sed 's/.*failing file: //')
-[ -z "$failing" ] && echo "$out" | rg -q "files with errors:  0 " && failing=""
-if [ -z "$failing" ] && ! echo "$out" | rg -q "failing file:"; then
+failing=$(rg "failing file:" "$out_tmp" | sed 's/.*failing file: //')
+[ -z "$failing" ] && rg -q "files with errors:  0 " "$out_tmp" && failing=""
+if [ -z "$failing" ] && ! rg -q "failing file:" "$out_tmp"; then
   echo "  FAIL the sweep printed no file list; the ratchet cannot classify it" >&2
   exit 1
 fi
