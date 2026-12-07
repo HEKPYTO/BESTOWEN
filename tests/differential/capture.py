@@ -34,7 +34,8 @@ IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*[?!]?")
 class Server:
     """Just enough LSP: framed JSON over a subprocess's stdio."""
 
-    def __init__(self, argv, log):
+    def __init__(self, argv, log, poll_interval=0.02):
+        self.poll_interval = poll_interval
         self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE,
                                      stderr=open(log, "wb"))
@@ -88,7 +89,7 @@ class Server:
                     return self.responses.pop(request_id)
             if self.proc.poll() is not None:
                 raise SystemExit("server exited; see its stderr log")
-            time.sleep(0.02)
+            time.sleep(self.poll_interval)
         raise SystemExit("timed out waiting for %s" % method)
 
     def notify(self, method, params):

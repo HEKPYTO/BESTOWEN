@@ -3,10 +3,13 @@
 
 Every tool named with a repeatable `--tool NAME=COMMAND` is driven through
 `tests/differential/capture.Server`: initialize, didOpen for every source
-file, then `textDocument/references` at the same generated positions in
-the same order. COMMAND is split with `shlex.split`, so a tool that needs
-arguments or environment assignments is named in full, for example
-`--tool elixir-ls='env ELS_MODE=language_server elixir launch.exs'`.
+file, then `textDocument/references` at the same positions in the same
+order for every tool: positions loaded from a repeatable
+`--sites NAME=PATH` file per corpus when one is named for that corpus
+basename, otherwise the first call site in each of the first `--probes`
+files that has one. COMMAND is split with `shlex.split`, so a tool that
+needs arguments or environment assignments is named in full, for
+example `--tool elixir-ls='env ELS_MODE=language_server elixir launch.exs'`.
 
 Cold is process launch to the first non-empty references answer, repeated
 with a fresh process per round. Warm is per-request latency over the same
@@ -24,7 +27,10 @@ The 1-minute load average is sampled before and after each tool.
 
 Transport ids are integers offset by 1000000: elixir-ls terminates on the
 string ids `capture.Server` sends, and the offset keeps our ids clear of
-the id space expert uses for its own server-to-client requests.
+the id space expert uses for its own server-to-client requests. This
+server also polls for responses every 0.001 s instead of capture's
+0.02 s default, so warm timings are not floored at the polling interval;
+the differential harness keeps the default unchanged.
 """
 import argparse
 import json
@@ -50,6 +56,10 @@ DEF = re.compile(r"^\s*(def|defp|defmacro|defmacrop|defmodule|defprotocol|defimp
 class IntIdServer(capture.Server):
     """A capture.Server that sends integer request ids offset by 1000000."""
 
+    def __init__(self, argv, log, poll_interval=0.001):
+        super().__init__(argv, log, poll_interval=poll_interval)
+
+
     def request(self, method, params, timeout=300):
         self.sent += 1
         request_id = 1000000 + self.sent
@@ -62,7 +72,7 @@ class IntIdServer(capture.Server):
                     return self.responses.pop(request_id)
             if self.proc.poll() is not None:
                 raise SystemExit("server exited; see its stderr log")
-            time.sleep(0.02)
+            time.sleep(self.poll_interval)
         raise SystemExit("timed out waiting for %s" % method)
 
 
@@ -82,6 +92,52 @@ def parse_tools(specs):
         seen.add(name)
         tools.append((name, argv))
     return tools
+
+
+def parse_sites(specs):
+    """Parse repeatable NAME=PATH specs into an ordered name to path dict."""
+    sites = {}
+    for spec in specs:
+        name, sep, path = spec.partition("=")
+        if not sep or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
+            raise SystemExit("sites spec must look like NAME=PATH: %r" % spec)
+        if not path.strip():
+            raise SystemExit("sites spec has an empty path: %r" % spec)
+        if name in sites:
+            raise SystemExit("duplicate sites name: %s" % name)
+        sites[name] = Path(path)
+    return sites
+
+
+def load_sites(path, root):
+    """Load and validate curated probe positions for one corpus."""
+    if not path.exists():
+        raise SystemExit("sites file missing: %s (regenerate with: cargo run --release --example sites -- %s --probes 60 --out %s)" % (path, root, path))
+    data = json.loads(path.read_text())
+    sites = data.get("probes") if isinstance(data, dict) else None
+    if not isinstance(sites, list) or not sites:
+        raise SystemExit("sites file has no probes list: %s" % path)
+    bad = []
+    counts = {}
+    for site in sites:
+        try:
+            relative = site["file"]
+            line = site["line"]
+            char = site["char"]
+            if not isinstance(line, int) or not isinstance(char, int):
+                raise TypeError("line and char must be integers")
+        except (KeyError, TypeError):
+            bad.append(repr(site))
+            continue
+        if relative not in counts:
+            target = root / relative
+            counts[relative] = target.read_text(errors="replace").split("\n") if target.exists() else None
+        lines = counts[relative]
+        if lines is None or line >= len(lines) or not (line >= 0 and char >= 0):
+            bad.append("%s:%s:%s" % (relative, line, char))
+    if bad:
+        raise SystemExit("sites file %s has %d probe(s) outside corpus %s, first: %s" % (path, len(bad), root, bad[0]))
+    return sites
 
 
 def sources(root):
@@ -198,10 +254,10 @@ def measure(argv, root, files, sites, cold_rounds, warm_repeats, log,
 
     def up(server, watchdog):
         """Bring one process up and time it. Returns seconds, or None."""
-        disarm(watchdog)
         server.initialize(root, files)
+        ready = wait_ready(server, root, sites, deadline - time.perf_counter())
         disarm(watchdog)
-        return wait_ready(server, root, sites, deadline - time.perf_counter())
+        return ready
 
     server, watchdog = spawn()
     try:
@@ -229,9 +285,19 @@ def measure(argv, root, files, sites, cold_rounds, warm_repeats, log,
             return record
         samples = []
         record["samples"] = samples
+        stop = False
         for _ in range(warm_repeats):
+            if stop:
+                break
             row = []
             for site in sites:
+                if time.perf_counter() > deadline:
+                    record["error"] = ("warm pass reached the %ds deadline "
+                                       "after %d of %d repeats"
+                                       % (timeout, len(samples),
+                                          warm_repeats))
+                    stop = True
+                    break
                 began = time.perf_counter()
                 answer = server.references(root, site,
                                            timeout=REQUEST_TIMEOUT)
@@ -245,7 +311,8 @@ def measure(argv, root, files, sites, cold_rounds, warm_repeats, log,
                     record["null"] += 1
                 else:
                     record["empty"] += 1
-            samples.append(row)
+            if not stop:
+                samples.append(row)
     except SystemExit as failure:
         record["error"] = str(failure)
     except Exception as failure:
@@ -346,6 +413,10 @@ def main():
                              "environment assignments inside it")
     parser.add_argument("--corpus", action="append", default=[],
                         required=True)
+    parser.add_argument("--sites", action="append", default=[],
+                        help="NAME=PATH, repeatable; curated probe positions "
+                             "for the corpus whose basename is NAME, used "
+                             "instead of generated positions")
     parser.add_argument("--probes", type=int, default=30)
     parser.add_argument("--cold-rounds", type=int, default=3,
                         help="cold starts per tool per corpus; each one is a "
@@ -358,11 +429,17 @@ def main():
     parser.add_argument("--out", default="/tmp/bestowen-benchmark/lsp.json")
     arguments = parser.parse_args()
     tools = parse_tools(arguments.tool)
+    sites_map = parse_sites(arguments.sites)
+    corpus_names = [Path(c).resolve().name for c in arguments.corpus]
+    unmatched = [name for name in sites_map if name not in corpus_names]
+    if unmatched:
+        raise SystemExit("--sites name(s) match no corpus basename %s: %s" % (corpus_names, unmatched))
 
     logs = Path(arguments.logs)
     logs.mkdir(parents=True, exist_ok=True)
     report = {"probes": arguments.probes,
               "tool_names": [name for name, argv in tools],
+              "sites_files": {name: str(path) for name, path in sites_map.items()},
               "cold_rounds": arguments.cold_rounds,
               "warm_repeats": arguments.warm_repeats, "corpora": []}
     failed = 0
@@ -370,14 +447,21 @@ def main():
     for corpus in arguments.corpus:
         root = Path(corpus).resolve()
         files = sources(root)
-        sites = probes(root, files, arguments.probes)
+        site_path = sites_map.get(root.name)
+        if site_path is not None:
+            sites = load_sites(site_path, root)
+        else:
+            sites = probes(root, files, arguments.probes)
         print("\ncorpus %s -- %d .ex files, %d probe positions"
               % (root, len(files), len(sites)))
+        if site_path is not None:
+            print("  probe positions from %s" % site_path)
         if not files or not sites:
             print("  SKIPPED: no Elixir sources or no call sites to probe")
             failed += 1
             continue
         entry = {"root": str(root), "files": len(files),
+                 "probe_file": str(site_path) if site_path else None,
                  "probe_positions": sites, "tools": {}}
         for name, argv in tools:
             print("  %s: %d cold starts (fresh process each), then the %d "
