@@ -2518,6 +2518,36 @@ mod tests {
     }
 
     #[test]
+    fn a_short_name_matching_the_enclosing_tail_is_not_the_enclosing_module() {
+        let logger = "defmodule Logger do\n  def log(a, b), do: a\nend\n";
+        let caller = "defmodule Absinthe.Logger do\n  def go, do: Logger.log(1, 2)\nend\n";
+        let files = vec![
+            ("logger.ex".to_string(), logger.to_string(), tree_of(logger)),
+            ("caller.ex".to_string(), caller.to_string(), tree_of(caller)),
+        ];
+        let index = ReferenceIndex::build(&files);
+        assert_eq!(
+            index.references("Logger", "log", 2).len(),
+            1,
+            "top-level Logger.log/2 keeps its caller inside Absinthe.Logger"
+        );
+        assert!(
+            index.references("Absinthe.Logger", "log", 2).is_empty(),
+            "the enclosing module is not its own nested Logger"
+        );
+        let nested =
+            "defmodule Outer do\n  defmodule Inner do\n    def f, do: 1\n  end\n  def g, do: Inner.f()\nend\n";
+        let files = vec![("outer.ex".to_string(), nested.to_string(), tree_of(nested))];
+        assert_eq!(
+            ReferenceIndex::build(&files)
+                .references("Outer.Inner", "f", 0)
+                .len(),
+            1,
+            "a genuine nested Inner.f() still resolves to Outer.Inner"
+        );
+    }
+
+    #[test]
     fn a_call_below_a_defaulted_arity_resolves_to_the_written_arity() {
         let src = "defmodule A do\n  def f(x, y \\\\ 0), do: x\n  def g, do: A.f(1)\nend\n";
         assert_eq!(
