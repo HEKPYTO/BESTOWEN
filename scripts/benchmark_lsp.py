@@ -131,15 +131,18 @@ def load_sites(path, root):
             relative = site["file"]
             line = site["line"]
             char = site["char"]
-            if not isinstance(line, int) or not isinstance(char, int):
-                raise TypeError("line and char must be integers")
+            if not isinstance(relative, str) or not isinstance(line, int) or not isinstance(char, int):
+                raise TypeError("file must be a string and line and char must be integers")
         except (KeyError, TypeError):
             bad.append(repr(site))
             continue
         if relative not in counts:
             target = (root / relative).resolve()
-            if target.exists() and root.resolve() in target.parents:
-                counts[relative] = target.read_text(errors="replace").split("\n")
+            if target.is_file() and root.resolve() in target.parents:
+                try:
+                    counts[relative] = target.read_text(errors="replace").split("\n")
+                except OSError:
+                    counts[relative] = None
             else:
                 counts[relative] = None
         lines = counts[relative]
