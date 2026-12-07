@@ -18,6 +18,7 @@ Verification tooling. Nothing here is a project dependency and nothing is shippe
 | `broken_project_check.py` | Breaks one real file, opens the whole project and checks that the other files still answer. |
 | `lsp_soak.py` | Soaks one server over a corpus: repeated didChange edits plus references, definition, hover and documentSymbol queries at a known probe, a corpus-wide rename by didChange, a restart, server RSS growth against a printed bound, and per-feature p50/p95 latency. `--selftest` drives a fake server at the process boundary over a tiny fixture. |
 | `protocol_robustness.py` | Sends malformed input to the CLI and the server and fails on a crash or hang. |
+| `lsp_conformance.py` | Runs vscode, neovim, emacs and minimal client profiles through the full lifecycle with response-shape and error-code checks, a malformed-input matrix (bad framing must error, be ignored, or exit cleanly, then still answer valid traffic), kill-and-restart recovery, and a bounded-file RSS case. Defaults to Phoenix in the public corpus. `--selftest` drives a good, bad-shape and panicking fake server at the process boundary. |
 | `recall_check.py` | For each probe target, requires every qualified call in the source to appear in `references`. |
 | `verify_references.py` | Reads every reported reference position out of the corpus source and rejects unjustified positions. |
 | `verify_definition.py` | Reads every answer out of the source and requires a definition of the requested name. |
