@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Does goto-definition resolve *bare* calls on real code?
 
-    scripts/bare_call_probe.py <corpus-root> [limit]
+    scripts/bare_call_probe.py [--library-only] corpus-root [limit]
 
 `limit` of 0, or no argument, covers every bare call site in the tree. A cap
 truncates in path order, so a capped run describes the alphabetically-first
 files and nothing else -- it is a sample and has to be reported as one.
+
+`--library-only` (or `BESTOWEN_LIBRARY_ONLY=1`) drops sites under test
+paths (`test`, `tests`, `test_fixtures`) before scanning and probing, so
+deliberate test-fixture calls are not production misses. Default: all files.
 
 Bare calls are a large share of real call sites but not the majority: across the
 7 corpus roots `bestowen-cli sites` counts 4,829 bare against 6,307 qualified,
@@ -57,7 +61,7 @@ BIN = "target/release/bestowen"
 CLI = "target/release/bestowen-cli"
 SKIP = {"deps", "_build", "node_modules"}
 
-def sites(root: pathlib.Path, limit: int):
+def sites(root: pathlib.Path, limit: int, library_only: bool = False):
     """Bare call sites as (file, line, column, name), from the engine.
 
     The population comes from `bestowen-cli sites`, which uses the same
@@ -70,12 +74,16 @@ def sites(root: pathlib.Path, limit: int):
     listing = subprocess.run([CLI, "sites", str(root)],
                              capture_output=True, text=True)
     found = []
+    skipped = 0
     qualified = 0
     for row in listing.stdout.splitlines():
         parts = row.split("\t")
         if len(parts) != 3:
             continue
         rel, position, called = parts
+        if library_only and probe_scope.is_test_path(rel):
+            skipped += 1
+            continue
         name, _, arity = called.rpartition("/")
         # A dotted name is a qualified call. It is counted here, in the same pass
         # that builds the population, so the bare and qualified figures come from
@@ -99,22 +107,26 @@ def sites(root: pathlib.Path, limit: int):
         if limit and len(found) >= limit:
             continue
         found.append((root / rel, int(line), int(col), name, int(arity)))
-    return found, qualified
+    return found, qualified, skipped
 
 
 def main() -> int:
-    if len(sys.argv) > 1 and sys.argv[1] == "--selftest":
+    library_only, argv = probe_scope.library_only_from_args(sys.argv[1:])
+    if argv[:1] == ["--selftest"]:
         return probe_scope.bare_selftest()
-    if len(sys.argv) in (0, 1):
+    if not argv:
         print(__doc__, file=sys.stderr)
         return 2
-    root = pathlib.Path(sys.argv[1]).resolve()
-    limit = int(sys.argv[2]) if len(sys.argv) > 2 else 0
+    root = pathlib.Path(argv[0]).resolve()
+    limit = int(argv[1]) if len(argv) > 1 else 0
     if not root.is_dir():
         print(f"{root} is not a directory", file=sys.stderr)
         return 2
+    scope_note = ("library-only (test/, tests/, test_fixtures/ skipped)"
+                  if library_only else "all files")
+    print(f"  probe scope: {scope_note}")
 
-    wanted, n_qualified = sites(root, limit)
+    wanted, n_qualified, skipped = sites(root, limit, library_only)
     if not wanted:
         print("no bare call sites found; nothing to probe", file=sys.stderr)
         return 2
@@ -123,6 +135,8 @@ def main() -> int:
     print(f"  call sites: {n_qualified + len(wanted)} in this listing "
           f"({len(wanted)} bare probed, {n_qualified} qualified) -- {span}, "
           f"from the engine's own call-site scan")
+    if library_only:
+        print(f"  library-only: skipped {skipped} site(s) under test paths")
     if limit:
         print(f"  the split is PARTIAL: {len(wanted)} bare sites were probed out "
               f"of a listing holding {n_qualified} qualified ones, so no share is "
@@ -212,7 +226,7 @@ def main() -> int:
     # the call's arity is checked first and stays a miss: a local definition
     # shadows an import of the same name and arity, so an external import
     # must never hide it.
-    scope = probe_scope.scan(root)
+    scope = probe_scope.scan(root, library_only=library_only)
 
     resolved = unresolved = wrong = 0
     absent = present = external = macro = 0
@@ -307,6 +321,8 @@ def main() -> int:
     # when it was a harness. Open everything first, then ask.
     for path in sorted(set(root.rglob("*.ex")) | set(root.rglob("*.exs"))):
         if any(pp.startswith(".") or pp in SKIP for pp in path.parts):
+            continue
+        if library_only and probe_scope.is_test_path(path, root):
             continue
         if path in opened:
             continue

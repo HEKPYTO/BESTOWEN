@@ -235,13 +235,29 @@ fi
 # reports. Skips when unset.
 ROOTS=()
 IFS=':' read -r -a _probe_roots <<< "$BESTOWEN_CORPUS"
+# BESTOWEN_LIBRARY_ONLY=1 scopes both probes to library source: sites under
+# test paths are dropped before scanning and probing, so deliberate
+# test-fixture calls over the full corpus are not production misses. The
+# scope is printed either way; unset keeps the all-files population.
+if [ "${BESTOWEN_LIBRARY_ONLY:-}" = "1" ]; then
+  echo "  bare/qualified probe scope: library-only (test/, tests/, test_fixtures/ skipped)"
+else
+  echo "  bare/qualified probe scope: all files"
+fi
 for bare_probe in "${_probe_roots[@]}"; do
   [ -d "$bare_probe" ] || continue
   ROOTS+=("$bare_probe")
-  step "bare_call_probe ${bare_probe##*/}" \
-    python3 scripts/bare_call_probe.py "$bare_probe"
-  step "qualified_call_probe ${bare_probe##*/}" \
-    python3 scripts/qualified_call_probe.py "$bare_probe"
+  if [ "${BESTOWEN_LIBRARY_ONLY:-}" = "1" ]; then
+    step "bare_call_probe ${bare_probe##*/}" \
+      python3 scripts/bare_call_probe.py --library-only "$bare_probe"
+    step "qualified_call_probe ${bare_probe##*/}" \
+      python3 scripts/qualified_call_probe.py --library-only "$bare_probe"
+  else
+    step "bare_call_probe ${bare_probe##*/}" \
+      python3 scripts/bare_call_probe.py "$bare_probe"
+    step "qualified_call_probe ${bare_probe##*/}" \
+      python3 scripts/qualified_call_probe.py "$bare_probe"
+  fi
 done
 if [ "${#ROOTS[@]}" -eq 0 ]; then
   echo "  (bare/qualified probes: no corpus roots, skipped -- not checked)"

@@ -24,14 +24,39 @@ same name and arity.
 
 Text only: strings and comments are blanked first (`recall_check.code_only`),
 so a `def` in a heredoc or a quoted fixture is not evidence.
+
+With `library_only=True`, files under test paths (any `test`, `tests` or
+`test_fixtures` segment) are not scanned at all: a deliberately unresolved
+call in a test fixture is not evidence about production source. The probes
+also drop such sites before asking the engine anything.
 """
 import pathlib
 import re
+import os
 import tempfile
 
 from recall_check import code_only
 
 SKIP = {"deps", "_build", "node_modules"}
+TEST_PATH_SEGMENTS = {"test", "tests", "test_fixtures"}
+
+
+def is_test_path(path, root=None):
+    """Whether `path` sits under a test segment, relative to `root` if given."""
+    if root is not None:
+        try:
+            path = pathlib.Path(path).relative_to(root)
+        except ValueError:
+            pass
+    return any(part in TEST_PATH_SEGMENTS
+               for part in pathlib.PurePath(path).parts)
+
+
+def library_only_from_args(argv):
+    """(enabled, args without the flag) from `--library-only` or the env."""
+    enabled = "--library-only" in argv or \
+        os.environ.get("BESTOWEN_LIBRARY_ONLY") == "1"
+    return enabled, [arg for arg in argv if arg != "--library-only"]
 
 _BLOCK = re.compile(
     r"^\s*(defmodule|defprotocol)\s+([A-Z][\w.]*)"
@@ -179,11 +204,13 @@ def _merge_arities(old, new):
     return old | new
 
 
-def scan(root):
+def scan(root, library_only=False):
     scope = Scope()
     files = sorted(set(root.rglob("*.ex")) | set(root.rglob("*.exs")))
     for path in files:
         if any(pp.startswith(".") or pp in SKIP for pp in path.parts):
+            continue
+        if library_only and is_test_path(path, root):
             continue
         try:
             text = path.read_text(errors="replace")
@@ -456,6 +483,15 @@ _FIXTURE = {
         "  def ext(x), do: FixtureExternal.foo(x)\n"
         "  def unq(x), do: FixtureReal.unquote(x)\n"
         "end\n"),
+    "test/helper.ex": (
+        "defmodule FixtureTestHelper do\n"
+        "  defp helper(x), do: x\n"
+        "  def run(x), do: helper(x)\n"
+        "end\n"),
+    "test/caller.ex": (
+        "defmodule FixtureTestCaller do\n"
+        "  def gone(x), do: FixtureReal.gone(x)\n"
+        "end\n"),
 }
 
 
@@ -490,8 +526,42 @@ def bare_selftest() -> int:
         if got != want:
             print(f"bare selftest FAIL {rel} {name}: got {got}, want {want}")
             return 1
+
+    # Library-only: a same-module miss under test/ is real by default
+    # and the file is not scanned (so not a miss) with the flag; the
+    # lib/ miss above is untouched either way.
+    test_rel = "test/helper.ex"
+    rel_path = root / test_rel
+    run_line = _line_of(root, test_rel, "helper(x)")
+    got = classify_bare(scope, rel_path, run_line, "helper", 1)
+    if got != "real":
+        print(f"bare selftest FAIL {test_rel} helper: got {got}, want real "
+              f"(a test/ miss must be active by default)")
+        return 1
+    lib_scope = scan(root, library_only=True)
+    if any(p == rel_path for p, _ln in lib_scope.enclosing):
+        print(f"bare selftest FAIL {test_rel}: scanned under library-only")
+        return 1
+    got = classify_bare(lib_scope, rel_path, run_line, "helper", 1)
+    if got == "real":
+        print(f"bare selftest FAIL {test_rel} helper under library-only: "
+              f"still real, want ignored")
+        return 1
+    only, rest = library_only_from_args(["--library-only", "root"])
+    if not only or rest != ["root"]:
+        print("bare selftest FAIL --library-only flag not parsed")
+        return 1
+    os.environ["BESTOWEN_LIBRARY_ONLY"] = "1"
+    try:
+        only, rest = library_only_from_args(["root"])
+    finally:
+        del os.environ["BESTOWEN_LIBRARY_ONLY"]
+    if not only or rest != ["root"]:
+        print("bare selftest FAIL BESTOWEN_LIBRARY_ONLY=1 not honoured")
+        return 1
     print("bare selftest ok: external import, use-injected and quoted calls "
-          "are not misses; a same-module definition still is")
+          "are not misses; a same-module definition still is; a test/ miss "
+          "is active by default and ignored under --library-only")
     return 0
 
 
@@ -524,7 +594,36 @@ def qualified_selftest() -> int:
             print(f"qualified selftest FAIL {rel} {qualifier}.{name}: "
                   f"got {got}, want {want}")
             return 1
+
+    # Library-only: a test/ caller into a defined module's missing
+    # function is real by default; the library scan does not scan
+    # test/ at all (the probe drops the site before asking), while
+    # the same lib/ call stays real under the library scan.
+    test_rel = "test/caller.ex"
+    alias_real = {"FixtureReal": "FixtureReal"}
+    got = classify_qualified(
+        scope, root / test_rel,
+        _line_of(root, test_rel, "FixtureReal.gone(x)"), "gone",
+        "FixtureReal", 1, alias_real, set())
+    if got != "real":
+        print(f"qualified selftest FAIL {test_rel} FixtureReal.gone: "
+              f"got {got}, want real (a test/ miss must be active by default)")
+        return 1
+    lib_scope = scan(root, library_only=True)
+    if any(is_test_path(p, root) for p, _ln in lib_scope.enclosing):
+        print("qualified selftest FAIL: a test/ file was scanned "
+              "under library-only")
+        return 1
+    got = classify_qualified(
+        lib_scope, root / "lib/caller.ex",
+        _line_of(root, "lib/caller.ex", "FixtureReal.gone(x)"), "gone",
+        "FixtureReal", 1, alias_real, set())
+    if got != "real":
+        print(f"qualified selftest FAIL lib/caller.ex FixtureReal.gone "
+              f"under library-only: got {got}, want real")
+        return 1
     print("qualified selftest ok: defexception, defrecord, dynamic def, "
           "__info__ and unquote are not misses; a defined module's missing "
-          "function still is")
+          "function still is; a test/ miss is active by default and its "
+          "file is unscanned under --library-only")
     return 0

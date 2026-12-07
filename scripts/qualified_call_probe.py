@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Does goto-definition resolve *qualified* calls on real code?
 
-    scripts/qualified_call_probe.py <corpus-root> [limit]
+    scripts/qualified_call_probe.py [--library-only] corpus-root [limit]
 
 The bare-call half of this is `bare_call_probe.py`, and it found three real
 defects across 4,829 sites. Qualified calls are the larger half -- 6,307 against
@@ -11,6 +11,10 @@ pointed at the smaller share.
 This asks `textDocument/definition` at every `Mod.fun(...)` the engine's own
 `call_sites` reports, and reads each answer back out of the source to confirm the
 returned line really declares `fun`.
+
+`--library-only` (or `BESTOWEN_LIBRARY_ONLY=1`) drops sites under test
+paths (`test`, `tests`, `test_fixtures`) before scanning and probing, so
+deliberate test-fixture calls are not production misses. Default: all files.
 
 **What it deliberately does not check.** Whether the answer landed in the right
 *module*. `alias X.Y, as: Z` and `alias A.B.{C, D}` both rename what a name
@@ -42,11 +46,12 @@ CLI = "target/release/bestowen-cli"
 DEF = re.compile(r"\s*def[a-z]*\s+([a-z_]\w*[?!]?)\s*(\(|[,(]|\bdo\b)")
 
 
-def qualified_sites(root: pathlib.Path, limit: int):
+def qualified_sites(root: pathlib.Path, limit: int, library_only: bool = False):
     """`Mod.fun` call sites as (file, line, column, name, qualifier)."""
     listing = subprocess.run([CLI, "sites", str(root)],
                              capture_output=True, text=True)
     found = []
+    skipped = 0
     for row in listing.stdout.splitlines():
         parts = row.split("\t")
         if len(parts) != 3:
@@ -56,15 +61,18 @@ def qualified_sites(root: pathlib.Path, limit: int):
         if "." not in name:
             continue
         qualifier, _, name = name.rpartition(".")
+        if library_only and probe_scope.is_test_path(rel):
+            skipped += 1
+            continue
         line, col = position.split(":")
         found.append((root / rel, int(line), int(col), name, qualifier,
                       int(arity)))
         if limit and len(found) >= limit:
             break
-    return found
+    return found, skipped
 
 
-def macro_modules(root: pathlib.Path, defined):
+def macro_modules(root: pathlib.Path, defined, library_only: bool = False):
     """Modules whose bodies are `use <Macro>` -- where functions get injected.
 
     `use Ecto.Repo` gives a module `get/2`, `insert!/2` and `transaction/1`
@@ -74,6 +82,8 @@ def macro_modules(root: pathlib.Path, defined):
     """
     out = set()
     for m in sorted(list(root.rglob("*.ex")) + list(root.rglob("*.exs"))):
+        if library_only and probe_scope.is_test_path(m, root):
+            continue
         try:
             text = m.read_text(errors="replace")
         except OSError:
@@ -103,24 +113,30 @@ def macro_modules(root: pathlib.Path, defined):
 
 
 def main() -> int:
-    if len(sys.argv) > 1 and sys.argv[1] == "--selftest":
+    library_only, argv = probe_scope.library_only_from_args(sys.argv[1:])
+    if argv[:1] == ["--selftest"]:
         return probe_scope.qualified_selftest()
-    if len(sys.argv) in (0, 1):
+    if not argv:
         print(__doc__, file=sys.stderr)
         return 2
-    root = pathlib.Path(sys.argv[1]).resolve()
-    limit = int(sys.argv[2]) if len(sys.argv) > 2 else 0
+    root = pathlib.Path(argv[0]).resolve()
+    limit = int(argv[1]) if len(argv) > 1 else 0
     if not root.is_dir():
         print(f"{root} is not a directory", file=sys.stderr)
         return 2
+    scope_note = ("library-only (test/, tests/, test_fixtures/ skipped)"
+                  if library_only else "all files")
+    print(f"  probe scope: {scope_note}")
 
-    wanted = qualified_sites(root, limit)
+    wanted, skipped = qualified_sites(root, limit, library_only)
     if not wanted:
         print("no qualified call sites found; nothing to probe", file=sys.stderr)
         return 2
     span = "every site in the tree" if not limit else f"capped at {limit}"
     print(f"  qualified call sites: {len(wanted)} ({span}, from the engine's own "
           f"call-site scan)")
+    if library_only:
+        print(f"  library-only: skipped {skipped} site(s) under test paths")
 
     proc = subprocess.Popen([BIN, "--stdio"], stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -192,9 +208,9 @@ def main() -> int:
     # types and generation mechanisms (`use`, `defexception`, `defrecord`,
     # `def unquote(...)` in a loop, `function_from_string`) that explain an
     # unresolved call without a written definition.
-    scope = probe_scope.scan(root)
+    scope = probe_scope.scan(root, library_only=library_only)
     defined = set(scope.modules)
-    injected_modules = macro_modules(root, defined)
+    injected_modules = macro_modules(root, defined, library_only)
 
     aliases: dict[pathlib.Path, dict[str, str]] = {}
 

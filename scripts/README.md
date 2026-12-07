@@ -28,8 +28,8 @@ Verification tooling. Nothing here is a project dependency and nothing is shippe
 | `oracle_def_counts.exs` | Prints the definitions Elixir's own parser sees in one file. |
 | `extract_beam_defs.exs` | Prints the compiler's function record from a compiled `.beam` file. |
 | `elixir_parse_oracle.py` | Compares accept and reject sets against `Code.string_to_quoted!`. Needs Elixir on `PATH`. |
-| `bare_call_probe.py` | Asks `definition` at each bare call site and reads the answer back from the source. |
-| `qualified_call_probe.py` | Asks `definition` at each qualified call site and reads the answer back from the source. |
+| `bare_call_probe.py` | Asks `definition` at each bare call site and reads the answer back from the source. `--library-only` (or `BESTOWEN_LIBRARY_ONLY=1`) drops sites under `test`/`tests`/`test_fixtures` before scanning and probing; default is all files. |
+| `qualified_call_probe.py` | Asks `definition` at each qualified call site and reads the answer back from the source. `--library-only` (or `BESTOWEN_LIBRARY_ONLY=1`) drops sites under `test`/`tests`/`test_fixtures` before scanning and probing; default is all files. |
 | `zero_findings.py` | Runs `check` per root, with the root's file count beside its finding count. Findings in intentional fixture paths are ignored and counted separately. `--library-only` also ignores findings under `test`, `tests` and `test_fixtures` segments, counted and labelled separately; without it every non-fixture finding is active. `scripts/ci.sh` enables it when `BESTOWEN_ZERO_FINDINGS_LIBRARY_ONLY=1`. |
 | `unclosed_brackets.py` | Checks that broken input produces a diagnostic. |
 | `refresh_oracle_answers.py` | Re-records only Bestowen's answers in the recorded oracle. Refuses to write if an oracle answer would change. |
