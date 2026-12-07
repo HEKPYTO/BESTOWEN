@@ -65,7 +65,7 @@ jobs:
           HOME=$EDITOR_HOME \
           BESTOWEN_SERVER=$GITHUB_WORKSPACE/target/release/bestowen \
           EDITORS_RESULT_JSON=$GITHUB_WORKSPACE/tests/editors/vscode-result.json \
-          xvfb-run -a node run-tests.js
+          timeout 240 xvfb-run -a node run-tests.js
       - name: Upload editor harness results
         if: always()
         uses: actions/upload-artifact@v4
