@@ -3,27 +3,40 @@ name: bench
 on:
   workflow_dispatch:
     inputs:
-      corpus:
-        description: "Corpus path on the runner, or colon-separated corpus paths (empty = committed fixture only)"
-        required: false
-        type: string
-        default: ""
       iterations:
-        description: "Warm repeats per probe (benchmark.sh --repeats)"
+        description: "Warm repeats per probe (benchmark_lsp.py --warm-repeats)"
         required: false
         type: string
-        default: "15"
+        default: "5"
+      bootstrap:
+        description: "Bootstrap resamples behind every confidence interval"
+        required: false
+        type: string
+        default: "2000"
+      confidence:
+        description: "Confidence level, exclusive between 0 and 1"
+        required: false
+        type: string
+        default: "0.95"
+      min_effect_ms:
+        description: "Minimum median paired difference in ms for a published win or loss"
+        required: false
+        type: string
+        default: "0.5"
 
 permissions:
   contents: read
 
 jobs:
   benchmark:
-    # Benchmarks are only comparable on one known machine, so this runs
-    # manually on the dedicated self-hosted `benchmark` runner -- never on a
-    # push, never on a shared hosted runner, and never as a long soak.
+    # Benchmarks are only comparable on one known, quiet machine, so this
+    # runs manually on the dedicated self-hosted `benchmark` runner --
+    # never on a push or schedule, never on a shared hosted runner. It
+    # uploads the raw JSON and log as artifacts and publishes nothing:
+    # turning a run into a claim is a human decision against the README
+    # publication rules. See scripts/README.md for provisioning.
     runs-on: [self-hosted, benchmark]
-    timeout-minutes: 120
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@v7
 
@@ -45,7 +58,25 @@ jobs:
 
       - name: Build release binaries
         shell: bash
-        run: cargo build --release --locked --bin bestowen --bin bestowen-cli
+        run: cargo build --release --locked --bin bestowen --bin bestowen-cli --example sites
+
+      # Pinned corpus: fetch_public_corpus.sh clones each repo at its
+      # pinned SHA and skips repos already present, so the cache under
+      # $HOME/.cache persists across runs on this runner. The verify loop
+      # fails the run unless Phoenix and Livebook sit exactly at their
+      # pinned HEADs; delete the cache dir to refetch from scratch.
+      - name: Fetch and verify the pinned corpus (Phoenix, Livebook)
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "BENCH_CORPUS_ROOT=$HOME/.cache/bestowen-public-corpus" >> "$GITHUB_ENV"
+          BESTOWEN_PUBLIC_CORPUS="$HOME/.cache/bestowen-public-corpus" bash scripts/fetch_public_corpus.sh
+          for repo in phoenixframework/phoenix livebook-dev/livebook; do
+            want=$(bash scripts/fetch_public_corpus.sh --refs | awk -v r="$repo" '$1 == r {print $2}')
+            got=$(git -C "$HOME/.cache/bestowen-public-corpus/$repo" rev-parse HEAD)
+            echo "$repo pinned $want measured $got"
+            [ "$got" = "$want" ] || { echo "corpus $repo is not at its pinned HEAD" >&2; exit 1; }
+          done
 
       # benchmark.sh refuses to measure without the pinned expert baseline.
       # Verify the provisioned binary by digest when present; fetch the
@@ -59,25 +90,66 @@ jobs:
             bash scripts/fetch_expert.sh
           fi
 
-      # BESTOWEN_CORPUS is the corpus list benchmark.sh already reads
-      # (colon-separated, appended to the committed fixture); empty keeps
-      # the fixture-only default run.
-      - name: Run the benchmark harness
+      # Pinned competitor tools (elixir-ls v0.31.1, Lexical v0.7.3), each
+      # SHA-256-verified by the fetch script; repeat runs reuse the cache.
+      - name: Fetch the pinned competitor tools
+        shell: bash
+        run: |
+          bash scripts/fetch_competitors.sh --dest /tmp/bestowen-competitors
+          bash scripts/fetch_competitors.sh --dest /tmp/bestowen-competitors --check
+
+      # One curated probe file per corpus, generated from the pinned
+      # checkouts by the same example the recorded runs used, so every
+      # tool is asked at identical positions.
+      - name: Generate curated probe positions
         shell: bash
         env:
-          BESTOWEN_CORPUS: ${{ inputs.corpus }}
+          BENCH_CORPUS_ROOT: ${{ env.BENCH_CORPUS_ROOT }}
+        run: |
+          set -euo pipefail
+          ./target/release/examples/sites "$BENCH_CORPUS_ROOT/phoenixframework/phoenix" --probes 60 --out "$RUNNER_TEMP/sites-phoenix.json"
+          ./target/release/examples/sites "$BENCH_CORPUS_ROOT/livebook-dev/livebook" --probes 60 --out "$RUNNER_TEMP/sites-livebook.json"
+
+      # The four-tool harness. Cold and warm stay separate in the JSON;
+      # wins require the paired bootstrap CI to exclude zero and the
+      # median paired difference to clear --min-effect-ms. Load is
+      # recorded per tool in the JSON (load_before/load_after) and in
+      # the log around the run; this runner must carry no other load.
+      - name: Run the four-tool benchmark on Phoenix and Livebook
+        shell: bash
+        env:
+          BENCH_CORPUS_ROOT: ${{ env.BENCH_CORPUS_ROOT }}
         run: |
           set -o pipefail
-          case "${{ inputs.iterations }}" in
-            ''|*[!0-9]*) echo "iterations must be a positive integer, got '${{ inputs.iterations }}'" >&2; exit 2 ;;
-          esac
-          bash scripts/benchmark.sh --repeats "${{ inputs.iterations }}" 2>&1 | tee benchmark.log
+          export HEX_OFFLINE="${HEX_OFFLINE:-1}"
+          echo "load before: $(uptime)"
+          python3 -u scripts/benchmark_lsp.py \
+            --tool 'bestowen=target/release/bestowen --stdio' \
+            --tool 'expert=/tmp/expert-bin/expert --stdio' \
+            --tool 'elixir-ls=env -u HEX_OFFLINE ELS_MODE=language_server MIX_INSTALL_DIR=/tmp/bestowen-competitors/elixir-ls/caches/mix-installs HEX_HOME=/tmp/bestowen-competitors/elixir-ls/caches/hex MIX_HOME=/tmp/bestowen-competitors/elixir-ls/caches/mix elixir /tmp/bestowen-competitors/elixir-ls/launch.exs' \
+            --tool 'lexical=/tmp/bestowen-competitors/lexical/bin/start_lexical.sh' \
+            --sites "phoenix=$RUNNER_TEMP/sites-phoenix.json" \
+            --sites "livebook=$RUNNER_TEMP/sites-livebook.json" \
+            --corpus "$BENCH_CORPUS_ROOT/phoenixframework/phoenix" \
+            --corpus "$BENCH_CORPUS_ROOT/livebook-dev/livebook" \
+            --cold-rounds 3 \
+            --warm-repeats "${{ inputs.iterations }}" \
+            --timeout 900 \
+            --bootstrap "${{ inputs.bootstrap }}" \
+            --confidence "${{ inputs.confidence }}" \
+            --min-effect-ms "${{ inputs.min_effect_ms }}" \
+            --logs benchmark-artifacts/logs \
+            --out benchmark-artifacts/lsp.json 2>&1 | tee benchmark.log
+          echo "load after: $(uptime)"
 
-      - name: Upload the benchmark log
+      - name: Upload the benchmark JSON and log
         if: ${{ always() }}
         uses: actions/upload-artifact@v7
         with:
-          name: benchmark-log
-          path: benchmark.log
+          name: benchmark-results
+          path: |
+            benchmark.log
+            benchmark-artifacts/lsp.json
+            benchmark-artifacts/logs/
           if-no-files-found: warn
           retention-days: 30

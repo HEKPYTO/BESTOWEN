@@ -27,6 +27,15 @@ shared comparison uses only probe positions every measured tool answered
 non-empty, because medians over different subsets are not a comparison.
 A phase that runs out of its deadline keeps the samples it completed.
 The 1-minute load average is sampled before and after each tool.
+Wins are published only from paired comparisons: for bestowen against each
+other tool, the median paired difference over the shared probes with a
+bootstrap confidence interval (--bootstrap resamples at --confidence,
+default 95%). A win requires the interval to exclude zero and the median
+difference to clear --min-effect-ms (default 0.5 ms); a loss is the mirror
+image, and everything else is not_distinguishable. Cold starts are
+reported per tool with their own interval, kept separate from warm, and
+never carry a verdict: cold rounds are not probe-paired. The bootstrap
+seed is fixed, so the same samples always give the same interval.
 
 Transport ids are integers offset by 1000000: elixir-ls terminates on the
 string ids `capture.Server` sends, and the offset keeps our ids clear of
@@ -42,6 +51,7 @@ import json
 import os
 import re
 import shlex
+import random
 import signal
 import subprocess
 import sys
@@ -405,6 +415,53 @@ def stat(values, digits=1):
         median(values), min(values), max(values), len(values))
 
 
+def bootstrap_ci(values, confidence, draws, seed=1729):
+    """Percentile bootstrap CI for the median of `values`; None if empty."""
+    if not values:
+        return None
+    if len(values) == 1:
+        return values[0], values[0]
+    rng = random.Random(seed)
+    estimates = [median([values[rng.randrange(len(values))]
+                         for _ in values]) for _ in range(draws)]
+    alpha = (1.0 - confidence) / 2
+    return percentile(estimates, alpha), percentile(estimates, 1 - alpha)
+
+
+def ci_dict(values, confidence, draws):
+    interval = bootstrap_ci(values, confidence, draws)
+    if interval is None:
+        return None
+    return {"confidence": confidence, "bootstrap": draws,
+            "lower_ms": interval[0], "upper_ms": interval[1]}
+
+
+def paired_comparison(bestowen_values, other_values, confidence, draws,
+                      min_effect_ms):
+    """Median paired difference (bestowen minus other) with a bootstrap CI.
+
+    Negative means bestowen is faster. A verdict needs at least two shared
+    probes (one probe gives a degenerate interval), an interval excluding
+    zero, and a median difference clearing the minimum effect.
+    """
+    differences = [b - o for b, o in zip(bestowen_values, other_values)]
+    interval = bootstrap_ci(differences, confidence, draws, seed=7331)
+    median_diff = median(differences)
+    verdict = "not_distinguishable"
+    if interval is not None and len(differences) >= 2:
+        lower, upper = interval
+        if 0 > upper and -min_effect_ms >= median_diff:
+            verdict = "win"
+        elif lower > 0 and median_diff >= min_effect_ms:
+            verdict = "loss"
+    return {"median_diff_ms": median_diff,
+            "ci": ({"confidence": confidence, "bootstrap": draws,
+                    "lower_ms": interval[0], "upper_ms": interval[1]}
+                   if interval else None),
+            "n": len(differences), "min_effect_ms": min_effect_ms,
+            "verdict": verdict}
+
+
 def per_probe(record):
     """Median across repeats for each probe; None where it went unanswered."""
     rows = record.get("samples") or []
@@ -480,7 +537,19 @@ def main():
                         help="wall-clock cap per tool per corpus")
     parser.add_argument("--logs", default="/tmp/bestowen-benchmark")
     parser.add_argument("--out", default="/tmp/bestowen-benchmark/lsp.json")
+    parser.add_argument("--bootstrap", type=int, default=2000,
+                        help="bootstrap resamples behind every confidence "
+                             "interval")
+    parser.add_argument("--confidence", type=float, default=0.95,
+                        help="confidence level in (0, 1), e.g. 0.95")
+    parser.add_argument("--min-effect-ms", type=float, default=0.5,
+                        help="minimum median paired difference, in ms, "
+                             "for a win or loss to be published")
     arguments = parser.parse_args()
+    if (not arguments.confidence > 0 or arguments.confidence >= 1
+            or 0 >= arguments.bootstrap or 0 > arguments.min_effect_ms):
+        raise SystemExit("need 0 --confidence 1 exclusive, --bootstrap "
+                         "and --min-effect-ms non-negative, bootstrap at least 1")
     tools = parse_tools(arguments.tool)
     sites_map = parse_sites(arguments.sites)
     corpus_names = [Path(c).resolve().name for c in arguments.corpus]
@@ -495,8 +564,12 @@ def main():
     report = {"tool_names": [name for name, argv in tools],
               "sites_files": {name: str(path) for name, path in sites_map.items()},
               "cold_rounds": arguments.cold_rounds,
-              "warm_repeats": arguments.warm_repeats, "corpora": []}
+              "warm_repeats": arguments.warm_repeats,
+              "confidence": arguments.confidence,
+              "bootstrap": arguments.bootstrap,
+              "min_effect_ms": arguments.min_effect_ms, "corpora": []}
     failed = 0
+    wins = losses = undecided = 0
 
     for corpus in arguments.corpus:
         root = Path(corpus).resolve()
@@ -544,6 +617,33 @@ def main():
         indexes, measured = shared_all(entry["tools"])
         entry["shared_probe_indexes"] = indexes
         entry["shared"] = {}
+        entry["cold"] = {}
+        for cold_name, cold_record in entry["tools"].items():
+            if cold_record["cold_ms"]:
+                entry["cold"][cold_name] = {
+                    "median_ms": median(cold_record["cold_ms"]),
+                    "ci": ci_dict(cold_record["cold_ms"],
+                                  arguments.confidence,
+                                  arguments.bootstrap),
+                    "n": len(cold_record["cold_ms"]),
+                    "values_ms": cold_record["cold_ms"]}
+        entry["paired"] = {}
+        if indexes and "bestowen" in measured:
+            for other_name, other_values in measured.items():
+                if other_name == "bestowen":
+                    continue
+                entry["paired"][other_name] = paired_comparison(
+                    [measured["bestowen"][i] for i in indexes],
+                    [other_values[i] for i in indexes],
+                    arguments.confidence, arguments.bootstrap,
+                    arguments.min_effect_ms)
+        verdicts = [p["verdict"] for p in entry["paired"].values()]
+        entry["wins"] = verdicts.count("win")
+        entry["losses"] = verdicts.count("loss")
+        entry["not_distinguishable"] = verdicts.count("not_distinguishable")
+        wins += entry["wins"]
+        losses += entry["losses"]
+        undecided += entry["not_distinguishable"]
         if indexes:
             for shared_name, values_all in measured.items():
                 shared_values = []
@@ -551,6 +651,8 @@ def main():
                     shared_values.append(values_all[i])
                 entry["shared"][shared_name] = {
                     "median_ms": median(shared_values),
+                    "ci": ci_dict(shared_values, arguments.confidence,
+                                  arguments.bootstrap),
                     "min_ms": min(shared_values),
                     "max_ms": max(shared_values),
                     "n": len(shared_values),
@@ -559,16 +661,45 @@ def main():
                   % len(indexes))
             print("  fair comparison, since rows above are over subsets:")
             for shared_name in entry["shared"]:
-                print("    %-12s %s" % (shared_name,
-                                        stat(entry["shared"][shared_name]["values_ms"])))
+                shared = entry["shared"][shared_name]
+                line = "    %-12s %s" % (shared_name,
+                                        stat(shared["values_ms"]))
+                if shared["ci"]:
+                    line += "  CI [%.1f, %.1f] ms" % (
+                        shared["ci"]["lower_ms"], shared["ci"]["upper_ms"])
+                print(line)
+            for other_name, paired in entry["paired"].items():
+                label = {"win": "bestowen faster (win)",
+                         "loss": "bestowen slower (loss)"}.get(
+                             paired["verdict"], "not distinguishable")
+                ci = paired["ci"]
+                print("    vs %-10s median paired diff %+.1f ms, "
+                      "%g%% CI [%+.1f, %+.1f] ms over %d shared probes -- %s"
+                      % (other_name, paired["median_diff_ms"],
+                         arguments.confidence * 100,
+                         ci["lower_ms"], ci["upper_ms"], paired["n"], label))
         else:
             print("  no probe was answered by every measured tool here, so")
             print("  there is no shared latency comparison on this corpus.")
+        if entry["cold"]:
+            print("  cold starts, kept separate from warm (no verdict):")
+            for cold_name, cold in entry["cold"].items():
+                line = "    %-12s median %.0f ms (n=%d)" % (
+                    cold_name, cold["median_ms"], cold["n"])
+                if cold["ci"]:
+                    line += "  CI [%.0f, %.0f] ms" % (
+                        cold["ci"]["lower_ms"], cold["ci"]["upper_ms"])
+                print(line)
         report["corpora"].append(entry)
 
+    report["wins"] = wins
+    report["losses"] = losses
+    report["not_distinguishable"] = undecided
     Path(arguments.out).write_text(json.dumps(report, indent=2) + "\n")
     print("\nraw numbers: " + arguments.out)
     print("missing comparisons: %d" % failed)
+    print("wins: %d  losses: %d  not_distinguishable: %d"
+          % (wins, losses, undecided))
     return 1 if failed else 0
 
 

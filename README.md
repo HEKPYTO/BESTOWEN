@@ -57,6 +57,10 @@ vim.lsp.start({
 
 All figures come from the local release evidence set, which is not part of this repository. The release host has 8 cores, 24 GiB, macOS 27.0.1 and rustc 1.98.1. The LSP runs recorded load 4.10 on 8 cores and did not drop the OS page cache. The sweep, protocol, fuzz and fixture runs did not record load or cache state, so no load or cache claim is made for them.
 
+Publication rule for comparative timings: the dedicated benchmark runner (`.github/workflows/bench.yml`, manual dispatch only, labels `[self-hosted, benchmark]`) runs the four-tool harness on the pinned Phoenix and Livebook corpora. For each corpus and opponent, `benchmark_lsp.py` reports the median paired warm difference (bestowen minus opponent) over the shared probes every tool answered, with a bootstrap 95% CI (2000 resamples by default; `--confidence` and `--bootstrap` set them). Cold starts keep their own per-tool median and CI, stay separate from warm, and never carry a verdict. A win is published only when the CI excludes zero and the median paired difference clears 0.5 ms (`--min-effect-ms`); a loss is the mirror image, and everything else is `not_distinguishable`, with `wins`, `losses` and `not_distinguishable` counts printed and stored in the JSON. Load is recorded per tool (`load_before`/`load_after`) and around the run, and the runner must carry no other workload while measuring. CI uploads the JSON and log as artifacts and publishes nothing.
+
+The table below predates that method. Every figure was measured on a shared host, with its sample basis and load stated in its row, and none of them is a published win under the CI rule above; they are kept as historical observations, not dedicated-runner results. The dedicated runner has not executed this workflow yet, so there is currently no CI-published win or loss, and the first dispatch produces the artifact any future claim must cite.
+
 | Measurement | Result | Corpus and conditions | Evidence |
 |---|---|---|---|
 | Parse sweep | 19 public open-source repositories. 4,157 collected files. 4,116 indexed after hidden-directory exclusion. 0 library parse errors. 2 intentionally broken fixtures. 0 lost bytes. | Public open-source Elixir repositories. Release host. Load and cache state not recorded. | Public corpus sweep |
@@ -75,7 +79,7 @@ All figures come from the local release evidence set, which is not part of this 
 | Memory | LSP server peak RSS 59.4 MiB after opening 1,004 files. | Public elixir-ls repository. 19 samples every 20 ms. Load not recorded. Page cache warm. | Server RSS sample |
 | LSP with dependencies | 1,319 files indexed: 1,004 project files plus source from 16 Mix dependencies. First answer 364 ms; warm p95 references 1.29 ms, definition 1.92 ms, hover 1.98 ms, documentSymbol 1.95 ms; edit plus query 3.90 ms; RSS after the first request 96.5 MiB. | Public elixir-ls clone with its `deps/` tree. Load not recorded. Page cache warm. | Dependency indexing measurement |
 
-The expert comparison uses 97 fair elixir-ls probes and 99 fair livebook probes. p50 is within shared-box noise, so no speedup is claimed; bestowen p95 is lower on both corpora.
+The expert comparison uses 97 fair elixir-ls probes and 99 fair livebook probes. p50 is within shared-box noise, so no speedup is claimed; bestowen p95 is lower on both corpora. That p95 ordering is a historical observation from those shared-host runs, not a CI-published win under the rule above.
 
 ## Packaging
 
