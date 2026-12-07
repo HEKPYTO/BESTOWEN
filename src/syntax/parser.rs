@@ -995,6 +995,11 @@ impl<'a> Parser<'a> {
             self.parse_brace();
             return;
         }
+        if self.kind_at(1) == Colon {
+            self.bump();
+            self.bump();
+            return;
+        }
         self.wrap(StructLiteral, |p| {
             p.bump();
             if p.at(Identifier) && p.text() == "unquote" && p.kind_at(1) == LParen {
@@ -1002,8 +1007,21 @@ impl<'a> Parser<'a> {
                     p.bump();
                     p.parse_paren_args();
                 });
+            } else if p.at(Atom) {
+                p.bump();
             } else if p.at(Alias) || p.at(Identifier) {
                 p.bump();
+                while p.at(Dot) {
+                    p.wrap(Call, |p| {
+                        p.bump();
+                        if p.at(Identifier) || p.at(Alias) || p.at(Atom) {
+                            p.bump();
+                        }
+                        if p.at(LParen) {
+                            p.parse_paren_args();
+                        }
+                    });
+                }
             } else if p.at(Unary) && p.text() == "^" {
                 p.wrap(UnaryOp, |p| {
                     p.bump();
@@ -1402,6 +1420,39 @@ mod tests {
         assert_eq!(count("%@for{}\n", StructLiteral), 1);
         assert_eq!(count("%@for{}\n", Attribute), 1);
         assert_eq!(count("%Alias{}\n", StructLiteral), 1);
+        assert_eq!(count("%{a: 1}\n", StructLiteral), 0);
+    }
+
+    #[test]
+    fn atom_and_remote_struct_names_parse_clean_and_lossless() {
+        for src in [
+            "defmodule M do\n  def f(%:\"Elixir.Foo\"{age: 0} = s), do: s\nend\n",
+            "defmodule M do\n  def f(%:elixir_struct_from_erlang_module{} = s), do: s\nend\n",
+            "defmodule M do\n  def f(%URI.t(){}), do: :ok\nend\n",
+            "defmodule M do\n  def f(), do: [%: :%{}]\nend\n",
+        ] {
+            let parse = parse_str(src);
+            assert!(
+                parse.diagnostics.is_empty(),
+                "{src:?} {:?}",
+                parse.diagnostics
+            );
+            assert_eq!(parse.green.to_string(), src);
+        }
+        let count = |src: &str, kind| {
+            parse_str(src)
+                .syntax
+                .descendants()
+                .filter(|n| n.kind() == kind)
+                .count()
+        };
+        assert_eq!(count("%:\"Elixir.Foo\"{}\n", StructLiteral), 1);
+        assert_eq!(
+            count("%:elixir_struct_from_erlang_module{}\n", StructLiteral),
+            1
+        );
+        assert_eq!(count("%URI.t(){}\n", StructLiteral), 1);
+        assert_eq!(count("%URI.t(){}\n", Call), 1);
         assert_eq!(count("%{a: 1}\n", StructLiteral), 0);
     }
 
