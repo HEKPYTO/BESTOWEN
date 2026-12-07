@@ -155,6 +155,7 @@ fn qualified_name(module: &SyntaxNode<Bestowen>, tree: &SyntaxNode<Bestowen>) ->
         .find(|t| t.kind() == SyntaxKind::Alias)
         .map(|t| t.text().to_string())
         .unwrap_or_default();
+    let own = defimpl_name(module, own);
 
     let mut prefix = Vec::new();
     for ancestor in module.ancestors().skip(1) {
@@ -178,6 +179,32 @@ fn qualified_name(module: &SyntaxNode<Bestowen>, tree: &SyntaxNode<Bestowen>) ->
     } else {
         format!("{}.{}", prefix.join("."), own)
     }
+}
+
+fn defimpl_name(module: &SyntaxNode<Bestowen>, own: String) -> String {
+    // defimpl Inspect, for: X defines Inspect.X, one module per for-type.
+    let first = module
+        .children_with_tokens()
+        .filter_map(|c| c.into_token())
+        .find(|t| !t.kind().is_trivia());
+    if own.is_empty() || !first.is_some_and(|t| t.text() == "defimpl") {
+        return own;
+    }
+    let mut after_for = false;
+    for token in module
+        .descendants_with_tokens()
+        .filter_map(|c| c.into_token())
+        .filter(|t| !t.kind().is_trivia())
+    {
+        if token.kind() == SyntaxKind::Do {
+            break;
+        }
+        if after_for && token.kind() == SyntaxKind::Alias {
+            return format!("{own}.{}", token.text());
+        }
+        after_for = token.text() == "for:";
+    }
+    own
 }
 
 fn read_module(
@@ -366,6 +393,7 @@ fn parenless_arity_range(clause: &SyntaxNode<Bestowen>) -> Option<(u32, u32)> {
     let mut commas = 0u32;
     let mut defaults = 0u32;
     let mut saw_parameter = false;
+    let mut nested = 0i32;
     for token in &head[..end] {
         match token.kind() {
             SyntaxKind::LParen
@@ -379,9 +407,11 @@ fn parenless_arity_range(clause: &SyntaxNode<Bestowen>) -> Option<(u32, u32)> {
             | SyntaxKind::RBracket
             | SyntaxKind::RCurly
             | SyntaxKind::RBitstring => depth -= 1,
-            SyntaxKind::Comma if depth == 0 => commas += 1,
-            SyntaxKind::InMatch if depth == 0 => defaults += 1,
-            _ if depth == 0 => saw_parameter = true,
+            SyntaxKind::Fn | SyntaxKind::Do => nested += 1,
+            SyntaxKind::End if nested > 0 => nested -= 1,
+            SyntaxKind::Comma if depth == 0 && nested == 0 => commas += 1,
+            SyntaxKind::InMatch if depth == 0 && nested == 0 => defaults += 1,
+            _ if depth == 0 && nested == 0 => saw_parameter = true,
             _ => {}
         }
     }
@@ -401,6 +431,7 @@ pub(crate) fn arity_range(clause: &SyntaxNode<Bestowen>) -> (u32, u32) {
     let mut defaults = 0u32;
     let mut saw_parameter = false;
     let mut in_keywords = false;
+    let mut nested = 0i32;
 
     for element in clause.descendants_with_tokens() {
         if depth == 0 && matches!(element.kind(), SyntaxKind::Block | SyntaxKind::KeywordPair) {
@@ -419,8 +450,10 @@ pub(crate) fn arity_range(clause: &SyntaxNode<Bestowen>) -> (u32, u32) {
         }
         match token.kind() {
             SyntaxKind::LParen if depth == 0 => depth = 1,
-            SyntaxKind::InMatch if depth == 1 => defaults += 1,
-            SyntaxKind::Comma if depth == 1 && !in_keywords => commas += 1,
+            SyntaxKind::Fn | SyntaxKind::Do if depth >= 1 => nested += 1,
+            SyntaxKind::End if nested > 0 => nested -= 1,
+            SyntaxKind::InMatch if depth == 1 && nested == 0 => defaults += 1,
+            SyntaxKind::Comma if depth == 1 && !in_keywords && nested == 0 => commas += 1,
             SyntaxKind::LParen
             | SyntaxKind::LBracket
             | SyntaxKind::LCurly
@@ -783,6 +816,24 @@ impl ModuleIndex {
 
     pub fn declares(&self, module: &str) -> bool {
         self.module(module).is_some()
+    }
+
+    pub fn resolve_qualified_at(&self, offset: TextRange, qualified: &str) -> String {
+        let resolved = AliasTable::from_index(self).resolve_qualified(qualified);
+        if resolved != qualified {
+            return resolved;
+        }
+        let Some(enclosing) = nearest_module_of(offset, self) else {
+            return resolved;
+        };
+        let segments: Vec<&str> = enclosing.split('.').collect();
+        for take in (1..=segments.len()).rev() {
+            let candidate = format!("{}.{}", segments[..take].join("."), qualified);
+            if self.declares(&candidate) {
+                return candidate;
+            }
+        }
+        resolved
     }
 }
 
@@ -1714,6 +1765,25 @@ mod tests {
         assert!(index.find("G", "new", 0).is_some());
         assert!(index.find("G", "new", 1).is_some());
         assert!(index.find("G", "new", 2).is_none());
+    }
+
+    #[test]
+    fn a_default_anonymous_function_does_not_inflate_arity() {
+        let index = index_of(
+            "defmodule G do\n  def new(map, mapper \\\\ fn _cid, content -> content end), do: map\nend\n",
+        );
+        assert!(
+            index.find("G", "new", 1).is_some(),
+            "the required arity exists"
+        );
+        assert!(
+            index.find("G", "new", 2).is_some(),
+            "the written arity exists"
+        );
+        assert!(
+            index.find("G", "new", 3).is_none(),
+            "the comma inside the default fn is not a parameter"
+        );
     }
 
     #[test]

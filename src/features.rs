@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use rowan::TextRange;
 
-use crate::semantics::{module_index, AliasTable, ModuleIndex, Workspace};
+use crate::semantics::{module_index, ModuleIndex, Workspace};
 use crate::syntax::token::{Diagnostic, LineIndex};
 use crate::syntax::SyntaxKind;
 
@@ -279,6 +279,7 @@ impl ReferenceIndex {
         )],
         pre: &FileIndexes,
     ) -> Self {
+        let written = pre.written_map();
         let hits: Vec<Vec<(String, String, u32, Indexed)>> =
             per_file(files, |i, path, src, tree| {
                 let mut out = Vec::new();
@@ -288,12 +289,16 @@ impl ReferenceIndex {
                         None => bare_owner(&pre.indexes[i], &call, pre, Some(&pre.imports[i])),
                     };
                     let Some(target) = target else { continue };
+                    let arity = written
+                        .get(&(target.clone(), call.name.clone(), call.arity))
+                        .copied()
+                        .unwrap_or(call.arity);
                     let start = u32::from(call.range.start());
                     let end = start + u32::try_from(call.name.len()).unwrap_or(0);
                     out.push((
                         target,
                         call.name.clone(),
-                        call.arity,
+                        arity,
                         Indexed {
                             location: Location::new(
                                 path,
@@ -354,7 +359,6 @@ impl ReferenceIndex {
         index: &crate::semantics::ModuleIndex,
         defines: &FileIndexes,
     ) {
-        let aliases = AliasTable::from_index(index);
         let owned;
         let lines = match defines.lines_of(path) {
             Some(lines) => lines,
@@ -367,15 +371,18 @@ impl ReferenceIndex {
         let mut mine: Vec<(String, String, u32)> = Vec::new();
         for call in call_sites(tree, None, None) {
             let target = match call.qualifier.as_deref() {
-                Some(q) => Some(aliases.resolve_qualified(q)),
+                Some(q) => Some(index.resolve_qualified_at(call.range, q)),
                 None => bare_owner(index, &call, defines, imports),
             };
             let Some(target) = target else { continue };
-            mine.push((target.clone(), call.name.clone(), call.arity));
+            let arity = defines
+                .written_arity(&target, &call.name, call.arity)
+                .unwrap_or(call.arity);
+            mine.push((target.clone(), call.name.clone(), arity));
             let start = u32::from(call.range.start());
             let end = start + u32::try_from(call.name.len()).unwrap_or(0);
             self.by_target
-                .entry((target, call.name.clone(), call.arity))
+                .entry((target, call.name.clone(), arity))
                 .or_default()
                 .push(Indexed {
                     location: Location::new(
@@ -960,13 +967,11 @@ pub fn semantic_diagnostics_for(
             }
         }
 
-        let aliases = AliasTable::from_index(index);
-
         for call in all_call_sites(tree) {
             let Some(qualifier) = call.qualifier.as_deref() else {
                 continue;
             };
-            let target = aliases.resolve_qualified(qualifier);
+            let target = index.resolve_qualified_at(call.range, qualifier);
             if matches!(call.name.as_str(), "module_info" | "__info__") && call.arity <= 1 {
                 continue;
             }
@@ -1350,6 +1355,60 @@ impl FileIndexes {
             .is_some_and(|arities| arities.contains_key(&arity))
     }
 
+    pub fn written_arity(&self, module: &str, name: &str, arity: u32) -> Option<u32> {
+        let mut best: Option<u32> = None;
+        for index in &self.indexes {
+            if let Some(m) = index.module(module) {
+                for def in m.defs.iter().filter(|d| d.name == name && d.arity == arity) {
+                    let top = m
+                        .defs
+                        .iter()
+                        .filter(|d| d.name == name && d.range == def.range)
+                        .map(|d| d.arity)
+                        .max();
+                    best = best.max(top);
+                }
+            }
+        }
+        best
+    }
+
+    pub fn written_map(&self) -> std::collections::HashMap<(String, String, u32), u32> {
+        let mut groups: std::collections::HashMap<(String, String, u32, u32), u32> =
+            std::collections::HashMap::new();
+        for index in &self.indexes {
+            for m in &index.modules {
+                for d in &m.defs {
+                    let key = (
+                        m.name.clone(),
+                        d.name.clone(),
+                        u32::from(d.range.start()),
+                        u32::from(d.range.end()),
+                    );
+                    let seen = groups.entry(key).or_insert(0);
+                    *seen = (*seen).max(d.arity);
+                }
+            }
+        }
+        let mut out = std::collections::HashMap::new();
+        for index in &self.indexes {
+            for m in &index.modules {
+                for d in &m.defs {
+                    let key = (
+                        m.name.clone(),
+                        d.name.clone(),
+                        u32::from(d.range.start()),
+                        u32::from(d.range.end()),
+                    );
+                    if let Some(top) = groups.get(&key) {
+                        out.insert((m.name.clone(), d.name.clone(), d.arity), *top);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     pub fn file_of(&self, module: &str, name: &str, arity: u32) -> Option<usize> {
         self.defines
             .get(module)
@@ -1503,7 +1562,11 @@ impl<'a> Resolver<'a> {
         let imports = self.pre.imports.get(i);
         for module in candidate_modules(caller, site, imports) {
             if self.pre.defines(&module, &site.name, site.arity) {
-                return Some((module, site.name.clone(), site.arity));
+                let written = self
+                    .pre
+                    .written_arity(&module, &site.name, site.arity)
+                    .unwrap_or(site.arity);
+                return Some((module, site.name.clone(), written));
             }
         }
         None
@@ -1556,7 +1619,7 @@ fn qualifier_module(
             return here;
         }
     }
-    AliasTable::from_index(caller).resolve_qualified(qualifier)
+    caller.resolve_qualified_at(call.range, qualifier)
 }
 
 pub fn candidate_modules(
@@ -2411,6 +2474,64 @@ mod tests {
         let found = ReferenceIndex::build(&files).references("W", "run", 1);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].location.file, "lib.ex");
+    }
+
+    #[test]
+    fn a_bare_call_inside_a_defimpl_resolves_to_that_impl() {
+        let src = "defimpl Inspect, for: First do\n  def inspect(v), do: v\nend\n\ndefimpl Inspect, for: Second do\n  defp helper(v), do: v\n  def run(v), do: helper(v)\nend\n";
+        let files = vec![("inspect.ex".to_string(), src.to_string(), tree_of(src))];
+        let tree = &files[0].2;
+        let offset = src.rfind("helper(v)").unwrap() as u32;
+        let site = site_under(tree, offset).expect("a call site");
+        let pre = FileIndexes::build(&files);
+        assert_eq!(
+            Resolver::with_indexes(&files, &pre).target(tree, &site),
+            Some(("Inspect.Second".to_string(), "helper".to_string(), 1)),
+            "a bare call resolves to the defimpl it sits in, not the first impl of the protocol"
+        );
+        assert!(
+            Resolver::with_indexes(&files, &pre)
+                .goto(&site, "inspect.ex")
+                .is_some(),
+            "goto-definition finds helper/1 in the second impl"
+        );
+        let refs = ReferenceIndex::build(&files).references("Inspect.Second", "helper", 1);
+        assert_eq!(refs.len(), 1, "the bare call is indexed under its own impl");
+    }
+
+    #[test]
+    fn a_lexically_nested_short_name_resolves_to_the_nested_module() {
+        let src = "defmodule Inner do\n  def f(x), do: x\nend\n\ndefmodule Outer do\n  defmodule Inner do\n    def f, do: 1\n  end\n  def g, do: Inner.f()\nend\n";
+        let at = src.find("Inner.f()").unwrap() as u32 + 6;
+        assert_eq!(
+            target_at(src, at),
+            Some(("Outer.Inner".to_string(), "f".to_string(), 0)),
+            "Inner.f() inside Outer means Outer.Inner.f/0"
+        );
+        let files = vec![("outer.ex".to_string(), src.to_string(), tree_of(src))];
+        let refs = ReferenceIndex::build(&files).references("Outer.Inner", "f", 0);
+        assert_eq!(
+            refs.len(),
+            1,
+            "the qualified call is indexed under Outer.Inner"
+        );
+    }
+
+    #[test]
+    fn a_call_below_a_defaulted_arity_resolves_to_the_written_arity() {
+        let src = "defmodule A do\n  def f(x, y \\\\ 0), do: x\n  def g, do: A.f(1)\nend\n";
+        assert_eq!(
+            target_at(src, nth(src, "f(1)", 0)),
+            Some(("A".to_string(), "f".to_string(), 2)),
+            "A.f/1 is the defaulted f/2 as written"
+        );
+        let files = vec![("a.ex".to_string(), src.to_string(), tree_of(src))];
+        let refs = ReferenceIndex::build(&files).references("A", "f", 2);
+        assert_eq!(
+            refs.len(),
+            1,
+            "references from the f/2 head include the f/1 call"
+        );
     }
 
     #[test]
