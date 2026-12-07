@@ -38,23 +38,23 @@ cd "$(dirname "$0")/.." || exit 2
 # reference to an unset corpus variable aborts the whole gate, and that has now
 # happened on two different steps; a third would have been a red gate for
 # everyone running without a corpus. The scripts themselves skip with a notice.
-# The default population is the public corpus fetched by
-# `scripts/fetch_public_corpus.sh`; each clone is a `<org>/<repo>` directory.
-# A caller can override it with BESTOWEN_CORPUS, but no private root is listed
-# here, so the gate never silently measures a private workspace.
-PUBLIC_CORPUS="${BESTOWEN_PUBLIC_CORPUS:-$HOME/<public_corpus>}"
+PUBLIC_CORPUS="${BESTOWEN_PUBLIC_CORPUS:-}"
 PUBLIC_ROOTS=()
 _roots=""
-for _repo in "$PUBLIC_CORPUS"/*/*; do
-  [ -d "$_repo" ] || continue
-  PUBLIC_ROOTS+=("$_repo")
-  _roots="${_roots:+$_roots:}$_repo"
-done
-if [ -z "$_roots" ]; then
-  echo "  (public corpus: no roots under $PUBLIC_CORPUS; fetch with scripts/fetch_public_corpus.sh -- corpus steps will skip)"
+if [ -n "$PUBLIC_CORPUS" ]; then
+  for _repo in "$PUBLIC_CORPUS"/*/*; do
+    [ -d "$_repo" ] || continue
+    PUBLIC_ROOTS+=("$_repo")
+    _roots="${_roots:+$_roots:}$_repo"
+  done
+fi
+if [ -z "$PUBLIC_CORPUS" ]; then
+  echo "  (public corpus: BESTOWEN_PUBLIC_CORPUS unset -- skipping; fetch with BESTOWEN_PUBLIC_CORPUS=/path/to/public_corpus scripts/fetch_public_corpus.sh)"
+elif [ -z "$_roots" ]; then
+  echo "  (public corpus: no roots under $PUBLIC_CORPUS; fetch with BESTOWEN_PUBLIC_CORPUS=$PUBLIC_CORPUS scripts/fetch_public_corpus.sh -- corpus steps will skip)"
 fi
 BESTOWEN_CORPUS="${BESTOWEN_CORPUS:-$_roots}"
-echo "  corpus roots: $(printf '%s' "$BESTOWEN_CORPUS" | tr ':' '\n' | grep -c .) roots"
+echo "  corpus roots: $(printf '%s' "$BESTOWEN_CORPUS" | tr ':' '\n' | rg -c . || echo 0) roots"
 printf '%s' "$BESTOWEN_CORPUS" | tr ':' '\n' | sed '/^$/d;s|^|    |'
 [ -n "${BESTOWEN_EBIN:-}" ] || echo "  (BESTOWEN_EBIN unset: the parse sweep and the four sites steps will skip)"
 [ -n "${BESTOWEN_SITES:-}" ] || echo "  (BESTOWEN_SITES unset: references, definition and hover will skip)"
@@ -85,6 +85,7 @@ step "test (committed fixture)" env -u BESTOWEN_CORPUS cargo test --locked
 # effect -- and a checker that skips when its binary is missing would then be a
 # green step comparing nothing.
 step "build (for the checkers)" cargo build --release --bin bestowen-cli --bin bestowen
+step "package"              cargo package --allow-dirty
 
 # The collector walk over every root, with each root's file count printed
 # beside its name. The walk is the one rule both binaries carry, so a root

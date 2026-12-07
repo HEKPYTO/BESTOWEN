@@ -424,6 +424,10 @@ impl Refusal {
 }
 
 fn main() {
+    if matches!(std::env::args().nth(1).as_deref(), Some("--version" | "-V")) {
+        println!("bestowen {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     let (conn, io_threads) = Connection::stdio();
     let capabilities = json!({
         "textDocumentSync": {"openClose": true, "change": 1, "save": {"includeText": false}},

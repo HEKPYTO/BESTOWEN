@@ -20,6 +20,7 @@ USAGE:
     bestowen-cli references <dir> <file>:<line>:<char> [--json]
     bestowen-cli sites <dir>
     bestowen-cli --help
+    bestowen-cli --version
 
 COMMANDS:
     parse <file>    Parse one file and print its syntax tree.
@@ -66,6 +67,10 @@ fn run(args: &[String]) -> Result<ExitCode, std::string::String> {
     match command.as_str() {
         "--help" | "-h" | "help" => {
             print!("{USAGE}");
+            Ok(ExitCode::SUCCESS)
+        }
+        "--version" | "-V" => {
+            println!("bestowen-cli {}", env!("CARGO_PKG_VERSION"));
             Ok(ExitCode::SUCCESS)
         }
         "parse" => parse_command(&args[1..]),

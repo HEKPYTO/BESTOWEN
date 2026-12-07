@@ -15,11 +15,19 @@ Bestowen is a semantic engine for Elixir written in Rust. It answers definitions
 
 ## Measurements
 
-Release candidate. Nothing is tagged or published; main is on the remote. The figures below passed on the release host. Memory is measured for the 1,004-file LSP load. Corpus reference agreement is 100 of 100 probe sets on the recorded elixir-ls oracle, with declaration and typespec hits filtered because the oracle returns them despite `includeDeclaration: false`.
+The figures below passed on the release host. Memory is measured for the 1,004-file LSP load. Corpus reference agreement is 100 of 100 probe sets on the recorded elixir-ls oracle, with declaration and typespec hits filtered because the oracle returns them despite `includeDeclaration: false`.
 
 ## Quick start
 
-From a Bestowen checkout:
+Install from a Bestowen checkout:
+
+```sh
+cargo install --path .
+bestowen --version
+bestowen-cli --version
+```
+
+This installs the `bestowen` and `bestowen-cli` binaries into your Cargo bin directory. From a checkout you can also build without installing:
 
 ```sh
 cargo build --release
@@ -71,8 +79,8 @@ The expert comparison uses 97 fair elixir-ls probes and 99 fair livebook probes.
 
 ## Packaging
 
-- `cargo package` builds and verifies a standalone tarball: 24 files, 404.0 KiB (86.7 KiB compressed). Release host. Load and cache state not recorded. Evidence from the package build.
-- `repository` and `homepage` point at the remote. `bestowen` is available on crates.io. Publication needs owner approval.
+- `cargo package` builds and verifies a standalone tarball: 24 files, 415.7 KiB (88.8 KiB compressed). Release host. Load and cache state not recorded. Evidence from the package build.
+
 - 
 
 ## Scope
@@ -93,17 +101,17 @@ scripts/ci.sh
 
 ## Documentation
 
-| Document | Contents |
-|---|---|
-| `src/README.md` | Library layers, derived indexes and resolution rules |
-| `src/bin/README.md` | The language server and the batch CLI |
-| `src/syntax/README.md` | Lexer, parser, losslessness and positions |
-| `scripts/README.md` | Verification scripts and their gates |
-| `tests/README.md` | Integration tests |
-| `tests/differential/README.md` | Recorded fixture oracle and comparison |
-| `examples/README.md` | Probe generation for published figures |
-| `fuzz/README.md` | Parser fuzz target and corpus |
-| `LICENSE` | Apache-2.0 license text |
+| Document | Contents | In crate package |
+|---|---|---|
+| `src/README.md` | Library layers, derived indexes and resolution rules | yes |
+| `src/bin/README.md` | The language server and the batch CLI | yes |
+| `src/syntax/README.md` | Lexer, parser, losslessness and positions | yes |
+| `scripts/README.md` | Verification scripts and their gates | no, repo only |
+| `tests/README.md` | Integration tests | no, repo only |
+| `tests/differential/README.md` | Recorded fixture oracle and comparison | no, repo only |
+| `examples/README.md` | Probe generation for published figures | yes |
+| `fuzz/README.md` | Parser fuzz target and corpus | no, repo only |
+| `LICENSE` | Apache-2.0 license text | yes |
 
 Design notes, release notes and the evidence set are local only. They are not part of this repository.
 

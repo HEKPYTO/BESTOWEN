@@ -153,11 +153,17 @@ def main() -> int:
             print("  this script takes one directory to walk; extra arguments ignored")
             roots = roots[:1]
     else:
-        dest = pathlib.Path(os.environ.get(
-            "BESTOWEN_PUBLIC_CORPUS",
-            pathlib.Path.home() / "<public_corpus>"))
+        corpus_env = os.environ.get("BESTOWEN_PUBLIC_CORPUS", "")
+        if not corpus_env:
+            print("  BESTOWEN_PUBLIC_CORPUS unset; skipping rather than comparing nothing")
+            print("  fetch with: BESTOWEN_PUBLIC_CORPUS=/path/to/public_corpus "
+                  "scripts/fetch_public_corpus.sh")
+            return 0
+        dest = pathlib.Path(corpus_env)
         if not dest.is_dir():
             print(f"  no corpus at {dest}; skipping rather than comparing nothing")
+            print("  fetch with: BESTOWEN_PUBLIC_CORPUS=" + str(dest) +
+                  " scripts/fetch_public_corpus.sh")
             return 0
         roots = [str(p) for p in sorted(dest.glob("*/*")) if p.is_dir()]
         walk_root = str(dest)

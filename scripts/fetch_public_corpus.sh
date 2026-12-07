@@ -18,7 +18,14 @@
 
 set -uo pipefail
 
-DEST="${BESTOWEN_PUBLIC_CORPUS:-$HOME/<public_corpus>}"
+DEST="${BESTOWEN_PUBLIC_CORPUS:-}"
+need_dest() {
+  if [ -z "$DEST" ]; then
+    echo "  BESTOWEN_PUBLIC_CORPUS is unset; set it to the clone destination, then re-run:" >&2
+    echo "    BESTOWEN_PUBLIC_CORPUS=/path/to/public_corpus scripts/fetch_public_corpus.sh" >&2
+    exit 2
+  fi
+}
 
 # org/repo -- real projects with production deployments behind them.
 REPOS=(
@@ -68,8 +75,9 @@ check() {
 
 case "${1:-}" in
   --list) list; exit 0 ;;
-  --check) check; exit $? ;;
+  --check) need_dest; check; exit $? ;;
 esac
+need_dest
 
 mkdir -p "$DEST" || exit 2
 for r in "${REPOS[@]}"; do
