@@ -9,10 +9,14 @@ Duration mode (either --clients or --duration given; the other defaults to
 over the same opened corpus. Each pair continuously toggles a real didChange
 edit on the probe file and runs Q query rounds until the deadline, then does
 the rename-and-restart proof. Per-client and aggregate p50/p95, RSS growth
-against the bound, crashes, empty answers and restarts are printed and, with
---json, written as JSON. Any crash, timeout, empty answer or RSS breach sets
-the shared stop flag (fail-fast) and exits 1. With neither flag the original
-single-client cycle semantics below are unchanged.
+against the bound, periodic RSS samples (--sample-seconds) with a
+least-squares slope in MiB/hour, crashes, empty answers and restarts are
+printed and, with --json, written as JSON. --max-rss-mib bounds sampled
+peak RSS and --max-leak-mib-per-hour bounds the slope. Any crash, timeout,
+empty answer or RSS breach (growth, peak or slope) sets the shared stop
+flag (fail-fast) and exits 1. With neither --clients nor --duration (nor a
+RSS bound flag) the original single-client cycle semantics below are
+unchanged.
 
 One server is started and every project source is opened. Each cycle sends a
 real didChange edit (a trailing comment toggled on the probe file), then Q
@@ -310,9 +314,28 @@ def _latency_stats(samples):
 def _fmt_mib(value):
     return f"{value:.1f}" if value is not None else "unmeasured"
 
+def _rss_slope_mib_per_hour(samples):
+    """Least-squares RSS slope in MiB/hour over periodic samples.
+
+    Each sample is {"t_s": seconds since run start, "rss_mib": MiB}.
+    Returns None with fewer than two samples or zero time spread.
+    """
+    n = len(samples)
+    if 2 > n:
+        return None
+    sx = sum(s["t_s"] for s in samples)
+    sy = sum(s["rss_mib"] for s in samples)
+    sxx = sum(s["t_s"] * s["t_s"] for s in samples)
+    sxy = sum(s["t_s"] * s["rss_mib"] for s in samples)
+    denom = n * sxx - sx * sx
+    if 0 == denom:
+        return None
+    return ((n * sxy - sx * sy) / denom) * 3600.0
+
 
 def _run_duration(root, binary, queries, timeout, max_growth_mib,
-                  clients_n, duration, json_path):
+                  clients_n, duration, json_path, max_rss_mib=None,
+                  max_leak_mib_per_hour=None, sample_seconds=10.0):
     """N threads, each with its own server/client pair, until a deadline."""
     files = sources(root)
     if not files:
@@ -327,7 +350,9 @@ def _run_duration(root, binary, queries, timeout, max_growth_mib,
     print(f"lsp_soak: {root} files={len(files)} binary={binary} "
           f"clients={clients_n} duration={duration:.0f}s "
           f"queries={queries} timeout={timeout:.0f}s")
-    print(f"rss bound: growth at most {max_growth_mib:.0f} MiB per client")
+    print(f"rss bound: growth at most {max_growth_mib:.0f} MiB per client, "
+          f"peak at most {max_rss_mib} MiB, leak slope at most "
+          f"{max_leak_mib_per_hour} MiB/h, sampled every {sample_seconds:.3g}s")
     started = time.monotonic()
     stop = threading.Event()
     clients = []
@@ -359,7 +384,7 @@ def _run_duration(root, binary, queries, timeout, max_growth_mib,
             stats = [{"id": i, "cycles": 0, "queries": 0, "crashes": 0,
                       "empty_answers": 0, "restarts": 0, "error": None,
                       "rss_before_mib": None, "rss_after_mib": None,
-                      "rss_peak_mib": None,
+                      "rss_peak_mib": None, "rss_samples": [],
                       "_latencies": {f: [] for f in FEATURES}}
                      for i in range(clients_n)]
             deadline = time.monotonic() + duration
@@ -368,6 +393,7 @@ def _run_duration(root, binary, queries, timeout, max_growth_mib,
                 st = stats[idx]
                 latencies = st["_latencies"]
                 restarted = None
+                run_start = None
                 try:
                     # Warm up first, like cycle mode: the first query pays
                     # lazy indexing, which must not pollute latencies or
@@ -375,7 +401,36 @@ def _run_duration(root, binary, queries, timeout, max_growth_mib,
                     check_all(client, probe)
                     st["rss_before_mib"] = rss_mib(client.server.proc.pid)
                     st["rss_peak_mib"] = st["rss_before_mib"]
-                    last_rss = 0.0
+                    run_start = time.monotonic()
+                    last_rss = run_start
+
+                    def sample_rss():
+                        rss = rss_mib(client.server.proc.pid)
+                        if rss is None:
+                            return
+                        st["rss_samples"].append(
+                            {"t_s": round(time.monotonic() - run_start, 3),
+                             "rss_mib": rss})
+                        peak = st["rss_peak_mib"]
+                        st["rss_peak_mib"] = rss if peak is None else max(peak, rss)
+                        if max_rss_mib is not None and rss > max_rss_mib:
+                            raise SoakError(
+                                f"rss peak {rss:.1f} MiB exceeds bound "
+                                f"{max_rss_mib:.0f} MiB")
+                        if (st["rss_before_mib"] is not None
+                                and rss - st["rss_before_mib"] > max_growth_mib):
+                            raise SoakError(
+                                f"rss growth {rss - st['rss_before_mib']:.1f} MiB "
+                                f"exceeds bound {max_growth_mib:.0f} MiB")
+
+                    if st["rss_before_mib"] is not None:
+                        st["rss_samples"].append(
+                            {"t_s": 0.0, "rss_mib": st["rss_before_mib"]})
+                        if (max_rss_mib is not None
+                                and st["rss_before_mib"] > max_rss_mib):
+                            raise SoakError(
+                                f"rss peak {st['rss_before_mib']:.1f} MiB "
+                                f"exceeds bound {max_rss_mib:.0f} MiB")
                     def_path = probe["def_path"]
                     while not stop.is_set() and deadline > time.monotonic():
                         current = client.texts[def_path]
@@ -390,18 +445,18 @@ def _run_duration(root, binary, queries, timeout, max_growth_mib,
                         st["cycles"] += 1
                         client.alive()
                         now = time.monotonic()
-                        if now - last_rss >= 1.0:
+                        if now - last_rss >= sample_seconds:
                             last_rss = now
-                            rss = rss_mib(client.server.proc.pid)
-                            if rss is not None:
-                                peak = st["rss_peak_mib"]
-                                st["rss_peak_mib"] = rss if peak is None else max(peak, rss)
-                                if (st["rss_before_mib"] is not None
-                                        and rss - st["rss_before_mib"] > max_growth_mib):
-                                    raise SoakError(
-                                        f"rss growth {rss - st['rss_before_mib']:.1f} MiB "
-                                        f"exceeds bound {max_growth_mib:.0f} MiB")
+                            sample_rss()
                     st["rss_after_mib"] = rss_mib(client.server.proc.pid)
+                    if st["rss_after_mib"] is not None:
+                        final_rss = st["rss_after_mib"]
+                        st["rss_samples"].append(
+                            {"t_s": round(time.monotonic() - run_start, 3),
+                             "rss_mib": final_rss})
+                        peak = st["rss_peak_mib"]
+                        st["rss_peak_mib"] = (final_rss if peak is None
+                                               else max(peak, final_rss))
                     if stop.is_set():
                         return
                     rename_phase(client, probe, disk_texts)
@@ -428,6 +483,13 @@ def _run_duration(root, binary, queries, timeout, max_growth_mib,
                 finally:
                     if st["rss_after_mib"] is None and client.server.proc.poll() is None:
                         st["rss_after_mib"] = rss_mib(client.server.proc.pid)
+                    if (run_start is not None
+                            and st["rss_after_mib"] is not None):
+                        elapsed_t = round(time.monotonic() - run_start, 3)
+                        samples = st["rss_samples"]
+                        if not samples or elapsed_t > samples[-1]["t_s"]:
+                            samples.append({"t_s": elapsed_t,
+                                            "rss_mib": st["rss_after_mib"]})
                     if restarted is not None:
                         restarted.close()
                     if client.server.proc.poll() is None:
@@ -456,6 +518,8 @@ def _run_duration(root, binary, queries, timeout, max_growth_mib,
         row = {k: v for k, v in st.items() if k != "_latencies"}
         row["rss_growth_mib"] = after - before if before is not None and after is not None else None
         row["rss_peak_growth_mib"] = peak - before if before is not None and peak is not None else None
+        slope = _rss_slope_mib_per_hour(st["rss_samples"])
+        row["rss_slope_mib_per_hour"] = slope
         row["latencies"] = {f: _latency_stats(st["_latencies"][f]) for f in FEATURES}
         public.append(row)
         if st["error"] or st["empty_answers"] or st["crashes"]:
@@ -463,11 +527,18 @@ def _run_duration(root, binary, queries, timeout, max_growth_mib,
         for growth in (row["rss_growth_mib"], row["rss_peak_growth_mib"]):
             if growth is not None and growth > max_growth_mib:
                 failed = True
+        if peak is not None and max_rss_mib is not None and peak > max_rss_mib:
+            failed = True
+        if (slope is not None and max_leak_mib_per_hour is not None
+                and slope > max_leak_mib_per_hour):
+            failed = True
         print(f"client {st['id']}: cycles={st['cycles']} queries={st['queries']} "
               f"crashes={st['crashes']} empty_answers={st['empty_answers']} "
               f"restarts={st['restarts']} rss_before={_fmt_mib(before)} MiB "
               f"rss_after={_fmt_mib(after)} MiB rss_growth={_fmt_mib(row['rss_growth_mib'])} MiB "
-              f"rss_peak={_fmt_mib(peak)} MiB"
+              f"rss_peak={_fmt_mib(peak)} MiB "
+              f"rss_slope={_fmt_mib(slope) if slope is None else format(slope, '.2f')} MiB/h "
+              f"rss_samples={len(st['rss_samples'])}"
               + (f" error={st['error']}" if st["error"] else ""))
         for feature in FEATURES:
             s = row["latencies"][feature]
@@ -508,6 +579,9 @@ def _run_duration(root, binary, queries, timeout, max_growth_mib,
             "queries_per_cycle": queries,
             "timeout_seconds": timeout,
             "rss_bound_mib_per_client": max_growth_mib,
+            "max_rss_mib": max_rss_mib,
+            "max_leak_mib_per_hour": max_leak_mib_per_hour,
+            "sample_seconds": sample_seconds,
             "probe": ({"name": probe["name"]} if probe else None),
             "clients": public,
             "aggregate": aggregate,
@@ -523,12 +597,15 @@ def _run_duration(root, binary, queries, timeout, max_growth_mib,
 
 
 def run(root, binary, cycles, queries, timeout, max_growth_mib,
-        clients=1, duration=None, json_path=None):
+        clients=1, duration=None, json_path=None, max_rss_mib=None,
+        max_leak_mib_per_hour=None, sample_seconds=10.0):
     if duration is not None or clients != 1:
         return _run_duration(root, binary, queries, timeout, max_growth_mib,
                              clients,
                              duration if duration is not None else DEFAULT_DURATION_SECONDS,
-                             json_path)
+                             json_path, max_rss_mib=max_rss_mib,
+                             max_leak_mib_per_hour=max_leak_mib_per_hour,
+                             sample_seconds=sample_seconds)
     files = sources(root)
     if not files:
         print(f"lsp_soak: no Elixir sources under {root}", file=sys.stderr)
@@ -623,6 +700,7 @@ mode = os.environ.get("SOAK_FAKE_MODE", "ok")
 stream_in = sys.stdin.buffer
 stream_out = sys.stdout.buffer
 refs = 0
+retained = []
 symbol_by_uri = {}
 
 def send(obj):
@@ -668,6 +746,9 @@ while True:
         refs += 1
         if mode == "die":
             os._exit(3)
+        if mode == "grow":
+            retained.append(bytearray(1024 * 1024))
+            time.sleep(0.05)
         result = [] if (mode == "empty" and refs > 1) else [location]
     elif method == "textDocument/definition":
         result = location
@@ -696,6 +777,14 @@ def _selftest():
     import tempfile
 
     failures = []
+    linear = [{"t_s": float(t), "rss_mib": 100.0 + t} for t in (0, 10, 20)]
+    if _rss_slope_mib_per_hour(linear) != 3600.0:
+        failures.append("least-squares slope of 1 MiB per 10s is not 3600 MiB/h")
+    if _rss_slope_mib_per_hour(linear[:1]) is not None:
+        failures.append("slope with one sample is not None")
+    flat = [{"t_s": 5.0, "rss_mib": 100.0}, {"t_s": 5.0, "rss_mib": 110.0}]
+    if _rss_slope_mib_per_hour(flat) is not None:
+        failures.append("slope with zero time spread is not None")
     with tempfile.TemporaryDirectory() as tmp:
         base = pathlib.Path(tmp)
         fake = base / "fake_lsp.py"
@@ -765,6 +854,38 @@ def _selftest():
                 failures.append(f"multi-client JSON wrong: {str(data)[:160]}")
         except Exception as exc:
             failures.append(f"multi-client JSON unreadable: {exc}")
+        out = run_fake("ok", extra=["--clients", "2", "--duration", "3",
+                                    "--sample-seconds", "1",
+                                    "--max-rss-mib", "4096",
+                                    "--max-leak-mib-per-hour", "100000000",
+                                    "--json", str(json_path)])
+        if out.returncode != 0:
+            failures.append(f"sampled fake exited {out.returncode}: "
+                            f"{(out.stderr or out.stdout).strip()[:160]}")
+        try:
+            sampled = json.loads(json_path.read_text())
+            if sampled.get("max_rss_mib") != 4096 \
+                    or sampled.get("sample_seconds") != 1 \
+                    or any(2 > len(r["rss_samples"]) for r in sampled["clients"]) \
+                    or any(r["rss_slope_mib_per_hour"] is None
+                           for r in sampled["clients"]):
+                failures.append(f"sampled JSON wrong: {str(sampled)[:160]}")
+        except Exception as exc:
+            failures.append(f"sampled JSON unreadable: {exc}")
+        out = run_fake("ok", extra=["--clients", "1", "--duration", "2",
+                                    "--sample-seconds", "1",
+                                    "--max-rss-mib", "1"])
+        if out.returncode != 1 or "rss peak" not in (out.stdout + out.stderr):
+            failures.append(f"peak-bound fake exited {out.returncode}, expected 1 "
+                            f"naming rss peak: {out.stdout.strip()[:160]}")
+        out = run_fake("grow", extra=["--clients", "1", "--duration", "3",
+                                      "--sample-seconds", "0.5",
+                                      "--max-rss-mib", "100000",
+                                      "--max-rss-growth-mib", "100000",
+                                      "--max-leak-mib-per-hour", "1000"])
+        if out.returncode != 1 or "rss_slope" not in out.stdout:
+            failures.append(f"leak-slope fake exited {out.returncode}, expected 1 "
+                            f"with rss_slope: {out.stdout.strip()[:160]}")
         out = run_fake("ok", extra=["--duration", "2"])
         if out.returncode != 0 or "clients=2" not in out.stdout:
             failures.append("duration-only fake did not default to 2 clients")
@@ -801,6 +922,16 @@ def main():
                         help="per-request timeout in seconds (default 30)")
     parser.add_argument("--max-rss-growth-mib", type=float, default=64.0,
                         help="fail when server RSS grows past this (default 64 MiB)")
+    parser.add_argument("--max-rss-mib", type=float, default=argparse.SUPPRESS,
+                        help="duration mode: fail when sampled peak server RSS "
+                             "passes this MiB bound (no peak bound when omitted)")
+    parser.add_argument("--max-leak-mib-per-hour", type=float,
+                        default=argparse.SUPPRESS,
+                        help="duration mode: fail when the least-squares RSS "
+                             "slope passes this MiB/hour bound")
+    parser.add_argument("--sample-seconds", type=float, default=argparse.SUPPRESS,
+                        help="duration mode: periodic RSS sample interval in "
+                             "seconds (default 10)")
     parser.add_argument("--selftest", action="store_true",
                         help="run the fake-server selftest on a tiny fixture")
     args = parser.parse_args()
@@ -811,12 +942,18 @@ def main():
         return 2
     clients_set = hasattr(args, "clients")
     duration_set = hasattr(args, "duration")
-    if clients_set or duration_set:
+    bounds_set = (hasattr(args, "max_rss_mib")
+                  or hasattr(args, "max_leak_mib_per_hour")
+                  or hasattr(args, "sample_seconds"))
+    if clients_set or duration_set or bounds_set:
         clients = args.clients if clients_set else DEFAULT_CLIENTS
         duration = args.duration if duration_set else DEFAULT_DURATION_SECONDS
     else:
         clients = 1
         duration = None
+    max_rss_mib = getattr(args, "max_rss_mib", None)
+    max_leak = getattr(args, "max_leak_mib_per_hour", None)
+    sample_seconds = getattr(args, "sample_seconds", 10.0)
     json_path = getattr(args, "json", None)
     if 1 > clients or (duration is not None and 0 >= duration):
         print("lsp_soak: clients and duration must be positive",
@@ -825,6 +962,12 @@ def main():
     if not (args.cycles >= 1 and args.queries >= 1 and args.timeout > 0):
         print("lsp_soak: cycles, queries and timeout must be positive",
               file=sys.stderr)
+        return 2
+    if ((max_rss_mib is not None and 0 >= max_rss_mib)
+            or (max_leak is not None and 0 > max_leak)
+            or 0 >= sample_seconds):
+        print("lsp_soak: rss bounds must be positive and leak bound "
+              "non-negative", file=sys.stderr)
         return 2
     root = pathlib.Path(args.corpus)
     if not root.is_dir():
@@ -842,7 +985,9 @@ def main():
         return 2
     return run(root.resolve(), args.binary, args.cycles, args.queries,
                args.timeout, args.max_rss_growth_mib,
-               clients=clients, duration=duration, json_path=json_path)
+               clients=clients, duration=duration, json_path=json_path,
+               max_rss_mib=max_rss_mib, max_leak_mib_per_hour=max_leak,
+               sample_seconds=sample_seconds)
 
 
 if __name__ == "__main__":
