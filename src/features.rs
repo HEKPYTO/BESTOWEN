@@ -1797,8 +1797,11 @@ pub fn candidate_modules(
     if let Some(here) = crate::semantics::nearest_module_of(call.range, caller) {
         out.push(here.clone());
         for edge in imports.map(|g| g.imports_of(&here)).unwrap_or_default() {
-            if edge.is_binding()
-                && edge.allows(&call.name, call.arity)
+            // Require alone does not bind bare calls; only Import and Use do.
+            if matches!(
+                edge.kind,
+                crate::semantics::DirectiveKind::Import | crate::semantics::DirectiveKind::Use
+            ) && edge.allows(&call.name, call.arity)
                 && !out.contains(&edge.target)
             {
                 out.push(edge.target.clone());
@@ -3141,6 +3144,83 @@ mod tests {
         let files = vec![("a.ex".to_string(), src.to_string(), tree_of(src))];
         let site = call_sites(&tree_of(src), Some("here"), Some(1)).remove(0);
         assert_eq!(goto_definition(&files, &site, "a.ex"), None);
+    }
+
+    #[test]
+    fn a_bare_call_through_require_does_not_resolve_but_the_qualified_call_does() {
+        let lib = "defmodule Target do\n  def field(q, x), do: {q, x}\nend\n";
+        let caller = "defmodule Caller do\n  require Target\n  def go(q, x), do: field(q, x)\n  def qualified(q, x), do: Target.field(q, x)\nend\n";
+        let files = vec![
+            ("lib.ex".to_string(), lib.to_string(), tree_of(lib)),
+            ("caller.ex".to_string(), caller.to_string(), tree_of(caller)),
+        ];
+        let bare = call_sites(&tree_of(caller), Some("field"), Some(2))
+            .into_iter()
+            .find(|s| s.qualifier.is_none())
+            .expect("a bare field call site");
+        let qualified = call_sites(&tree_of(caller), Some("field"), Some(2))
+            .into_iter()
+            .find(|s| s.qualifier.as_deref() == Some("Target"))
+            .expect("a qualified field call site");
+        assert_eq!(
+            goto_definition(&files, &bare, "caller.ex"),
+            None,
+            "require alone does not bind bare calls"
+        );
+        let found = goto_definition(&files, &qualified, "caller.ex").expect("no definition");
+        assert_eq!(found.module, "Target");
+        let refs = ReferenceIndex::build(&files).references("Target", "field", 2);
+        assert_eq!(
+            refs.len(),
+            1,
+            "definition and references agree: only the qualified site is a reference"
+        );
+        assert_eq!(refs[0].location.file, "caller.ex");
+    }
+
+    #[test]
+    fn import_and_use_still_bind_bare_calls() {
+        let lib = "defmodule Target do\n  def field(q, x), do: {q, x}\nend\n";
+        for directive in ["import Target", "use Target"] {
+            let caller = format!(
+                "defmodule Caller do\n  {directive}\n  def go(q, x), do: field(q, x)\nend\n"
+            );
+            let files = vec![
+                ("lib.ex".to_string(), lib.to_string(), tree_of(lib)),
+                ("caller.ex".to_string(), caller.clone(), tree_of(&caller)),
+            ];
+            let site = call_sites(&tree_of(&caller), Some("field"), Some(2)).remove(0);
+            let found = goto_definition(&files, &site, "caller.ex")
+                .unwrap_or_else(|| panic!("{directive} must bind the bare call"));
+            assert_eq!(found.module, "Target", "{directive}");
+            let refs = ReferenceIndex::build(&files).references("Target", "field", 2);
+            assert_eq!(refs.len(), 1, "{directive}: one reference");
+            assert_eq!(refs[0].location.file, "caller.ex");
+        }
+    }
+
+    #[test]
+    fn a_require_as_call_agrees_between_definition_and_references() {
+        let lib = "defmodule Lib.Utils do\n  def validate_in(a, b, c, d), do: :ok\nend\n";
+        let caller = "defmodule Caller do\n  require Lib.Utils, as: Utils\n  def go(a, b, c, d), do: Utils.validate_in(a, b, c, d)\nend\n";
+        let files = vec![
+            ("utils.ex".to_string(), lib.to_string(), tree_of(lib)),
+            ("caller.ex".to_string(), caller.to_string(), tree_of(caller)),
+        ];
+        let site = call_sites(&tree_of(caller), Some("validate_in"), Some(4)).remove(0);
+        assert_eq!(site.qualifier.as_deref(), Some("Utils"));
+        let found = goto_definition(&files, &site, "caller.ex").expect("no definition");
+        assert_eq!(found.module, "Lib.Utils");
+        assert_eq!(found.location.file, "utils.ex");
+        let refs = ReferenceIndex::build(&files).references("Lib.Utils", "validate_in", 4);
+        assert_eq!(refs.len(), 1, "the require-as call site is a reference");
+        assert_eq!(refs[0].location.file, "caller.ex");
+        let pre = FileIndexes::build(&files);
+        let target = Resolver::with_indexes(&files, &pre).target(&files[1].2, &site);
+        assert_eq!(
+            target,
+            Some(("Lib.Utils".to_string(), "validate_in".to_string(), 4))
+        );
     }
 
     #[test]

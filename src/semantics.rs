@@ -756,8 +756,10 @@ impl AliasTable {
         let entries = index
             .directives
             .iter()
-            .filter(|d| d.kind == DirectiveKind::Alias)
-            .map(|d| {
+            .filter_map(|d| {
+                if !matches!(d.kind, DirectiveKind::Alias | DirectiveKind::Require) {
+                    return None;
+                }
                 let target = match d.target.strip_prefix("__MODULE__.") {
                     Some(rest) => match nearest_module_of(d.range, index) {
                         Some(module) => format!("{module}.{rest}"),
@@ -765,13 +767,19 @@ impl AliasTable {
                     },
                     None => d.target.clone(),
                 };
-                let short = alias_short_name(d)
-                    .unwrap_or_else(|| target.rsplit('.').next().unwrap_or_default().to_string());
-                AliasEntry {
+                let short = match d.kind {
+                    DirectiveKind::Alias => alias_short_name(d).unwrap_or_else(|| {
+                        target.rsplit('.').next().unwrap_or_default().to_string()
+                    }),
+                    // Require binds a short name only with an explicit as:.
+                    DirectiveKind::Require => alias_short_name(d)?,
+                    _ => return None,
+                };
+                Some(AliasEntry {
                     target,
                     short,
                     line: d.line,
-                }
+                })
             })
             .collect();
         Self { entries }
@@ -912,7 +920,9 @@ impl ModuleIndex {
             if candidate == enclosing || enclosing.starts_with(&format!("{candidate}.")) {
                 continue;
             }
-            if self.declares(&candidate) {
+            // Only a syntactically nested descendant is in scope by its
+            // short name here; a dotted top-level name must not capture it.
+            if self.modules.iter().any(|m| m.name == candidate && m.nested) {
                 return candidate;
             }
         }
@@ -1507,6 +1517,30 @@ mod tests {
     }
 
     #[test]
+    fn a_dotted_descendant_does_not_capture_a_top_level_name() {
+        let src = "defmodule Zoo do\n  def go, do: Application.stop(:zoo)\nend\n\ndefmodule Zoo.Application do\n  def start(_type, _args), do: :ok\nend\n";
+        let index = index_of(src);
+        let at = src.find("Application.stop").unwrap() as u32;
+        assert_eq!(
+            index.resolve_qualified_at(TextRange::empty(at.into()), "Application"),
+            "Application",
+            "Zoo.Application was written dotted at top level, so Application stays top-level"
+        );
+    }
+
+    #[test]
+    fn a_syntactically_nested_descendant_is_still_captured_from_its_parent() {
+        let src = "defmodule Outer do\n  def go, do: Inner.run(1)\n  defmodule Inner do\n    def run(x), do: x\n  end\nend\n";
+        let index = index_of(src);
+        let at = src.find("Inner.run").unwrap() as u32;
+        assert_eq!(
+            index.resolve_qualified_at(TextRange::empty(at.into()), "Inner"),
+            "Outer.Inner",
+            "Inner is a defmodule inside Outer, so its short name is in scope in Outer"
+        );
+    }
+
+    #[test]
     fn doc_above_a_definition_is_attached() {
         let src = "defmodule A do\n  @doc \"adds two\"\n  def add(a, b), do: a + b\nend\n";
         let index = index_of(src);
@@ -1644,6 +1678,44 @@ mod tests {
         assert_eq!(table.entries[0].short, "Baz");
         assert_eq!(table.resolve("Baz"), Resolution::Resolved("Foo.Bar".into()));
         assert_eq!(table.resolve("Bar"), Resolution::Resolved("Bar".into()));
+    }
+
+    #[test]
+    fn require_with_as_binds_the_short_name() {
+        let src = "defmodule Caller do\n  require Lib.Utils, as: Utils\n  def go(a, b, c, d), do: Utils.validate_in(a, b, c, d)\nend\n";
+        let table = aliases(src);
+        assert_eq!(
+            table.binding("Utils").map(|e| e.target.as_str()),
+            Some("Lib.Utils"),
+            "require with as: is an alias for qualified calls"
+        );
+        assert_eq!(
+            table.resolve_qualified("Utils.validate_in"),
+            "Lib.Utils.validate_in"
+        );
+        let index = index_of(src);
+        let at = src.find("Utils.validate_in").unwrap() as u32;
+        assert_eq!(
+            index.resolve_qualified_at(TextRange::empty(at.into()), "Utils"),
+            "Lib.Utils"
+        );
+    }
+
+    #[test]
+    fn require_without_as_creates_no_short_alias() {
+        let table = aliases("defmodule A do\n  require Lib.Utils\nend\n");
+        assert!(
+            table.binding("Utils").is_none(),
+            "require without as: creates no short alias"
+        );
+        assert_eq!(
+            table.resolve_qualified("Utils.validate_in"),
+            "Utils.validate_in"
+        );
+        assert_eq!(
+            table.resolve_qualified("Lib.Utils.validate_in"),
+            "Lib.Utils.validate_in"
+        );
     }
 
     #[test]

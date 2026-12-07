@@ -94,6 +94,7 @@ class Facts:
         self.has_defexception = False
         self.dynamic_def = False
         self.protocol = False
+        self.nested = False
 
 
 def _balance(text):
@@ -283,6 +284,8 @@ def _open_block(scope, match, stack, path, ln):
     if "." not in mod_name and parent:
         mod_name = f"{parent}.{mod_name}"
     f = scope.blocks.setdefault(mod_name, Facts(mod_name))
+    if parent:
+        f.nested = True
     scope.modules[mod_name] = f
     if bkind == "defprotocol":
         f.protocol = True
@@ -376,10 +379,13 @@ def resolve_qualifier(scope, path, line, qualifier, aliases, name=None,
     # lexical candidate only stands for the qualifier when it textually
     # defines the called name at this arity -- the nested-fixture pattern
     # (`PubSub.start_link` inside the test module that defines PubSub).
+    # The candidate must also be syntactically nested: a dotted top-level
+    # name (`Hex.Application`) does not capture `Application` inside `Hex`,
+    # even when it defines the called name.
     for prefix in reversed(scope.lexical.get((path, line), ())):
         candidate = prefix + "." + qualifier
         f = scope.modules.get(candidate)
-        if f is not None and name is not None and (
+        if f is not None and f.nested and name is not None and (
                 _arity_matches(f.defs, name, arity)
                 or _arity_matches(f.quote_defs, name, arity)):
             return candidate
