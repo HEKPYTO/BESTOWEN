@@ -2,6 +2,17 @@
 """Soak one LSP server over a real corpus: many edits, queries, a rename, a restart.
 
     scripts/lsp_soak.py CORPUS [--cycles N] [--queries Q] [--binary PATH]
+    scripts/lsp_soak.py CORPUS --clients N --duration SECONDS [--json PATH]
+
+Duration mode (either --clients or --duration given; the other defaults to
+2 clients / 60 seconds) spawns N independent server/client pairs in threads
+over the same opened corpus. Each pair continuously toggles a real didChange
+edit on the probe file and runs Q query rounds until the deadline, then does
+the rename-and-restart proof. Per-client and aggregate p50/p95, RSS growth
+against the bound, crashes, empty answers and restarts are printed and, with
+--json, written as JSON. Any crash, timeout, empty answer or RSS breach sets
+the shared stop flag (fail-fast) and exits 1. With neither flag the original
+single-client cycle semantics below are unchanged.
 
 One server is started and every project source is opened. Each cycle sends a
 real didChange edit (a trailing comment toggled on the probe file), then Q
@@ -24,6 +35,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -33,6 +45,8 @@ MARKER = "# bestowen-soak cycle\n"
 DEF_RE = re.compile(r"^\s*def\s+([a-z_][a-z0-9_]*[?!]?)\b")
 CALL_RE = re.compile(r"([a-z_][a-z0-9_]*[?!]?)\s*\(")
 FEATURES = ("references", "definition", "hover", "documentSymbol")
+DEFAULT_CLIENTS = 2
+DEFAULT_DURATION_SECONDS = 60.0
 
 
 class SoakError(Exception):
@@ -286,7 +300,235 @@ def rename_phase(client, probe, texts):
     return new, len(touched)
 
 
-def run(root, binary, cycles, queries, timeout, max_growth_mib):
+def _latency_stats(samples):
+    if not samples:
+        return {"n": 0, "p50_ms": None, "p95_ms": None, "max_ms": None}
+    return {"n": len(samples), "p50_ms": percentile(samples, 0.5),
+            "p95_ms": percentile(samples, 0.95), "max_ms": max(samples)}
+
+
+def _fmt_mib(value):
+    return f"{value:.1f}" if value is not None else "unmeasured"
+
+
+def _run_duration(root, binary, queries, timeout, max_growth_mib,
+                  clients_n, duration, json_path):
+    """N threads, each with its own server/client pair, until a deadline."""
+    files = sources(root)
+    if not files:
+        print(f"lsp_soak: no Elixir sources under {root}", file=sys.stderr)
+        return 2
+    disk_texts = {p: p.read_text(errors="replace") for p in files}
+    candidates = find_candidates(disk_texts)
+    if not candidates:
+        print(f"lsp_soak: no def with a cross-file caller under {root}",
+              file=sys.stderr)
+        return 2
+    print(f"lsp_soak: {root} files={len(files)} binary={binary} "
+          f"clients={clients_n} duration={duration:.0f}s "
+          f"queries={queries} timeout={timeout:.0f}s")
+    print(f"rss bound: growth at most {max_growth_mib:.0f} MiB per client")
+    started = time.monotonic()
+    stop = threading.Event()
+    clients = []
+    stats = []
+    probe = None
+    exit_code = 0
+    try:
+        clients = [Client(binary, timeout, root, files)
+                   for _ in range(clients_n)]
+        last_empty = None
+        for candidate in candidates[:25]:
+            try:
+                check_all(clients[0], candidate)
+            except EmptyAnswer as exc:
+                last_empty = exc
+                continue
+            probe = candidate
+            break
+        if probe is None:
+            print(f"lsp_soak: no candidate answered all four features; "
+                  f"last empty: {last_empty}", file=sys.stderr)
+            exit_code = 2
+        else:
+            caller_path, caller_line, _ = probe["caller"]
+            print(f"probe: {probe['name']} def "
+                  f"{probe['def_path'].relative_to(root)}:{probe['def_line'] + 1} "
+                  f"caller {caller_path.relative_to(root)}:{caller_line + 1} "
+                  f"callers={probe['n_callers']}")
+            stats = [{"id": i, "cycles": 0, "queries": 0, "crashes": 0,
+                      "empty_answers": 0, "restarts": 0, "error": None,
+                      "rss_before_mib": None, "rss_after_mib": None,
+                      "rss_peak_mib": None,
+                      "_latencies": {f: [] for f in FEATURES}}
+                     for i in range(clients_n)]
+            deadline = time.monotonic() + duration
+
+            def worker(idx, client):
+                st = stats[idx]
+                latencies = st["_latencies"]
+                restarted = None
+                try:
+                    # Warm up first, like cycle mode: the first query pays
+                    # lazy indexing, which must not pollute latencies or
+                    # inflate RSS growth measured from rss_before.
+                    check_all(client, probe)
+                    st["rss_before_mib"] = rss_mib(client.server.proc.pid)
+                    st["rss_peak_mib"] = st["rss_before_mib"]
+                    last_rss = 0.0
+                    def_path = probe["def_path"]
+                    while not stop.is_set() and deadline > time.monotonic():
+                        current = client.texts[def_path]
+                        toggled = current[:-len(MARKER)] \
+                            if current.endswith(MARKER) else current + MARKER
+                        client.edit(def_path, toggled)
+                        for _round in range(queries):
+                            if stop.is_set():
+                                break
+                            check_all(client, probe, latencies)
+                            st["queries"] += 1
+                        st["cycles"] += 1
+                        client.alive()
+                        now = time.monotonic()
+                        if now - last_rss >= 1.0:
+                            last_rss = now
+                            rss = rss_mib(client.server.proc.pid)
+                            if rss is not None:
+                                peak = st["rss_peak_mib"]
+                                st["rss_peak_mib"] = rss if peak is None else max(peak, rss)
+                                if (st["rss_before_mib"] is not None
+                                        and rss - st["rss_before_mib"] > max_growth_mib):
+                                    raise SoakError(
+                                        f"rss growth {rss - st['rss_before_mib']:.1f} MiB "
+                                        f"exceeds bound {max_growth_mib:.0f} MiB")
+                    st["rss_after_mib"] = rss_mib(client.server.proc.pid)
+                    if stop.is_set():
+                        return
+                    rename_phase(client, probe, disk_texts)
+                    check_all(client, probe)
+                    client.close()
+                    restarted = Client(binary, timeout, root, files)
+                    check_all(restarted, probe)
+                    st["restarts"] += 1
+                    restarted.close()
+                    restarted = None
+                except EmptyAnswer as exc:
+                    st["empty_answers"] += 1
+                    st["error"] = str(exc)
+                    stop.set()
+                except SoakError as exc:
+                    st["error"] = str(exc)
+                    if "exited" in str(exc):
+                        st["crashes"] += 1
+                    stop.set()
+                except Exception as exc:
+                    st["error"] = f"{type(exc).__name__}: {exc}"
+                    st["crashes"] += 1
+                    stop.set()
+                finally:
+                    if st["rss_after_mib"] is None and client.server.proc.poll() is None:
+                        st["rss_after_mib"] = rss_mib(client.server.proc.pid)
+                    if restarted is not None:
+                        restarted.close()
+                    if client.server.proc.poll() is None:
+                        client.server.proc.kill()
+
+            threads = [threading.Thread(target=worker, args=(i, c), daemon=True)
+                       for i, c in enumerate(clients)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+    except SoakError as exc:
+        print(f"soak: FAIL {exc}", file=sys.stderr)
+        exit_code = 1
+    finally:
+        for client in clients:
+            if client.server.proc.poll() is None:
+                client.server.proc.kill()
+    elapsed = time.monotonic() - started
+    public = []
+    failed = exit_code != 0
+    for st in stats:
+        before = st["rss_before_mib"]
+        after = st["rss_after_mib"]
+        peak = st["rss_peak_mib"]
+        row = {k: v for k, v in st.items() if k != "_latencies"}
+        row["rss_growth_mib"] = after - before if before is not None and after is not None else None
+        row["rss_peak_growth_mib"] = peak - before if before is not None and peak is not None else None
+        row["latencies"] = {f: _latency_stats(st["_latencies"][f]) for f in FEATURES}
+        public.append(row)
+        if st["error"] or st["empty_answers"] or st["crashes"]:
+            failed = True
+        for growth in (row["rss_growth_mib"], row["rss_peak_growth_mib"]):
+            if growth is not None and growth > max_growth_mib:
+                failed = True
+        print(f"client {st['id']}: cycles={st['cycles']} queries={st['queries']} "
+              f"crashes={st['crashes']} empty_answers={st['empty_answers']} "
+              f"restarts={st['restarts']} rss_before={_fmt_mib(before)} MiB "
+              f"rss_after={_fmt_mib(after)} MiB rss_growth={_fmt_mib(row['rss_growth_mib'])} MiB "
+              f"rss_peak={_fmt_mib(peak)} MiB"
+              + (f" error={st['error']}" if st["error"] else ""))
+        for feature in FEATURES:
+            s = row["latencies"][feature]
+            if s["n"]:
+                print(f"client {st['id']} {feature}: n={s['n']} "
+                      f"p50 {s['p50_ms']:.2f} ms p95 {s['p95_ms']:.2f} ms "
+                      f"max {s['max_ms']:.2f} ms")
+    pooled = {f: [ms for st in stats for ms in st["_latencies"][f]] for f in FEATURES}
+    aggregate = {
+        "clients": clients_n,
+        "cycles": sum(r["cycles"] for r in public),
+        "queries": sum(r["queries"] for r in public),
+        "crashes": sum(r["crashes"] for r in public),
+        "empty_answers": sum(r["empty_answers"] for r in public),
+        "restarts": sum(r["restarts"] for r in public),
+        "elapsed_seconds": elapsed,
+        "latencies": {f: _latency_stats(pooled[f]) for f in FEATURES},
+    }
+    if stats:
+        print(f"aggregate: clients={clients_n} cycles={aggregate['cycles']} "
+              f"queries={aggregate['queries']} crashes={aggregate['crashes']} "
+              f"empty_answers={aggregate['empty_answers']} restarts={aggregate['restarts']} "
+              f"elapsed={elapsed:.1f}s")
+        for feature in FEATURES:
+            s = aggregate["latencies"][feature]
+            if s["n"]:
+                print(f"aggregate {feature}: n={s['n']} "
+                      f"p50 {s['p50_ms']:.2f} ms p95 {s['p95_ms']:.2f} ms "
+                      f"max {s['max_ms']:.2f} ms")
+    if failed and exit_code == 0:
+        exit_code = 1
+    if json_path:
+        result = {
+            "mode": "duration",
+            "clients_requested": clients_n,
+            "duration_seconds": duration,
+            "elapsed_seconds": elapsed,
+            "queries_per_cycle": queries,
+            "timeout_seconds": timeout,
+            "rss_bound_mib_per_client": max_growth_mib,
+            "probe": ({"name": probe["name"]} if probe else None),
+            "clients": public,
+            "aggregate": aggregate,
+            "pass": exit_code == 0,
+            "exit_code": exit_code,
+        }
+        path = pathlib.Path(json_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(result, indent=2) + "\n")
+        print(f"json: {path}")
+    print("soak: FAIL" if exit_code else "soak: PASS")
+    return exit_code
+
+
+def run(root, binary, cycles, queries, timeout, max_growth_mib,
+        clients=1, duration=None, json_path=None):
+    if duration is not None or clients != 1:
+        return _run_duration(root, binary, queries, timeout, max_growth_mib,
+                             clients,
+                             duration if duration is not None else DEFAULT_DURATION_SECONDS,
+                             json_path)
     files = sources(root)
     if not files:
         print(f"lsp_soak: no Elixir sources under {root}", file=sys.stderr)
@@ -468,12 +710,13 @@ def _selftest():
         (fixture / "lib" / "big.ex").write_text(
             "# soak padding pad pad pad pad pad\n" * 6000)
 
-        def run_fake(mode, timeout="10"):
+        def run_fake(mode, timeout="10", extra=()):
             env = dict(os.environ)
             env["SOAK_FAKE_MODE"] = mode
             return sp.run([sys.executable, str(pathlib.Path(__file__).resolve()),
                            str(fixture), "--binary", str(fake),
-                           "--cycles", "2", "--queries", "1", "--timeout", timeout],
+                           "--cycles", "2", "--queries", "1", "--timeout", timeout,
+                           *extra],
                           capture_output=True, text=True, env=env, timeout=120)
 
         out = run_fake("ok")
@@ -499,11 +742,40 @@ def _selftest():
         if "timeout" not in out.stderr or "sending" not in out.stderr:
             failures.append("hanging fake did not fail on the bounded send: "
                             + out.stderr.strip()[:160])
+        json_path = base / "soak.json"
+        started = time.time()
+        out = run_fake("ok", extra=["--clients", "2", "--duration", "3",
+                                    "--json", str(json_path)])
+        elapsed = time.time() - started
+        if out.returncode != 0:
+            failures.append(f"multi-client fake exited {out.returncode}: "
+                            f"{(out.stderr or out.stdout).strip()[:160]}")
+        if "clients=2" not in out.stdout or "client 0:" not in out.stdout \
+                or "client 1:" not in out.stdout or "soak: PASS" not in out.stdout:
+            failures.append("multi-client fake did not report both clients and PASS")
+        if elapsed > 25:
+            failures.append(f"multi-client fake took {elapsed:.0f}s, expected near 3s duration bound")
+        try:
+            data = json.loads(json_path.read_text())
+            rows = data["clients"]
+            if len(rows) != 2 or data["aggregate"]["crashes"] != 0 \
+                    or data["aggregate"]["empty_answers"] != 0 \
+                    or sum(r["restarts"] for r in rows) != 2 \
+                    or any(0 == r["cycles"] for r in rows):
+                failures.append(f"multi-client JSON wrong: {str(data)[:160]}")
+        except Exception as exc:
+            failures.append(f"multi-client JSON unreadable: {exc}")
+        out = run_fake("ok", extra=["--duration", "2"])
+        if out.returncode != 0 or "clients=2" not in out.stdout:
+            failures.append("duration-only fake did not default to 2 clients")
+        out = run_fake("empty", extra=["--clients", "2", "--duration", "5"])
+        if out.returncode != 1 or "soak: FAIL" not in out.stdout:
+            failures.append(f"empty multi-client fake exited {out.returncode}, expected 1/FAIL")
 
     for failure in failures:
         print(f"selftest: {failure}", file=sys.stderr)
     print(f"selftest: passes a good fake, refuses empty, dying and hanging "
-          f"ones, {len(failures)} failed")
+          f"ones, checks 2-client duration bounds, {len(failures)} failed")
     return 1 if failures else 0
 
 
@@ -515,6 +787,15 @@ def main():
     parser.add_argument("--queries", type=int, default=2,
                         help="query rounds per cycle; each round asks references, "
                              "definition, hover and documentSymbol (default 2)")
+    parser.add_argument("--clients", type=int, default=argparse.SUPPRESS,
+                        help="independent server/client pairs in duration mode; "
+                             "defaults to 2 when --clients or --duration is given, "
+                             "and to the original 1-client cycle mode when neither is given")
+    parser.add_argument("--duration", type=float, default=argparse.SUPPRESS,
+                        help="continuous edit/query seconds per client; defaults to 60 "
+                             "when --clients or --duration is given")
+    parser.add_argument("--json", default=argparse.SUPPRESS,
+                        help="write duration-mode metrics JSON to this path")
     parser.add_argument("--binary", default="target/release/bestowen")
     parser.add_argument("--timeout", type=float, default=30.0,
                         help="per-request timeout in seconds (default 30)")
@@ -527,6 +808,19 @@ def main():
         return _selftest()
     if not args.corpus:
         parser.print_usage(sys.stderr)
+        return 2
+    clients_set = hasattr(args, "clients")
+    duration_set = hasattr(args, "duration")
+    if clients_set or duration_set:
+        clients = args.clients if clients_set else DEFAULT_CLIENTS
+        duration = args.duration if duration_set else DEFAULT_DURATION_SECONDS
+    else:
+        clients = 1
+        duration = None
+    json_path = getattr(args, "json", None)
+    if 1 > clients or (duration is not None and 0 >= duration):
+        print("lsp_soak: clients and duration must be positive",
+              file=sys.stderr)
         return 2
     if not (args.cycles >= 1 and args.queries >= 1 and args.timeout > 0):
         print("lsp_soak: cycles, queries and timeout must be positive",
@@ -547,7 +841,8 @@ def main():
         print(f"lsp_soak: binary not on PATH: {args.binary}", file=sys.stderr)
         return 2
     return run(root.resolve(), args.binary, args.cycles, args.queries,
-               args.timeout, args.max_rss_growth_mib)
+               args.timeout, args.max_rss_growth_mib,
+               clients=clients, duration=duration, json_path=json_path)
 
 
 if __name__ == "__main__":

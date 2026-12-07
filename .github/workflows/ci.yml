@@ -167,6 +167,45 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+  # Short multi-client soak. No corpus fetch and no self-hosted runner: the
+  # fake-server selftest plus a 10-second real-binary run over the committed
+  # differential fixture keep this to a few minutes. The RSS bound is the
+  # soak default: 64 MiB growth per client (--max-rss-growth-mib).
+  soak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install rustup
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Install the pinned toolchain
+        shell: bash
+        run: rustup show active-toolchain
+      - name: Soak selftest (fake server, multi-client bounds)
+        shell: bash
+        run: python3 scripts/lsp_soak.py --selftest
+      - name: Build release binary
+        shell: bash
+        run: cargo build --release --locked --bin bestowen
+      - name: Multi-client soak (2 clients, 10 seconds, committed fixture)
+        shell: bash
+        run: |
+          set -o pipefail
+          python3 scripts/lsp_soak.py tests/differential/fixture --binary target/release/bestowen --clients 2 --duration 10 --json soak.json 2>&1 | tee soak.log
+      - name: Upload soak log and JSON
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: soak
+          path: |
+            soak.log
+            soak.json
+          if-no-files-found: warn
+          retention-days: 30
+
   install:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
