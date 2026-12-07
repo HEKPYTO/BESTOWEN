@@ -2,6 +2,7 @@
 """Check documentSymbol against the declarations written in the source.
 
     scripts/verify_document_symbol.py <corpus-root>
+    scripts/verify_document_symbol.py --selftest
 
 The fourth feature, and the last without a corpus-level check.
 
@@ -29,34 +30,157 @@ DEF = re.compile(r"^\s*def(?:p|macro|macrop|delegate|guard|guardp)?\s+([A-Za-z_]
 MODULE = re.compile(r"^\s*defmodule\s+([A-Z][\w.]*)")
 
 
-TRIPLE = (chr(34) * 3, chr(39) * 3)
+PAIRS = {"(": ")", "[": "]", "{": "}", chr(60): chr(62)}
 
 
-def strip_heredocs(src: str) -> str:
-    """Remove every triple-quoted string or sigil heredoc before counting.
+def strip_strings(src: str) -> str:
+    """Blank every string, charlist and sigil in `src`, keeping newlines.
 
     Generated projects and macros keep real `defmodule`/`def` text inside
-    triple-quoted strings. Those are data, not declarations in the file that
-    holds them; counting them flagged correct files.
+    ~S{...} sigils, heredocs and plain strings. Those are data, not
+    declarations in the file that holds them; counting them flagged correct
+    files. A char scanner, not line matching: an opening delimiter can sit
+    mid-line and a fake declaration at column 0 inside the data. Blanking
+    char-for-char keeps line numbers stable.
     """
     out: list[str] = []
-    open_delim: str | None = None
-    for line in src.splitlines():
-        if open_delim is not None:
-            if line.lstrip().startswith(open_delim):
-                open_delim = None
+    # Frames: ["str", quote, triple, interpolates]
+    #         ["sigil", kind, opener_or_delim, depth, interpolates]
+    #         ["interp", brace_depth]
+    stack: list[list] = []
+    i, n = 0, len(src)
+
+    def blanks(k: int) -> None:
+        out.append("".join("\n" if c == "\n" else " " for c in src[i:i + k]))
+
+    while n > i:
+        ch = src[i]
+        top = stack[-1] if stack else None
+
+        if top is not None and top[0] == "str":
+            _, quote, triple, interp = top
+            if interp and ch == "\\":
+                blanks(2)
+                i += 2
+                continue
+            if interp and src[i:i + 2] == "#{":
+                stack.append(["interp", 0])
+                blanks(2)
+                i += 2
+                continue
+            if triple and src[i:i + 3] == quote * 3:
+                stack.pop()
+                blanks(3)
+                i += 3
+                continue
+            blanks(1)
+            if not triple and ch == quote:
+                stack.pop()
+            i += 1
             continue
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#") or stripped.startswith("\\"):
-            out.append(line)
+
+        if top is not None and top[0] == "sigil":
+            _, skind, delim, _depth, interp = top
+            if interp and ch == "\\":
+                blanks(2)
+                i += 2
+                continue
+            if interp and src[i:i + 2] == "#{":
+                stack.append(["interp", 0])
+                blanks(2)
+                i += 2
+                continue
+            if skind == "pair":
+                if ch == delim:
+                    top[3] += 1
+                elif ch == PAIRS[delim]:
+                    top[3] -= 1
+                    if top[3] == 0:
+                        stack.pop()
+                blanks(1)
+                i += 1
+                continue
+            if skind == "triple":
+                if src[i:i + 3] == delim * 3:
+                    stack.pop()
+                    blanks(3)
+                    i += 3
+                    continue
+                blanks(1)
+                i += 1
+                continue
+            blanks(1)
+            if ch == delim:
+                stack.pop()
+            i += 1
             continue
-        for delim in TRIPLE:
-            if stripped.endswith(delim) and stripped.count(delim) == 1:
-                open_delim = delim
-                break
-        else:
-            out.append(line)
-    return "\n".join(out)
+
+        # Code: top level, or interpolation inside a string or sigil.
+        if ch == "#":
+            j = src.find("\n", i)
+            if j == -1:
+                j = n
+            out.append(src[i:j])
+            i = j
+            continue
+        if ch == "?" and n > i + 1 and src[i + 1] != "\n":
+            # Char literal, or the ? of a predicate name: the next char
+            # does not open a string either way.
+            if top is None:
+                out.append(src[i:i + 2])
+            else:
+                blanks(2)
+            i += 2
+            continue
+        if ch == "~":
+            prev = src[i - 1] if i else " "
+            j = i + 1
+            while n > j and src[j].isalpha():
+                j += 1
+            # prev guards the =~ operator: `x =~ b)` is a match against a
+            # variable, not a sigil named b with a closing-paren delimiter.
+            if (j > i + 1 and n > j and not src[j].isalnum()
+                    and not src[j].isspace() and src[j] != "_"
+                    and prev not in "=~"
+                    and not (prev.isalnum() or prev == "_")):
+                interp = src[i + 1].islower()
+                if src[j:j + 3] in ('"""', "'''"):
+                    stack.append(["sigil", "triple", src[j], 0, interp])
+                    blanks(j - i + 3)
+                    i = j + 3
+                    continue
+                if src[j] in PAIRS:
+                    stack.append(["sigil", "pair", src[j], 1, interp])
+                else:
+                    stack.append(["sigil", "single", src[j], 0, interp])
+                blanks(j - i + 1)
+                i = j + 1
+                continue
+        if ch == '"' or ch == "'":
+            if src[i:i + 3] == ch * 3:
+                stack.append(["str", ch, True, True])
+                blanks(3)
+                i += 3
+            else:
+                stack.append(["str", ch, False, True])
+                blanks(1)
+                i += 1
+            continue
+        if top is not None:
+            # Interpolation body: track braces, blank the rest.
+            if ch == "{":
+                top[1] += 1
+            elif ch == "}":
+                if top[1] == 0:
+                    stack.pop()
+                else:
+                    top[1] -= 1
+            blanks(1)
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def source_expectation(src: str) -> tuple[set[str], set[str]]:
@@ -71,7 +195,7 @@ def source_expectation(src: str) -> tuple[set[str], set[str]]:
     stack: list[tuple[int, str]] = []  # (indent, qualified name)
     quoted: list[int] = []
 
-    for line in strip_heredocs(src).splitlines():
+    for line in strip_strings(src).splitlines():
         # A blank line has an indent of 0, and one of those popped the module
         # scope, so every `defmodule` after the first blank was read as
         # top-level and compared unqualified against a qualified name.
@@ -90,10 +214,15 @@ def source_expectation(src: str) -> tuple[set[str], set[str]]:
 
         m = MODULE.match(line)
         if m:
+            name = m.group(1)
             if re.match(r"\s*\(", line[m.end():]):
-                continue
+                # Dynamic name (`defmodule Module.concat(..., type)`): no
+                # literal module to count, but the engine reports the call
+                # head and nests children under it. Skipping the line left
+                # a nested module bare and flagged form_live.ex.
+                name = name.split(".", 1)[0]
             parent = stack[-1][1] if stack else ""
-            qualified = f"{parent}.{m.group(1)}" if parent else m.group(1)
+            qualified = f"{parent}.{name}" if parent else name
             modules.add(qualified)
             stack.append((indent, qualified))
             continue
@@ -126,7 +255,58 @@ def require_binary(path: str) -> bool:
     return False
 
 
+SELFTEST_SRC = """defmodule Real do
+  def real_fn, do: :ok
+
+  @schema ~S{
+    defmodule Fake do
+      def fake_fn, do: :nope
+    end
+  }
+
+  @doc \"\"\"
+  defmodule HeredocFake do
+    def heredoc_fn, do: :nope
+  end
+  \"\"\"
+
+  @quoted "
+defmodule QuotedFake do
+  def quoted_fn, do: :nope
+end
+"
+
+  @sigil ~s(defmodule SigilFake do
+    def sigil_fn, do: :nope
+  end)
+end
+"""
+
+
+def selftest() -> int:
+    failures = 0
+    modules, functions = source_expectation(SELFTEST_SRC)
+    if modules != {"Real"}:
+        print(f"selftest: modules {sorted(modules)}, expected ['Real']",
+              file=sys.stderr)
+        failures += 1
+    if functions != {"real_fn"}:
+        print(f"selftest: functions {sorted(functions)}, expected ['real_fn']",
+              file=sys.stderr)
+        failures += 1
+    if len(strip_strings(SELFTEST_SRC).splitlines()) != len(
+            SELFTEST_SRC.splitlines()):
+        print("selftest: stripped line count differs; line numbers moved",
+              file=sys.stderr)
+        failures += 1
+    print("selftest: declarations inside a sigil, a heredoc and a quoted "
+          "string are data, not counted")
+    return 1 if failures else 0
+
+
 def main() -> int:
+    if sys.argv[1:2] == ["--selftest"]:
+        return selftest()
     if not require_binary(BIN):
         return 2
     if len(sys.argv) != 2:

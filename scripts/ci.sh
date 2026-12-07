@@ -267,6 +267,9 @@ else
   echo "  (broken-project check: no public corpus roots, skipped -- not checked)"
 fi
 
+step "verify_document_symbol --selftest" \
+  python3 scripts/verify_document_symbol.py --selftest
+
 step "verify_document_symbol" python3 scripts/verify_document_symbol.py \
   "$BESTOWEN_CORPUS"
 
