@@ -2603,6 +2603,63 @@ mod tests {
     }
 
     #[test]
+    fn stream_resource_inside_a_nested_defimpl_resolves_to_top_level_stream() {
+        let stream = "defmodule Stream do\n  def resource(a, b, c), do: {a, b, c}\nend\n";
+        let caller = "defmodule File.Stream do\n  defimpl Enumerable do\n    def reduce(s, acc, fun), do: Stream.resource(s, acc, fun)\n  end\nend\n";
+        let files = vec![
+            ("stream.ex".to_string(), stream.to_string(), tree_of(stream)),
+            (
+                "file_stream.ex".to_string(),
+                caller.to_string(),
+                tree_of(caller),
+            ),
+        ];
+        let index = ReferenceIndex::build(&files);
+        assert_eq!(
+            index.references("Stream", "resource", 3).len(),
+            1,
+            "Stream.resource/3 inside File.Stream.Enumerable is top-level Stream"
+        );
+        assert!(
+            index.references("File.Stream", "resource", 3).is_empty(),
+            "the ancestor File.Stream is not the target of Stream.resource/3"
+        );
+    }
+
+    #[test]
+    fn a_short_name_matching_an_ancestor_module_is_not_that_ancestor() {
+        let nested = "defmodule Stream do\n  def resource(a, b, c), do: {a, b, c}\nend\n\ndefmodule File.Stream do\n  def resource(a, b, c), do: {a, b, c}\n  defmodule Enumerable do\n    def reduce(s, acc, fun), do: Stream.resource(s, acc, fun)\n  end\nend\n";
+        let files = vec![(
+            "file_stream.ex".to_string(),
+            nested.to_string(),
+            tree_of(nested),
+        )];
+        let index = ReferenceIndex::build(&files);
+        assert_eq!(
+            index.references("Stream", "resource", 3).len(),
+            1,
+            "Stream.resource/3 inside File.Stream.Enumerable is top-level Stream, not the ancestor"
+        );
+        assert!(
+            index.references("File.Stream", "resource", 3).is_empty(),
+            "a short name matching an ancestor does not resolve to that ancestor"
+        );
+    }
+
+    #[test]
+    fn a_fully_qualified_descendant_call_inside_its_outer_still_resolves() {
+        let nested = "defmodule Outer do\n  defmodule Inner do\n    def f, do: 1\n  end\n  def g, do: Outer.Inner.f()\nend\n";
+        let files = vec![("outer.ex".to_string(), nested.to_string(), tree_of(nested))];
+        assert_eq!(
+            ReferenceIndex::build(&files)
+                .references("Outer.Inner", "f", 0)
+                .len(),
+            1,
+            "Outer.Inner.f/0 inside Outer still resolves to Outer.Inner"
+        );
+    }
+
+    #[test]
     fn a_call_below_a_defaulted_arity_resolves_to_the_written_arity() {
         let src = "defmodule A do\n  def f(x, y \\\\ 0), do: x\n  def g, do: A.f(1)\nend\n";
         assert_eq!(

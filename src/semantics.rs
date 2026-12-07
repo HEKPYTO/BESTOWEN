@@ -883,7 +883,7 @@ impl ModuleIndex {
         let segments: Vec<&str> = enclosing.split('.').collect();
         for take in (1..=segments.len()).rev() {
             let candidate = format!("{}.{}", segments[..take].join("."), qualified);
-            if candidate == enclosing {
+            if candidate == enclosing || enclosing.starts_with(&format!("{candidate}.")) {
                 continue;
             }
             if self.declares(&candidate) {
