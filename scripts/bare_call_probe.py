@@ -333,12 +333,17 @@ def main() -> int:
               "against.")
         return 1 if (wrong or present) else 0
 
+    # References ids sit past every definition id (100 + n for n in wanted):
+    # a fixed 5000 base reused ids once wanted passed 4900 sites, so later
+    # replies overwrote earlier ones in `replies` and the distinct count
+    # below could never reach `expected` -- a phantom 600s timeout.
+    ref_base = 100 + len(wanted)
     probe_n = {}
     for key, members in multi.items():
         first = members[0]
         probe_n[first[0]] = key
         path, i, col = first[1], first[2], first[3]
-        send({"jsonrpc": "2.0", "id": 5000 + first[0], "method": "textDocument/references",
+        send({"jsonrpc": "2.0", "id": ref_base + first[0], "method": "textDocument/references",
               "params": {"textDocument": {"uri": path.as_uri()},
                          "position": {"line": i, "character": col},
                          "context": {"includeDeclaration": False}}})
@@ -370,7 +375,7 @@ def main() -> int:
     unanswered = 0
     members_total = 0
     for n, key in probe_n.items():
-        result = (replies.get(5000 + n) or {}).get("result") or []
+        result = (replies.get(ref_base + n) or {}).get("result") or []
         # Tracked to the column, not the line: `wait_of(gv), wait_of(tv)` is two
         # sites on one line, and keying on the line made the probe site and its
         # sibling indistinguishable -- subtracting the probe emptied the set and
@@ -386,7 +391,7 @@ def main() -> int:
         # A reply that never arrived is a harness problem, not a recall miss.
         # Counting it as a miss turns a slow run into a phantom defect, so those
         # are reported separately and excluded from the figure.
-        if 5000 + n not in replies:
+        if ref_base + n not in replies:
             unanswered += 1
             continue
         members_total += len(others)
@@ -418,7 +423,7 @@ def main() -> int:
         if not shared:
             continue
         same_line_checked += 1
-        result = (replies.get(5000 + n) or {}).get("result") or []
+        result = (replies.get(ref_base + n) or {}).get("result") or []
         distinct = False
         for file, cols in shared:
             seen = {

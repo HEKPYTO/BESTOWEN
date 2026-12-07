@@ -295,12 +295,16 @@ def main() -> int:
         groups.setdefault(key, []).append((n, path, i, qualifier, _c))
 
     multi = {k: v for k, v in groups.items() if len(v) > 1}
+    # Past every definition id (100 + n): a fixed 5000 base reused ids once
+    # wanted passed 4900 sites, making the distinct reply count below
+    # unreachable -- see bare_call_probe.
+    ref_base = 100 + len(wanted)
     probes = {}
     for key, members in multi.items():
         first = members[0]
         probes[first[0]] = key
         path, i, _q, col = first[1], first[2], first[3], first[4]
-        send({"jsonrpc": "2.0", "id": 5000 + first[0],
+        send({"jsonrpc": "2.0", "id": ref_base + first[0],
               "method": "textDocument/references",
               "params": {"textDocument": {"uri": path.as_uri()},
                          "position": {"line": i, "character": col},
@@ -316,9 +320,9 @@ def main() -> int:
     siblings = returned = 0
     missed = 0
     for n, key in probes.items():
-        if 5000 + n not in replies:
+        if ref_base + n not in replies:
             continue
-        out = (replies.get(5000 + n) or {}).get("result") or []
+        out = (replies.get(ref_base + n) or {}).get("result") or []
         seen = set()
         for r in out:
             st = (r.get("range") or r).get("start", {})
