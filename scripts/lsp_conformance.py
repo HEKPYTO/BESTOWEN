@@ -15,15 +15,19 @@ Four client profiles (vscode, neovim, emacs, minimal capability sets) each
 run initialize, initialized, didOpen, references/definition/hover/
 documentSymbol, didChange, didClose, shutdown and exit, with response
 shapes and error codes checked. A malformed matrix then sends invalid JSON,
-bad/missing/negative Content-Length, oversized header and frame, invalid
-UTF-8, a request before initialize, an unknown id, a duplicate initialize
-and a cancellation: each case must end in an error reply, a safe ignore, or
-a clean exit with no panic, and a valid request must be answered afterwards
-(in the same process when it survives, after a restart when framing was
-unrecoverable). Crash recovery kills the server mid-burst and proves a
-restarted server answers. Memory pressure opens a bounded file set, queries
-every file, and fails on a crash, an unanswered query, or RSS past the
-printed bounds. Exits 1 on any failed check, 2 when corpus/server missing.
+bad/missing/negative/duplicate/zero Content-Length, oversized header, a
+declared-oversized partial frame and a bounded (8 MiB) complete oversized
+frame, a header line without a colon, invalid UTF-8, a request before
+initialize, an unknown id, a duplicate initialize and a cancellation:
+each case must end in an error reply, a safe ignore, or a clean exit with
+no panic, and a valid request must be answered afterwards (in the same
+process when it survives, after a restart when framing was unrecoverable).
+Crash recovery kills the server mid-burst and proves a restarted server
+answers. Memory pressure opens a bounded file set, queries every file
+while sampling RSS after each answer, and fails on a crash, an unanswered
+query, or sampled peak/growth past the printed explicit bounds (--rss-bound-mib
+and --rss-growth-mib). Exits 1 on any failed check, 2 when corpus/server
+missing.
 --selftest runs the whole matrix against a fake server at the process
 boundary only: a good fake passes, a bad-shape fake and a panicking fake
 must be refused.
@@ -52,6 +56,7 @@ KEYWORDS = {"def", "defp", "defmacro", "defmacrop", "do", "end", "if",
             "rescue", "catch", "after", "case", "cond", "try", "receive",
             "and", "or", "not", "in", "when"}
 CALL_RE = re.compile(r"([a-z_][a-z0-9_]*[?!]?)\s*\(")
+OVERSIZED_FRAME_BYTES = 8 * 1024 * 1024
 
 PROFILES = {
     "vscode": {
@@ -628,6 +633,18 @@ class Harness:
         self._framing_case("oversized-frame",
                            b"Content-Length: 67108864\r\n\r\n{\"partial\":",
                            close_after=True)
+        oversized_body = (b'{"jsonrpc":"2.0","method":"$/conformanceNoop",'
+                          b'"params":{"pad":"' + b"a" * OVERSIZED_FRAME_BYTES +
+                          b'"}}')
+        self._framing_case("oversized-complete-frame",
+                           framed(oversized_body))
+        self._framing_case("duplicate-content-length",
+                           b"Content-Length: 2\r\nContent-Length: 999\r\n\r\n{}",
+                           close_after=True)
+        self._framing_case("zero-content-length",
+                           b"Content-Length: 0\r\n\r\n")
+        self._framing_case("header-without-colon",
+                           b"garbage-line\r\nContent-Length: 2\r\n\r\n{}")
         self._error_then_valid(
             "request-before-initialize",
             lambda c: c.request("textDocument/documentSymbol",
@@ -745,10 +762,15 @@ class Harness:
             rss_open = rss_mib(client.proc.pid)
             answered = 0
             bad = []
+            sampled_peak = rss_open
             for path, _text in files:
                 try:
                     result = self.valid_symbol(client, path)
                     answered += 1
+                    sampled = rss_mib(client.proc.pid)
+                    if sampled is not None:
+                        sampled_peak = (sampled if sampled_peak is None
+                                        else max(sampled_peak, sampled))
                     if not result:
                         bad.append(f"{path.name}: empty")
                 except ConformanceError as exc:
@@ -760,12 +782,13 @@ class Harness:
                                 "ps gave no RSS for the server pid")
                 return
             growth = rss_after - rss_before
-            peak = max(rss_before, rss_open, rss_after)
+            peak = max(rss_before, rss_open, rss_after, sampled_peak)
             ok = (alive and not bad and answered == len(files)
                   and bound_mib >= peak and growth_bound_mib >= growth)
             detail = (f"files={len(files)} answered={answered}/{len(files)} "
                       f"rss before={rss_before:.1f}MiB open={rss_open:.1f}MiB "
-                      f"after={rss_after:.1f}MiB peak={peak:.1f}MiB "
+                      f"after={rss_after:.1f}MiB sampled_peak={sampled_peak:.1f}MiB "
+                      f"peak={peak:.1f}MiB "
                       f"bound={bound_mib:.0f}MiB growth={growth:.1f}MiB "
                       f"growth_bound={growth_bound_mib:.0f}MiB alive={alive}")
             if bad:
@@ -922,6 +945,11 @@ def _selftest():
         if out.returncode != 0 or "conformance: PASS" not in out.stdout:
             failures.append(f"well-behaved fake exited {out.returncode}: "
                             f"{(out.stderr or out.stdout).strip()[:200]}")
+        for case in ("oversized-complete-frame", "duplicate-content-length",
+                     "zero-content-length", "header-without-colon",
+                     "sampled_peak"):
+            if case not in out.stdout:
+                failures.append(f"well-behaved fake run missing case {case}")
         out = run_fake("badshape")
         if out.returncode != 1 or "hover" not in out.stdout:
             failures.append(f"bad-shape fake exited {out.returncode}, expected "
