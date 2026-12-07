@@ -997,7 +997,12 @@ impl<'a> Parser<'a> {
         }
         self.wrap(StructLiteral, |p| {
             p.bump();
-            if p.at(Alias) || p.at(Identifier) {
+            if p.at(Identifier) && p.text() == "unquote" && p.kind_at(1) == LParen {
+                p.wrap(Call, |p| {
+                    p.bump();
+                    p.parse_paren_args();
+                });
+            } else if p.at(Alias) || p.at(Identifier) {
                 p.bump();
             } else if p.at(Unary) && p.text() == "^" {
                 p.wrap(UnaryOp, |p| {
@@ -1397,6 +1402,28 @@ mod tests {
         assert_eq!(count("%@for{}\n", Attribute), 1);
         assert_eq!(count("%Alias{}\n", StructLiteral), 1);
         assert_eq!(count("%{a: 1}\n", StructLiteral), 0);
+    }
+
+    #[test]
+    fn an_unquote_struct_name_parses_clean_and_lossless() {
+        let src = "defmodule M do\n  for {node_name, _children} <- nodes do\n    def walk(%unquote(node_name){} = node, acc) do\n      {%unquote(node_name){of_type: node}, acc}\n    end\n  end\nend\n";
+        let parse = parse_str(src);
+        assert!(parse.diagnostics.is_empty(), "{:?}", parse.diagnostics);
+        assert_eq!(parse.green.to_string(), src);
+        assert_eq!(
+            parse
+                .syntax
+                .descendants()
+                .filter(|n| n.kind() == StructLiteral)
+                .count(),
+            2
+        );
+        for bad in ["%unquote(node_name)\n", "%foo(node_name){}\n"] {
+            assert!(
+                !parse_str(bad).diagnostics.is_empty(),
+                "malformed struct must still report: {bad:?}"
+            );
+        }
     }
 
     #[test]

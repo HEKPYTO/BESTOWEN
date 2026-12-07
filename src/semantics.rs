@@ -81,6 +81,7 @@ pub struct ModuleDef {
     pub structs: Vec<String>,
     pub struct_declarations: usize,
     pub struct_lines: Vec<u32>,
+    pub has_defexception: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -199,6 +200,7 @@ fn read_module(
     let mut structs = Vec::new();
     let mut struct_declarations = 0usize;
     let mut struct_lines = Vec::new();
+    let mut has_defexception = false;
     for def in body {
         for entry in read_def(&def, lines, src) {
             if entry.name == "unquote" {
@@ -208,6 +210,8 @@ fn read_module(
                 if entry.kind == DefKind::Struct {
                     struct_declarations += 1;
                     structs.extend(struct_fields(&def));
+                } else {
+                    has_defexception = true;
                 }
                 struct_lines.push(entry.line);
             } else {
@@ -224,6 +228,7 @@ fn read_module(
         structs,
         struct_declarations,
         struct_lines,
+        has_defexception,
     }
 }
 

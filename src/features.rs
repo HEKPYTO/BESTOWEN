@@ -840,6 +840,10 @@ impl WorkspaceFacts {
                 for def in &module.defs {
                     defines.insert((module.name.clone(), def.name.clone(), def.arity));
                 }
+                if module.has_defexception {
+                    // defexception generates exception/1.
+                    defines.insert((module.name.clone(), "exception".to_string(), 1));
+                }
                 let owns_use = index.directives.iter().any(|d| {
                     d.kind == crate::semantics::DirectiveKind::Use
                         && nearest_module(index, d.range).as_deref() == Some(module.name.as_str())
@@ -2986,6 +2990,42 @@ mod tests {
             semantic_diagnostics(&ws, &files).is_empty(),
             "a function a macro defined is not a missing function"
         );
+    }
+
+    #[test]
+    fn a_defexception_callback_is_not_reported_as_missing() {
+        let (ws, files) = workspace_of(&[
+            (
+                "err.ex",
+                "defmodule Mod.Error do\n  defexception message: \"boom\"\nend\n",
+            ),
+            (
+                "caller.ex",
+                "defmodule Caller do\n  def go, do: Mod.Error.exception(\"boom\")\nend\n",
+            ),
+        ]);
+        let found = semantic_diagnostics(&ws, &files);
+        assert!(
+            found.is_empty(),
+            "defexception defines exception/1: {found:?}"
+        );
+        let (ws, files) = workspace_of(&[
+            (
+                "err.ex",
+                "defmodule Mod.Error do\n  defexception message: \"boom\"\nend\n",
+            ),
+            (
+                "caller.ex",
+                "defmodule Caller do\n  def go, do: Mod.Error.missing(1)\nend\n",
+            ),
+        ]);
+        let found = semantic_diagnostics(&ws, &files);
+        assert_eq!(
+            found.len(),
+            1,
+            "other missing functions still report: {found:?}"
+        );
+        assert!(found[0].1.message.contains("does not define missing/1"));
     }
 }
 
