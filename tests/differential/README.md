@@ -8,7 +8,7 @@ Compares Bestowen with a recorded oracle captured from an Elixir language server
 |---|---|
 | `fixture/` | A committed Mix fixture with real Elixir source |
 | `sites.json` | The request sequence: probe positions, definition positions and macro sites |
-| `capture.py` | Drives both servers over that sequence and records both answers |
+| `harness-bench capture` | Drives both servers over that sequence and records both answers |
 | `expert-oracle.json` | The recorded answers. Regenerate it. Do not hand-edit it |
 | `../../tests/differential.rs` | The comparison. It skips when the oracle is absent |
 
@@ -16,7 +16,7 @@ Compares Bestowen with a recorded oracle captured from an Elixir language server
 
 ```sh
 cargo build --bins
-python3 tests/differential/capture.py \
+cargo run --quiet --manifest-path harness-bench/Cargo.toml -- capture \
     --expert    /path/to/language-server \
     --bestowen  target/debug/bestowen \
     --sites     tests/differential/sites.json \
@@ -41,7 +41,7 @@ Use a public Elixir Mix project as the corpus. Generate probes with `examples/si
 
 ```sh
 cargo run --release --example sites -- /path/to/public/project --probes 400 --out /tmp/sites.json
-python3 tests/differential/capture.py \
+cargo run --quiet --manifest-path harness-bench/Cargo.toml -- capture \
     --expert /path/to/language-server \
     --bestowen target/release/bestowen \
     --fixture /path/to/public/project \
@@ -50,7 +50,7 @@ BESTOWEN_DIFF_ROOT=/path/to/public/project BESTOWEN_DIFF_SITES=/tmp/sites.json \
     BESTOWEN_DIFF_ORACLE=/tmp/oracle.json cargo test --test differential -- --nocapture
 ```
 
-The `BESTOWEN_DIFF_*` variables default to the committed fixture. `capture.py` checkpoints the oracle after each server so one answer is not lost to a later timeout.
+The `BESTOWEN_DIFF_*` variables default to the committed fixture. `harness-bench capture` checkpoints the oracle after each server so one answer is not lost to a later timeout.
 
 ## The metric
 

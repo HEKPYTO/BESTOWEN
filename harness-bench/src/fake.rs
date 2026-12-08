@@ -1,0 +1,70 @@
+use crate::proc;
+use serde_json::{json, Value};
+use std::io::{BufReader, Write};
+
+pub(crate) fn fake_main(args: &[String]) -> i32 {
+    if args.iter().any(|arg| arg == "--version") {
+        println!("fake-lsp 0.0.0");
+        return 0;
+    }
+    let stdin = std::io::stdin();
+    let mut reader = BufReader::new(stdin.lock());
+    let stdout = std::io::stdout();
+    let mut writer = stdout.lock();
+    while let Some(message) = proc::read_message(&mut reader) {
+        let method = message.get("method").and_then(Value::as_str).unwrap_or("");
+        if method == "exit" {
+            break;
+        }
+        let Some(id) = message.get("id").cloned() else {
+            continue;
+        };
+        let uri = message
+            .pointer("/params/textDocument/uri")
+            .and_then(Value::as_str)
+            .unwrap_or("file:///fake.ex")
+            .to_string();
+        let line = message
+            .pointer("/params/position/line")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let character = message
+            .pointer("/params/position/character")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let range = json!({
+            "start": {"line": line, "character": character},
+            "end": {"line": line, "character": character},
+        });
+        let result = match method {
+            "initialize" => json!({
+                "capabilities": {
+                    "definitionProvider": true,
+                    "referencesProvider": true,
+                    "hoverProvider": true,
+                    "documentSymbolProvider": true,
+                }
+            }),
+            "textDocument/references" | "textDocument/definition" => {
+                json!([{"uri": uri, "range": range}])
+            }
+            "textDocument/hover" => json!({
+                "contents": {"kind": "markdown", "value": "fake hover"},
+                "range": range,
+            }),
+            "textDocument/documentSymbol" => json!([{
+                "name": "Fake",
+                "kind": 12,
+                "range": range,
+                "selectionRange": range,
+            }]),
+            _ => Value::Null,
+        };
+        let reply = json!({"jsonrpc": "2.0", "id": id, "result": result});
+        if proc::write_message(&mut writer, &reply).is_err() {
+            break;
+        }
+        let _ = writer.flush();
+    }
+    0
+}

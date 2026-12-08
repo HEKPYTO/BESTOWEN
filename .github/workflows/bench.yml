@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       iterations:
-        description: "Warm repeats per probe (benchmark_lsp.py --warm-repeats)"
+        description: "Warm repeats per probe (harness-bench benchmark --warm-repeats)"
         required: false
         type: string
         default: "5"
@@ -75,7 +75,9 @@ jobs:
 
       - name: Build release binaries
         shell: bash
-        run: cargo build --release --locked --bin bestowen --bin bestowen-cli --example sites
+        run: |
+          cargo build --release --locked --bin bestowen --bin bestowen-cli --example sites
+          cargo build --release --locked --target-dir harness-bench/target --manifest-path harness-bench/Cargo.toml
 
       # Pinned corpus: fetch_public_corpus.sh clones each repo at its
       # pinned SHA and skips repos already present, so the cache under
@@ -142,7 +144,7 @@ jobs:
           set -o pipefail
           export HEX_OFFLINE="${HEX_OFFLINE:-1}"
           echo "load before: $(uptime)"
-          python3 -u scripts/benchmark_lsp.py \
+          harness-bench/target/release/bestowen-bench benchmark \
             --tool 'bestowen=target/release/bestowen --stdio' \
             --tool 'expert=/tmp/expert-bin/expert --stdio' \
             --tool 'elixir-ls=env -u HEX_OFFLINE ELS_MODE=language_server MIX_INSTALL_DIR=/tmp/bestowen-competitors/elixir-ls/caches/mix-installs HEX_HOME=/tmp/bestowen-competitors/elixir-ls/caches/hex MIX_HOME=/tmp/bestowen-competitors/elixir-ls/caches/mix elixir /tmp/bestowen-competitors/elixir-ls/launch.exs' \

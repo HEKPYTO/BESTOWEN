@@ -119,7 +119,7 @@ HEX_HOME="${HEX_HOME:-/tmp/expert-hex}" "$BIN" --version >/dev/null 2>&1 || true
 echo
 echo "expert is ready. Record the oracle against the current engine with:"
 echo "  cargo build --bins"
-echo "  python3 tests/differential/capture.py \\"
+echo "  cargo run --quiet --manifest-path harness-bench/Cargo.toml -- capture \\"
 echo "      --expert $BIN --bestowen target/debug/bestowen \\"
 echo "      --sites tests/differential/sites.json \\"
 echo "      --out tests/differential/expert-oracle.json"

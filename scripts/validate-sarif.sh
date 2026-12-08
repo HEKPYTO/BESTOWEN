@@ -20,7 +20,11 @@ if ! curl --fail --location --silent --show-error -o "$work/sarif-schema.json" "
   echo "error: validation did not run; restore network access to the schema store and retry" >&2
   exit 1
 fi
-actual_sha256="$(python3 -c "import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" "$work/sarif-schema.json")"
+if command -v sha256sum >/dev/null 2>&1; then
+  actual_sha256="$(sha256sum "$work/sarif-schema.json" | cut -d' ' -f1)"
+else
+  actual_sha256="$(shasum -a 256 "$work/sarif-schema.json" | cut -d' ' -f1)"
+fi
 if [ "$actual_sha256" != "$schema_sha256" ]; then
   echo "error: fetched schema sha256 $actual_sha256 does not match the pinned $schema_sha256" >&2
   echo "error: the published schema changed or the download was corrupted; update the pin deliberately" >&2
@@ -38,7 +42,7 @@ if [ "$check_status" -gt 1 ]; then
   exit 1
 fi
 
-results="$(python3 -c "import json,sys;print(len(json.load(open(sys.argv[1]))['runs'][0]['results']))" "$work/out.json")"
+results="$(jq -r '.runs[0].results | length' "$work/out.json")"
 echo "validating $results results from $project"
 
 # `--strict=false`: the SARIF schema annotates `format: uri` / `date-time` on
