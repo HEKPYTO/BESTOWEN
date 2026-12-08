@@ -52,7 +52,9 @@ jobs:
 
       - name: Build release binary
         shell: bash
-        run: cargo build --release --locked --bin bestowen
+        run: |
+          cargo build --release --locked --bin bestowen
+          cargo build --release --locked --manifest-path harness/Cargo.toml --bin bestowen-lsp
 
       # Bounds: 512 MiB sampled peak per client. The leak slope bound is
       # 50 MiB/h: the bounded local proof (2 clients, 120 s, pinned
@@ -64,7 +66,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          python3 scripts/lsp_soak.py \
+          target/release/bestowen-lsp soak \
             "$BESTOWEN_PUBLIC_CORPUS/phoenixframework/phoenix" \
             --clients 8 --duration 10800 --sample-seconds 60 \
             --crash-recovery --memory-pressure-mib 16 \

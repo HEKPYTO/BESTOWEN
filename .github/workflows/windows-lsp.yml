@@ -29,12 +29,14 @@ jobs:
 
       - name: Build release binary
         shell: bash
-        run: cargo build --release --locked --bin bestowen
+        run: |
+          cargo build --release --locked --bin bestowen
+          cargo build --release --locked --manifest-path harness/Cargo.toml --bin bestowen-lsp
 
       # Stdio proof on the built bestowen.exe: initialize, open a fixture,
-      # then definition/references/hover/documentSymbol. The check script
-      # is stdlib-only Python with binary-mode pipes, so it runs the same
-      # locally on macOS/Linux; this job is the Windows-native evidence.
+      # then definition/references/hover/documentSymbol. The Rust harness
+      # drives the same check locally on macOS/Linux; this job is the
+      # Windows-native evidence.
       - name: Run the stdio check
         shell: bash
-        run: python scripts/windows_lsp_check.py --binary target/release/bestowen.exe
+        run: target/release/bestowen-lsp.exe windows-check --binary target/release/bestowen.exe
