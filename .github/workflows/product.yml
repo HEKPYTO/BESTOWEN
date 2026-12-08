@@ -37,11 +37,11 @@ jobs:
         run: |
           crate_file="$(ls target/package/bestowen-*.crate | head -n 1)"
           tar -tzf "$crate_file" | tee crate-contents.txt
-          if grep -Eq '\.py$' crate-contents.txt; then
+          if tar -tzf "$crate_file" | awk '/\.py$/{found=1} END{exit found ? 0 : 1}'; then
             echo "::error::packaged crate contains a Python file"
             exit 1
           fi
-          if grep -Eq '(^|/)scripts/' crate-contents.txt; then
+          if tar -tzf "$crate_file" | awk '/(^|\/)scripts\//{found=1} END{exit found ? 0 : 1}'; then
             echo "::error::packaged crate contains a scripts/ harness entry"
             exit 1
           fi
