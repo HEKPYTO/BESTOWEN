@@ -424,7 +424,7 @@ impl Refusal {
 }
 
 fn main() {
-    if matches!(std::env::args().nth(1).as_deref(), Some("--version" | "-V")) {
+    if std::env::args().any(|arg| arg == "--version" || arg == "-V") {
         println!("bestowen {}", env!("CARGO_PKG_VERSION"));
         return;
     }

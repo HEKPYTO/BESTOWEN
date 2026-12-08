@@ -53,6 +53,17 @@ vim.lsp.start({
 
 `check` exits 1 when a finding at or above `--fail-on` appears. The default level is `error`.
 
+## Deployment
+
+The packaged install in Quick start is the smallest deployment path. For a container, build the image and run it as the stdio LSP server:
+
+```sh
+docker build -t bestowen .
+docker run --rm -i bestowen
+```
+
+Keep stdin open with `-i` for the stdio transport. To serve a checkout, mount it and run from the mount path, for example `docker run --rm -i -v "$PWD:/workspace" -w /workspace bestowen`. Verify the image with `docker run --rm bestowen --version`.
+
 ## Benchmarks
 
 All figures come from the local release evidence set, which is not part of this repository. The release host has 8 cores, 24 GiB, macOS 27.0.1 and rustc 1.98.1. The LSP runs recorded load 4.10 on 8 cores and did not drop the OS page cache. The sweep, protocol, fuzz and fixture runs did not record load or cache state, so no load or cache claim is made for them.

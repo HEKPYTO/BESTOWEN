@@ -1,0 +1,67 @@
+name: product
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install rustup
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Install the pinned toolchain
+        shell: bash
+        run: rustup show active-toolchain
+
+      - name: Build the crate package
+        shell: bash
+        run: cargo package --allow-dirty
+
+      - name: List the crate and fail on Python or harness files
+        shell: bash
+        run: |
+          crate_file="$(ls target/package/bestowen-*.crate | head -n 1)"
+          tar -tzf "$crate_file" | tee crate-contents.txt
+          if tar -tzf "$crate_file" | awk '/\.py$/{found=1} END{exit found ? 0 : 1}'; then
+            echo "::error::packaged crate contains a Python file"
+            exit 1
+          fi
+          if tar -tzf "$crate_file" | awk '/(^|\/)scripts\//{found=1} END{exit found ? 0 : 1}'; then
+            echo "::error::packaged crate contains a scripts/ harness entry"
+            exit 1
+          fi
+
+      - name: Install from the packaged tarball and check versions
+        shell: bash
+        run: |
+          crate_file="$(ls target/package/bestowen-*.crate | head -n 1)"
+          pkg_src="$(mktemp -d)"
+          tar -xzf "$crate_file" -C "$pkg_src"
+          pkg_dir="$pkg_src/$(basename "$crate_file" .crate)"
+          install_root="$(mktemp -d)"
+          cargo install --path "$pkg_dir" --locked --bin bestowen --bin bestowen-cli --root "$install_root"
+          "$install_root/bin/bestowen" --version
+          "$install_root/bin/bestowen-cli" --version
+
+      - name: Upload the crate package
+        uses: actions/upload-artifact@v7
+        with:
+          name: crate-package
+          path: target/package/bestowen-*.crate
+          if-no-files-found: error
+          retention-days: 14
