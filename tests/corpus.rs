@@ -229,8 +229,8 @@ fn parses_the_corpus_without_losing_a_byte() {
         // 4. Shape. A tree can be lossless and error-free while being
         //    useless to the semantic layer: a parser that flattened every
         //    file into generic call nodes would pass checks 1 to 3 and hand
-        //    the semantic layer an empty `ModuleIndex`. So require the tree to account
-        //    for every definition the source declares.
+        //    the semantic layer an empty `ModuleIndex`. So require the tree
+        //    to account for every definition the source declares.
         let tree_modules = parse
             .syntax
             .descendants()
@@ -444,7 +444,7 @@ fn parses_the_corpus_without_losing_a_byte() {
     eprintln!("  source-text lines:  {src_lines_total} (tree {defs})");
 }
 
-/// inject a syntax error into real corpus files and re-parse. A
+/// Inject a syntax error into real corpus files and re-parse. A
 /// parser that only works on valid input is useless in an editor, and the
 /// only way to know is to break real files rather than hand-written ones.
 /// Ignored by default: it needs five corpus files over 400 bytes containing

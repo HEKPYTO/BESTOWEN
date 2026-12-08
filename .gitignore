@@ -49,6 +49,8 @@ tests/differential/sites-*.json
 # committed; other notes stay on disk and out of git.
 *.md
 !README.md
+!**/README.md
+!LICENSE
 
 /docs/
 

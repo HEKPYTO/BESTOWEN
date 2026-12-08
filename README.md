@@ -1,8 +1,5 @@
 # Bestowen
 
-![rust](https://img.shields.io/badge/rust-1.98-orange)
-![license](https://img.shields.io/badge/license-Apache--2.0-blue)
-
 Bestowen is a semantic engine for Elixir written in Rust. It answers definitions, references, signatures, symbols and diagnostics from a project tree. It keeps answering while a file has syntax errors, because the parser recovers into a lossless tree instead of discarding the file.
 
 ## Features
@@ -107,8 +104,6 @@ The expert comparison uses 97 fair elixir-ls probes and 99 fair livebook probes.
 ## Packaging
 
 - `cargo package` builds and verifies a standalone tarball: 24 files, 415.7 KiB (88.8 KiB compressed). Release host. Load and cache state not recorded. Evidence from the package build.
-
-- 
 
 ## Scope
 
