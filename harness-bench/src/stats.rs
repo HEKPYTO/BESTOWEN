@@ -32,7 +32,7 @@ pub(crate) fn bootstrap_ci(
     if values.len() == 1 {
         return Some((values[0], values[0]));
     }
-    let mut rng = Mt::with_python_seed(seed);
+    let mut rng = Mt::with_seed(seed);
     let mut estimates = Vec::with_capacity(draws);
     for _ in 0..draws {
         let sample: Vec<f64> = (0..values.len())

@@ -40,5 +40,5 @@ Positions are 0-based. `macro_sites` keeps macro-generated hits out of the compa
 | Consumer | Uses |
 |---|---|
 | `tests/differential.rs` | The committed `sites.json` or a captured corpus list |
-| `tests/differential/capture.py` | Drives the release server over those positions |
-| `scripts/measure_lsp.py` | `--sites` for warm-query latency |
+| `harness-bench capture` | Drives the release server over those positions |
+| `bestowen-lsp measure` | `--sites` for warm-query latency |

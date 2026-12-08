@@ -4,7 +4,7 @@ pub(crate) struct Mt {
 }
 
 impl Mt {
-    pub(crate) fn with_python_seed(seed: u64) -> Self {
+    pub(crate) fn with_seed(seed: u64) -> Self {
         let mut mt = Mt {
             state: [0; 624],
             index: 624,
