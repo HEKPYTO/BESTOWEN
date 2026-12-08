@@ -52,7 +52,7 @@ tests/differential/sites-*.json
 !**/README.md
 !LICENSE
 
-/docs/
+/docs
 
 # Pi session scratch: the todo store and its state. Never committed, never packaged.
 /.pi/

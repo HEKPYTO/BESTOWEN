@@ -601,17 +601,6 @@ fn call_is_chained(
 }
 
 fn call_arity(open: &rowan::SyntaxToken<crate::syntax::kind::Bestowen>) -> Option<u32> {
-    // Count arguments over the tokens under the node owning the call's
-    // opening paren (a Call node for qualified calls). Subtrees whose
-    // commas are internal -- a case or with block, a keyword pair, a
-    // capture -- are pruned, so their commas never separate arguments.
-    // Other child nodes are walked through: a bracket access such as
-    // `opts[:x]` is a Call node here and the parser folds the following
-    // arguments into it, so its top-level commas are this call's
-    // separators, as are the commas after a comprehension's do block.
-    // Commas inside a for/with header, before its do, are suppressed.
-    // Trailing keyword pairs collapse into the single keyword-list
-    // argument.
     let parent = open.parent()?;
     let mut walk = ArityWalk::default();
     walk_node(&parent, open.text_range(), &mut walk)
@@ -715,11 +704,6 @@ fn walk_node(
                             walk.header_pending = false;
                         }
                         if let Some(last) = last_token(&child) {
-                            // A pruned node can absorb the comma separating
-                            // this argument from the next one; that comma
-                            // is this call's separator too. While a header
-                            // is still waiting for its do, a trailing
-                            // comma is a generator separator.
                             if walk.depth == 1
                                 && !walk.header_pending
                                 && last.kind() == SyntaxKind::Comma
@@ -762,9 +746,6 @@ fn arity_pruned(node: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>, walk: &
             let first = first_token(node);
             let header = walk.last_kind == Some(SyntaxKind::Identifier)
                 && matches!(walk.last_text.as_str(), "for" | "with");
-            // for/with header calls are walked through with their commas
-            // suppressed until the do; pruning them would hide the comma
-            // separating this argument from a following one.
             !header
                 && (first.is_some_and(|t| matches!(t.kind(), SyntaxKind::Fn | SyntaxKind::Dot))
                     || node.children().any(|child| {
@@ -1797,7 +1778,6 @@ pub fn candidate_modules(
     if let Some(here) = crate::semantics::nearest_module_of(call.range, caller) {
         out.push(here.clone());
         for edge in imports.map(|g| g.imports_of(&here)).unwrap_or_default() {
-            // Require alone does not bind bare calls; only Import and Use do.
             if matches!(
                 edge.kind,
                 crate::semantics::DirectiveKind::Import | crate::semantics::DirectiveKind::Use

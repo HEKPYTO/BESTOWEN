@@ -188,7 +188,6 @@ fn qualified_name(module: &SyntaxNode<Bestowen>, tree: &SyntaxNode<Bestowen>) ->
 }
 
 fn defimpl_name(module: &SyntaxNode<Bestowen>, own: String) -> String {
-    // defimpl Inspect, for: X defines Inspect.X, one module per for-type.
     let first = module
         .children_with_tokens()
         .filter_map(|c| c.into_token())
@@ -245,8 +244,6 @@ fn read_module(
         .find(|t| !t.kind().is_trivia());
     let has_defprotocol = first.as_ref().is_some_and(|t| t.text() == "defprotocol");
     let has_defimpl = first.is_some_and(|t| t.text() == "defimpl");
-    // Whether this module itself calls a generator outside a quote. A def
-    // naming one defines the generator, not a generated function.
     let calls_own = |names: &[&str]| {
         module
             .descendants_with_tokens()
@@ -771,7 +768,6 @@ impl AliasTable {
                     DirectiveKind::Alias => alias_short_name(d).unwrap_or_else(|| {
                         target.rsplit('.').next().unwrap_or_default().to_string()
                     }),
-                    // Require binds a short name only with an explicit as:.
                     DirectiveKind::Require => alias_short_name(d)?,
                     _ => return None,
                 };
@@ -894,8 +890,6 @@ impl ModuleIndex {
         let Some(enclosing) = nearest_module_of(offset, self) else {
             return resolved;
         };
-        // A syntactically nested module is in scope by its last segment
-        // inside itself and its descendants; a dotted top-level name is not.
         let mut best_name = String::new();
         let mut best_width = u32::MAX;
         for module in &self.modules {
@@ -920,8 +914,6 @@ impl ModuleIndex {
             if candidate == enclosing || enclosing.starts_with(&format!("{candidate}.")) {
                 continue;
             }
-            // Only a syntactically nested descendant is in scope by its
-            // short name here; a dotted top-level name must not capture it.
             if self.modules.iter().any(|m| m.name == candidate && m.nested) {
                 return candidate;
             }
