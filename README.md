@@ -55,10 +55,15 @@ Warm shared-probe medians from the four-tool comparison over the Phoenix, Livebo
 | Ecto | 62 | 57 | 1.63 ms (1.59 to 1.76) | 5.8 ms | 92 ms (92 to 105) |
 | Plug | 42 | 58 | 1.63 ms (1.60 to 1.66) | 8.6 ms | **34 ms (33 to 39)** |
 
-- Parse sweep: 19 repositories, 4,157 collected files, 4,116 indexed, 0 library parse errors, 0 lost bytes.
+The LSP runs recorded load 4.10 on 8 cores and did not drop the OS page cache. The sweep, protocol, fuzz and fixture runs did not record load or cache state, so no load or cache claim is made for them.
+
+- Parse sweep: 19 public open-source repositories. 4,157 collected files. 4,116 indexed after hidden-directory exclusion. 0 library parse errors. 2 intentionally broken fixtures. 0 lost bytes.
+- Call-site inventory: 140,030 bare call sites. 107,372 qualified call sites across the same 4,116 indexed files.
 - Fixture differential: 26 of 26 probes agree on the server path.
 - Corpus reference recall: 2,259 of 2,259 references found, 100 of 100 probe sets exact, 0 missed and 0 extra.
+- Warm expert comparison: Elixir-ls, 97 fair probes: bestowen p50 24.62 ms, p95 29.96 ms; expert p50 24.79 ms, p95 46.04 ms. Livebook, 99 fair probes: bestowen p50 24.19 ms, p95 29.46 ms; expert p50 24.50 ms, p95 44.93 ms. Both tools returned a non-empty list on every probe over 5 repeats per probe, at load 3.78 to 4.75 with page cache not dropped.
 - Memory: LSP server peak RSS 59.4 MiB after opening 1,004 files.
+- Packaging: 24 files, 456.1 KiB (93.9 KiB compressed).
 
 ## Development
 
@@ -75,14 +80,14 @@ Run one integration suite at a time with `cargo test --test cli`, `cargo test --
 
 | Document | Contents |
 |---|---|
-| [src/README.md](src/README.md) | Library layers, derived indexes, and resolution rules |
-| [src/bin/README.md](src/bin/README.md) | The language server and the batch CLI |
-| [src/syntax/README.md](src/syntax/README.md) | Lexer, parser, losslessness, and positions |
-| [examples/README.md](examples/README.md) | Probe generation for published figures |
-| [tests/README.md](tests/README.md) | Integration tests |
-| [tests/differential/README.md](tests/differential/README.md) | Recorded fixture oracle and comparison |
-| [scripts/README.md](scripts/README.md) | Verification scripts and their gates |
-| [fuzz/README.md](fuzz/README.md) | Parser fuzz target and corpus |
+| [`src/README.md`](src/README.md) | Library layers, derived indexes, and resolution rules |
+| [`src/bin/README.md`](src/bin/README.md) | The language server and the batch CLI |
+| [`src/syntax/README.md`](src/syntax/README.md) | Lexer, parser, losslessness, and positions |
+| [`examples/README.md`](examples/README.md) | Probe generation for published figures |
+| [`tests/README.md`](tests/README.md) | Integration tests |
+| [`tests/differential/README.md`](tests/differential/README.md) | Recorded fixture oracle and comparison |
+| [`scripts/README.md`](scripts/README.md) | Verification scripts and their gates |
+| [`fuzz/README.md`](fuzz/README.md) | Parser fuzz target and corpus |
 
 ## License
 
