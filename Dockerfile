@@ -3,6 +3,9 @@ WORKDIR /build
 COPY Cargo.toml Cargo.lock LICENSE README.md rust-toolchain.toml ./
 COPY src ./src
 COPY examples ./examples
+COPY harness ./harness
+COPY harness-gates ./harness-gates
+COPY harness-bench ./harness-bench
 RUN cargo build --release --locked --bin bestowen --bin bestowen-cli
 
 FROM debian:bookworm-slim
