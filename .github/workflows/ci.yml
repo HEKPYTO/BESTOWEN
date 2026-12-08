@@ -264,27 +264,29 @@ jobs:
       - name: Install the pinned toolchain
         shell: bash
         run: rustup show active-toolchain
+      - name: Build release binaries
+        shell: bash
+        run: |
+          cargo build --release --locked --bin bestowen
+          cargo build --release --locked --manifest-path harness/Cargo.toml --bin bestowen-lsp
       - name: Soak selftest (fake server, multi-client bounds)
         shell: bash
-        run: python3 scripts/lsp_soak.py --selftest
+        run: target/release/bestowen-lsp soak --selftest
       - name: Conformance selftest (fake server)
         shell: bash
         run: |
           set -o pipefail
-          python3 scripts/lsp_conformance.py --selftest 2>&1 | tee conformance-selftest.log
-      - name: Build release binary
-        shell: bash
-        run: cargo build --release --locked --bin bestowen
+          target/release/bestowen-lsp conformance --selftest 2>&1 | tee conformance-selftest.log
       - name: Multi-client soak (2 clients, 20 seconds, crash/memory, committed fixture)
         shell: bash
         run: |
           set -o pipefail
-          python3 scripts/lsp_soak.py tests/differential/fixture --binary target/release/bestowen --clients 2 --duration 20 --crash-recovery --memory-pressure-mib 16 --max-rss-mib 512 --max-rss-growth-mib 256 --json soak.json 2>&1 | tee soak.log
+          target/release/bestowen-lsp soak tests/differential/fixture --binary target/release/bestowen --clients 2 --duration 20 --crash-recovery --memory-pressure-mib 16 --max-rss-mib 512 --max-rss-growth-mib 256 --json soak.json 2>&1 | tee soak.log
       - name: LSP conformance (committed fixture, 20 memory files)
         shell: bash
         run: |
           set -o pipefail
-          python3 scripts/lsp_conformance.py tests/differential/fixture --memory-files 20 --rss-bound-mib 512 --rss-growth-mib 256 2>&1 | tee conformance.log
+          target/release/bestowen-lsp conformance tests/differential/fixture --memory-files 20 --rss-bound-mib 512 --rss-growth-mib 256 2>&1 | tee conformance.log
       - name: Upload soak and conformance logs
         if: ${{ always() }}
         uses: actions/upload-artifact@v7
