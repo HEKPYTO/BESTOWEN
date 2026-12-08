@@ -124,7 +124,8 @@ fi
 
 # The two binaries are the whole surface an editor touches, and a crash in either
 # takes the session down rather than a test. Nothing else sends broken bytes.
-step "protocol_robustness"      python3 scripts/protocol_robustness.py
+step "build (for the LSP gates)" cargo build --quiet --manifest-path harness/Cargo.toml --bin bestowen-lsp
+step "protocol_robustness"      target/debug/bestowen-lsp protocol
 step "recall_check --selftest"   cargo run --quiet --manifest-path harness-gates/Cargo.toml -- recall_check --selftest
 step "zero_findings --selftest" cargo run --quiet --manifest-path harness-gates/Cargo.toml -- zero_findings --selftest
 step "bare_call_probe --selftest" cargo run --quiet --manifest-path harness-gates/Cargo.toml -- bare_call_probe --selftest

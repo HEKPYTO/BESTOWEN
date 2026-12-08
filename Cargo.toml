@@ -7,7 +7,6 @@ description = "IDE-grade incremental semantic engine for Elixir"
 license = "Apache-2.0"
 
 
-
 include = [
     "Cargo.toml",
     "Cargo.lock",
@@ -34,5 +33,5 @@ lto = "fat"
 panic = "unwind"
 
 [workspace]
-members = ["harness"]
+members = ["harness", "harness-gates", "harness-bench"]
 default-members = ["."]
