@@ -12,11 +12,17 @@ the rename-and-restart proof. Per-client and aggregate p50/p95, RSS growth
 against the bound, periodic RSS samples (--sample-seconds) with a
 least-squares slope in MiB/hour, crashes, empty answers and restarts are
 printed and, with --json, written as JSON. --max-rss-mib bounds sampled
-peak RSS and --max-leak-mib-per-hour bounds the slope. Any crash, timeout,
-empty answer or RSS breach (growth, peak or slope) sets the shared stop
-flag (fail-fast) and exits 1. With neither --clients nor --duration (nor a
-RSS bound flag) the original single-client cycle semantics below are
-unchanged.
+peak RSS and --max-leak-mib-per-hour bounds the slope. --crash-recovery
+kills each server after the loop, waits for the exit, then requires a fresh
+server to answer all four features. --memory-pressure-mib sends each server
+a padded copy of the probe definition file of at least that many MiB by
+didChange, requires all four features while the pressure text is held,
+samples RSS under the same bounds, then restores the exact prior text.
+Either flag also selects duration mode. Any crash (outside the deliberate
+crash-recovery kill), timeout, empty answer or RSS breach (growth, peak or
+slope) sets the shared stop flag (fail-fast) and exits 1. With neither
+--clients nor --duration (nor a RSS bound or stress flag) the original
+single-client cycle semantics below are unchanged.
 
 One server is started and every project source is opened. Each cycle sends a
 real didChange edit (a trailing comment toggled on the probe file), then Q
@@ -333,9 +339,25 @@ def _rss_slope_mib_per_hour(samples):
     return ((n * sxy - sx * sy) / denom) * 3600.0
 
 
+def _pressure_text(text, mib):
+    head = "\n# bestowen-soak pressure "
+    padding = int(mib * 1024 * 1024) - len(head)
+    return text + head + ("x" * max(0, padding)) + "\n"
+
+
+def _wait_for_exit(proc, timeout):
+    deadline = time.monotonic() + timeout
+    while deadline > time.monotonic():
+        if proc.poll() is not None:
+            return True
+        time.sleep(0.01)
+    return proc.poll() is not None
+
+
 def _run_duration(root, binary, queries, timeout, max_growth_mib,
                   clients_n, duration, json_path, max_rss_mib=None,
-                  max_leak_mib_per_hour=None, sample_seconds=10.0):
+                  max_leak_mib_per_hour=None, sample_seconds=10.0,
+                  crash_recovery=False, memory_pressure_mib=None):
     """N threads, each with its own server/client pair, until a deadline."""
     files = sources(root)
     if not files:
@@ -349,7 +371,9 @@ def _run_duration(root, binary, queries, timeout, max_growth_mib,
         return 2
     print(f"lsp_soak: {root} files={len(files)} binary={binary} "
           f"clients={clients_n} duration={duration:.0f}s "
-          f"queries={queries} timeout={timeout:.0f}s")
+          f"queries={queries} timeout={timeout:.0f}s "
+          f"crash_recovery={crash_recovery} "
+          f"memory_pressure_mib={memory_pressure_mib}")
     print(f"rss bound: growth at most {max_growth_mib:.0f} MiB per client, "
           f"peak at most {max_rss_mib} MiB, leak slope at most "
           f"{max_leak_mib_per_hour} MiB/h, sampled every {sample_seconds:.3g}s")
@@ -383,6 +407,7 @@ def _run_duration(root, binary, queries, timeout, max_growth_mib,
                   f"callers={probe['n_callers']}")
             stats = [{"id": i, "cycles": 0, "queries": 0, "crashes": 0,
                       "empty_answers": 0, "restarts": 0, "error": None,
+                      "crash_recoveries": 0, "memory_pressure_mib": 0.0,
                       "rss_before_mib": None, "rss_after_mib": None,
                       "rss_peak_mib": None, "rss_samples": [],
                       "_latencies": {f: [] for f in FEATURES}}
@@ -448,6 +473,17 @@ def _run_duration(root, binary, queries, timeout, max_growth_mib,
                         if now - last_rss >= sample_seconds:
                             last_rss = now
                             sample_rss()
+                    if memory_pressure_mib and not stop.is_set():
+                        pre_pressure = client.texts[def_path]
+                        client.edit(def_path, _pressure_text(pre_pressure, memory_pressure_mib))
+                        try:
+                            check_all(client, probe, latencies)
+                            st["queries"] += 1
+                            sample_rss()
+                        finally:
+                            client.edit(def_path, pre_pressure)
+                        check_all(client, probe)
+                        st["memory_pressure_mib"] = memory_pressure_mib
                     st["rss_after_mib"] = rss_mib(client.server.proc.pid)
                     if st["rss_after_mib"] is not None:
                         final_rss = st["rss_after_mib"]
@@ -459,6 +495,13 @@ def _run_duration(root, binary, queries, timeout, max_growth_mib,
                                                else max(peak, final_rss))
                     if stop.is_set():
                         return
+                    if crash_recovery:
+                        client.server.proc.kill()
+                        if not _wait_for_exit(client.server.proc, timeout):
+                            raise SoakError("server did not exit after kill for crash recovery")
+                        client = Client(binary, timeout, root, files)
+                        check_all(client, probe)
+                        st["crash_recoveries"] += 1
                     rename_phase(client, probe, disk_texts)
                     check_all(client, probe)
                     client.close()
@@ -534,7 +577,9 @@ def _run_duration(root, binary, queries, timeout, max_growth_mib,
             failed = True
         print(f"client {st['id']}: cycles={st['cycles']} queries={st['queries']} "
               f"crashes={st['crashes']} empty_answers={st['empty_answers']} "
-              f"restarts={st['restarts']} rss_before={_fmt_mib(before)} MiB "
+              f"restarts={st['restarts']} crash_recoveries={st['crash_recoveries']} "
+              f"memory_pressure_mib={st['memory_pressure_mib']:.3g} "
+              f"rss_before={_fmt_mib(before)} MiB "
               f"rss_after={_fmt_mib(after)} MiB rss_growth={_fmt_mib(row['rss_growth_mib'])} MiB "
               f"rss_peak={_fmt_mib(peak)} MiB "
               f"rss_slope={_fmt_mib(slope) if slope is None else format(slope, '.2f')} MiB/h "
@@ -554,6 +599,8 @@ def _run_duration(root, binary, queries, timeout, max_growth_mib,
         "crashes": sum(r["crashes"] for r in public),
         "empty_answers": sum(r["empty_answers"] for r in public),
         "restarts": sum(r["restarts"] for r in public),
+        "crash_recoveries": sum(r["crash_recoveries"] for r in public),
+        "memory_pressure_mib_per_client": memory_pressure_mib,
         "elapsed_seconds": elapsed,
         "latencies": {f: _latency_stats(pooled[f]) for f in FEATURES},
     }
@@ -561,6 +608,7 @@ def _run_duration(root, binary, queries, timeout, max_growth_mib,
         print(f"aggregate: clients={clients_n} cycles={aggregate['cycles']} "
               f"queries={aggregate['queries']} crashes={aggregate['crashes']} "
               f"empty_answers={aggregate['empty_answers']} restarts={aggregate['restarts']} "
+              f"crash_recoveries={aggregate['crash_recoveries']} "
               f"elapsed={elapsed:.1f}s")
         for feature in FEATURES:
             s = aggregate["latencies"][feature]
@@ -582,6 +630,8 @@ def _run_duration(root, binary, queries, timeout, max_growth_mib,
             "max_rss_mib": max_rss_mib,
             "max_leak_mib_per_hour": max_leak_mib_per_hour,
             "sample_seconds": sample_seconds,
+            "crash_recovery": crash_recovery,
+            "memory_pressure_mib_per_client": memory_pressure_mib,
             "probe": ({"name": probe["name"]} if probe else None),
             "clients": public,
             "aggregate": aggregate,
@@ -598,14 +648,17 @@ def _run_duration(root, binary, queries, timeout, max_growth_mib,
 
 def run(root, binary, cycles, queries, timeout, max_growth_mib,
         clients=1, duration=None, json_path=None, max_rss_mib=None,
-        max_leak_mib_per_hour=None, sample_seconds=10.0):
-    if duration is not None or clients != 1:
+        max_leak_mib_per_hour=None, sample_seconds=10.0,
+        crash_recovery=False, memory_pressure_mib=None):
+    if duration is not None or clients != 1 or crash_recovery or memory_pressure_mib:
         return _run_duration(root, binary, queries, timeout, max_growth_mib,
                              clients,
                              duration if duration is not None else DEFAULT_DURATION_SECONDS,
                              json_path, max_rss_mib=max_rss_mib,
                              max_leak_mib_per_hour=max_leak_mib_per_hour,
-                             sample_seconds=sample_seconds)
+                             sample_seconds=sample_seconds,
+                             crash_recovery=crash_recovery,
+                             memory_pressure_mib=memory_pressure_mib)
     files = sources(root)
     if not files:
         print(f"lsp_soak: no Elixir sources under {root}", file=sys.stderr)
@@ -785,6 +838,18 @@ def _selftest():
     flat = [{"t_s": 5.0, "rss_mib": 100.0}, {"t_s": 5.0, "rss_mib": 110.0}]
     if _rss_slope_mib_per_hour(flat) is not None:
         failures.append("slope with zero time spread is not None")
+    pressured = _pressure_text("defmodule A do\n", 1)
+    if len("defmodule A do\n") + 1024 * 1024 > len(pressured) or not pressured.startswith("defmodule A do\n"):
+        failures.append("pressure text does not pad past 1 MiB over the original text")
+    sleeper = sp.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        sleeper.kill()
+        if not _wait_for_exit(sleeper, 5):
+            failures.append("killed sleeper did not exit within the wait bound")
+    finally:
+        if sleeper.poll() is None:
+            sleeper.kill()
+            sleeper.wait(timeout=5)
     with tempfile.TemporaryDirectory() as tmp:
         base = pathlib.Path(tmp)
         fake = base / "fake_lsp.py"
@@ -892,11 +957,32 @@ def _selftest():
         out = run_fake("empty", extra=["--clients", "2", "--duration", "5"])
         if out.returncode != 1 or "soak: FAIL" not in out.stdout:
             failures.append(f"empty multi-client fake exited {out.returncode}, expected 1/FAIL")
+        out = run_fake("ok", extra=["--clients", "2", "--duration", "2",
+                                    "--sample-seconds", "1",
+                                    "--max-rss-mib", "4096",
+                                    "--crash-recovery",
+                                    "--memory-pressure-mib", "1",
+                                    "--json", str(json_path)])
+        if out.returncode != 0:
+            failures.append(f"stress fake exited {out.returncode}: "
+                            f"{(out.stderr or out.stdout).strip()[:160]}")
+        if out.stdout.count("crash_recoveries=1") != 2 or "memory_pressure_mib=1 " not in out.stdout:
+            failures.append("stress fake did not report one crash recovery and 1 MiB pressure per client")
+        try:
+            stressed = json.loads(json_path.read_text())
+            if not stressed.get("crash_recovery") \
+                    or stressed.get("memory_pressure_mib_per_client") != 1 \
+                    or stressed["aggregate"]["crash_recoveries"] != 2 \
+                    or any(r["crash_recoveries"] != 1 or r["memory_pressure_mib"] != 1
+                           for r in stressed["clients"]):
+                failures.append(f"stress JSON wrong: {str(stressed)[:160]}")
+        except Exception as exc:
+            failures.append(f"stress JSON unreadable: {exc}")
 
     for failure in failures:
         print(f"selftest: {failure}", file=sys.stderr)
     print(f"selftest: passes a good fake, refuses empty, dying and hanging "
-          f"ones, checks 2-client duration bounds, {len(failures)} failed")
+          f"ones, checks 2-client duration bounds and stress recovery/pressure, {len(failures)} failed")
     return 1 if failures else 0
 
 
@@ -932,6 +1018,16 @@ def main():
     parser.add_argument("--sample-seconds", type=float, default=argparse.SUPPRESS,
                         help="duration mode: periodic RSS sample interval in "
                              "seconds (default 10)")
+    parser.add_argument("--crash-recovery", action="store_true",
+                        default=argparse.SUPPRESS,
+                        help="duration mode: kill each server after the loop "
+                             "and require a fresh server to answer all four features")
+    parser.add_argument("--memory-pressure-mib", type=float,
+                        default=argparse.SUPPRESS,
+                        help="duration mode: per client, hold a padded probe "
+                             "definition file of at least this many MiB by didChange, "
+                             "require all four features and the RSS bounds under it, "
+                             "then restore the exact prior text")
     parser.add_argument("--selftest", action="store_true",
                         help="run the fake-server selftest on a tiny fixture")
     args = parser.parse_args()
@@ -944,7 +1040,9 @@ def main():
     duration_set = hasattr(args, "duration")
     bounds_set = (hasattr(args, "max_rss_mib")
                   or hasattr(args, "max_leak_mib_per_hour")
-                  or hasattr(args, "sample_seconds"))
+                  or hasattr(args, "sample_seconds")
+                  or hasattr(args, "crash_recovery")
+                  or hasattr(args, "memory_pressure_mib"))
     if clients_set or duration_set or bounds_set:
         clients = args.clients if clients_set else DEFAULT_CLIENTS
         duration = args.duration if duration_set else DEFAULT_DURATION_SECONDS
@@ -955,6 +1053,8 @@ def main():
     max_leak = getattr(args, "max_leak_mib_per_hour", None)
     sample_seconds = getattr(args, "sample_seconds", 10.0)
     json_path = getattr(args, "json", None)
+    crash_recovery = getattr(args, "crash_recovery", False)
+    memory_pressure_mib = getattr(args, "memory_pressure_mib", None)
     if 1 > clients or (duration is not None and 0 >= duration):
         print("lsp_soak: clients and duration must be positive",
               file=sys.stderr)
@@ -965,7 +1065,8 @@ def main():
         return 2
     if ((max_rss_mib is not None and 0 >= max_rss_mib)
             or (max_leak is not None and 0 > max_leak)
-            or 0 >= sample_seconds):
+            or 0 >= sample_seconds
+            or (memory_pressure_mib is not None and 0 >= memory_pressure_mib)):
         print("lsp_soak: rss bounds must be positive and leak bound "
               "non-negative", file=sys.stderr)
         return 2
@@ -987,7 +1088,9 @@ def main():
                args.timeout, args.max_rss_growth_mib,
                clients=clients, duration=duration, json_path=json_path,
                max_rss_mib=max_rss_mib, max_leak_mib_per_hour=max_leak,
-               sample_seconds=sample_seconds)
+               sample_seconds=sample_seconds,
+               crash_recovery=crash_recovery,
+               memory_pressure_mib=memory_pressure_mib)
 
 
 if __name__ == "__main__":
