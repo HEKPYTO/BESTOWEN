@@ -402,7 +402,10 @@ pub fn compare_main(args: &[String]) -> i32 {
     }
     let corpus_raw = positionals.first().cloned().unwrap_or_default();
     let corpus = corpus_raw.split(':').next().unwrap_or("").to_string();
-    let ebin = positionals.get(1).cloned();
+    let ebin = positionals
+        .get(1)
+        .filter(|value| !value.is_empty())
+        .cloned();
     if corpus.is_empty() || ebin.is_none() {
         println!("no corpus and _build given; skipping the compiler comparison");
         return 0;
