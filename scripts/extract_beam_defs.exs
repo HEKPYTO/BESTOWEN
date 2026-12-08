@@ -28,7 +28,7 @@ defmodule ExtractBeamDefs do
     # A beam this script cannot decode must not disappear quietly. A module that
     # silently drops out of the comparison shrinks the shared population, which
     # is the direction that makes a gate look better, so the count is reported
-    # on stderr and `compare_compiler.py` surfaces it.
+    # on stderr and the compare_compiler checker surfaces it.
     IO.puts(
       :stderr,
       "#{length(ok)} of #{length(paths)} beams decoded" <>
