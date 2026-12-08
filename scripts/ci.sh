@@ -33,6 +33,15 @@
 set -uo pipefail
 
 cd "$(dirname "$0")/.." || exit 2
+if ! command -v jq >/dev/null 2>&1; then
+  if command -v brew >/dev/null 2>&1; then
+    brew install jq || true
+  fi
+  if ! command -v jq >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
+    sudo apt-get update && sudo apt-get install -y jq || true
+  fi
+  command -v jq >/dev/null 2>&1 || { echo "jq is required by scripts/ci.sh but is not installed" >&2; exit 2; }
+fi
 
 # Defaulted once, here, rather than per step. Under `set -u` every later
 # reference to an unset corpus variable aborts the whole gate, and that has now
@@ -85,6 +94,7 @@ step "test (committed fixture)" env -u BESTOWEN_CORPUS cargo test --locked
 # effect -- and a checker that skips when its binary is missing would then be a
 # green step comparing nothing.
 step "build (for the checkers)" cargo build --release --bin bestowen-cli --bin bestowen
+step "build (for the gates)" cargo build --quiet --manifest-path harness-gates/Cargo.toml
 step "package"              cargo package --allow-dirty
 
 # The collector walk over every root, with each root's file count printed
@@ -97,7 +107,7 @@ collector_walk() {
     # The whole JSON is read, not the first matching line: a reader that stops
     # early closes the pipe, and the CLI panics on the broken pipe it leaves.
     count=$(target/release/bestowen-cli index "$root" --json \
-      | python3 -c 'import json,sys; print(json.load(sys.stdin)["files"])') || return 1
+      | jq -r '.files') || return 1
     printf "  %-72s %5s files\n" "$root" "$count"
   done
 }
@@ -115,10 +125,10 @@ fi
 # The two binaries are the whole surface an editor touches, and a crash in either
 # takes the session down rather than a test. Nothing else sends broken bytes.
 step "protocol_robustness"      python3 scripts/protocol_robustness.py
-step "recall_check --selftest"   python3 scripts/recall_check.py --selftest
-step "zero_findings --selftest" python3 scripts/zero_findings.py --selftest
-step "bare_call_probe --selftest" python3 scripts/bare_call_probe.py --selftest
-step "qualified_call_probe --selftest" python3 scripts/qualified_call_probe.py --selftest
+step "recall_check --selftest"   cargo run --quiet --manifest-path harness-gates/Cargo.toml -- recall_check --selftest
+step "zero_findings --selftest" cargo run --quiet --manifest-path harness-gates/Cargo.toml -- zero_findings --selftest
+step "bare_call_probe --selftest" cargo run --quiet --manifest-path harness-gates/Cargo.toml -- bare_call_probe --selftest
+step "qualified_call_probe --selftest" cargo run --quiet --manifest-path harness-gates/Cargo.toml -- qualified_call_probe --selftest
 # The other half of references: how many real calls did it *miss*. Both scripts
 # take ONE root, because the paths in a sites file are relative to that root;
 # handing them a colon-separated multi-root list resolves nothing and they
@@ -151,8 +161,7 @@ fi
 # two of the four steps the guard was written for went unchecked.
 if [ -n "${BESTOWEN_SITES:-}" ] && [ -n "${BESTOWEN_CORPUS:-}" ]; then
   refs_root="${BESTOWEN_CORPUS%%:*}"
-  sites_corpus=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("corpus",""))' \
-    "$BESTOWEN_SITES")
+  sites_corpus=$(jq -r '.corpus // ""' "$BESTOWEN_SITES")
   refs_name=$(basename "$refs_root")
   if [ -n "$sites_corpus" ] && [ "$sites_corpus" != "$refs_name" ]; then
     echo "  FAIL sites file was generated for corpus '$sites_corpus'," \
@@ -165,37 +174,37 @@ fi
 
 if [ -n "${BESTOWEN_SITES:-}" ] && [ -n "${BESTOWEN_CORPUS:-}" ]; then
   refs_root="${BESTOWEN_CORPUS%%:*}"
-  step "recall_check (corpus)"   python3 scripts/recall_check.py \
+  step "recall_check (corpus)"   cargo run --quiet --manifest-path harness-gates/Cargo.toml -- recall_check \
     "$refs_root" "$BESTOWEN_SITES"
-  step "verify_references (corpus)" python3 scripts/verify_references.py \
+  step "verify_references (corpus)" cargo run --quiet --manifest-path harness-gates/Cargo.toml -- verify_references \
     "$refs_root" "$BESTOWEN_SITES"
 else
   echo "  (references corpus recall: no sites file, skipping)"
 fi
-step "verify_references --selftest" python3 scripts/verify_references.py --selftest
+step "verify_references --selftest" cargo run --quiet --manifest-path harness-gates/Cargo.toml -- verify_references --selftest
 # `references` over the wire, not over the CLI. An editor speaks LSP to
 # `bestowen --stdio`; the step above asks `bestowen-cli references`. Both run the
-# one correctness rule in `verify_references.py` over their own transport, so
+# one correctness rule in `verify_references` over their own transport, so
 # they cannot drift into disagreeing about what "correct" means. This is the only
 # check of the *precision* property over LSP -- `bare_call_probe` and
 # `qualified_call_probe` ask `references` over stdio but require every sibling
 # back, which a wrong extra entry would not fail.
 if [ -n "${BESTOWEN_SITES:-}" ] && [ -n "${BESTOWEN_CORPUS:-}" ]; then
-  step "verify_references (corpus, over LSP)" python3 scripts/verify_references.py \
+  step "verify_references (corpus, over LSP)" cargo run --quiet --manifest-path harness-gates/Cargo.toml -- verify_references \
     "${BESTOWEN_CORPUS%%:*}" "$BESTOWEN_SITES" --lsp
 else
   echo "  (references over LSP: no sites file, skipping -- not checked)"
 fi
-step "unclosed_brackets"   python3 scripts/unclosed_brackets.py
+step "unclosed_brackets"   cargo run --quiet --manifest-path harness-gates/Cargo.toml -- unclosed_brackets
 # Needs a compiled corpus, so it self-skips when one is not pointed at. Unset
 # must resolve to a path that is not a directory: `Path("")` is the current
 # one, which would quietly compare the index against this repository.
-step "compare_compiler --selftest" python3 scripts/compare_compiler.py --selftest
+step "compare_compiler --selftest" cargo run --quiet --manifest-path harness-gates/Cargo.toml -- compare_compiler --selftest
 # Only the first root is compared against a compiler: `BESTOWEN_CORPUS` is a
 # colon-separated list and `${VAR%%:*}` takes one. Passing the whole string
 # gave the script a path that is not a directory, so it skipped -- and a skip is
 # a green step, which is how a gate ends up comparing nothing.
-step "compare_compiler"    python3 scripts/compare_compiler.py \
+step "compare_compiler"    cargo run --quiet --manifest-path harness-gates/Cargo.toml -- compare_compiler \
   "$BESTOWEN_CORPUS" "$BESTOWEN_EBIN"
 
 # Per-root diagnostics with the file count beside every number, for the same
@@ -206,21 +215,21 @@ step "compare_compiler"    python3 scripts/compare_compiler.py \
 # unclassified finding fails. There is no library-only mode in the gate;
 # --library-only remains available when invoking the checker directly.
 echo "  zero_findings scope: all files (classified via gate_exceptions.json)"
-step "zero_findings"       python3 scripts/zero_findings.py \
+step "zero_findings"       cargo run --quiet --manifest-path harness-gates/Cargo.toml -- zero_findings \
   "$BESTOWEN_CORPUS"
 
 # Goto-definition, verified against the source text at the position the engine
 # returns: a definition must really declare the name that was asked about.
-step "verify_definition --selftest" python3 scripts/verify_definition.py --selftest
+step "verify_definition --selftest" cargo run --quiet --manifest-path harness-gates/Cargo.toml -- verify_definition --selftest
 # Guarded here as well as inside the scripts. The scripts' own `is_file()` checks
 # make them skip cleanly, which is right when called directly but wrong here: the
 # gate would print "verify_definition   ok" for a run that checked nothing, which
 # is the vacuous-green hazard this script keeps warning about. A skip must read
 # as a skip in the gate's own output.
 if [ -n "${BESTOWEN_SITES:-}" ]; then
-  step "verify_definition"   python3 scripts/verify_definition.py \
+  step "verify_definition"   cargo run --quiet --manifest-path harness-gates/Cargo.toml -- verify_definition \
     "$BESTOWEN_CORPUS" "$BESTOWEN_SITES"
-  step "verify_hover"        python3 scripts/verify_hover.py \
+  step "verify_hover"        cargo run --quiet --manifest-path harness-gates/Cargo.toml -- verify_hover \
     "$BESTOWEN_CORPUS" "$BESTOWEN_SITES"
 else
   echo "  (verify_definition, verify_hover: no sites file, skipped -- not checked)"
@@ -241,9 +250,9 @@ for bare_probe in "${_probe_roots[@]}"; do
   [ -d "$bare_probe" ] || continue
   ROOTS+=("$bare_probe")
   step "bare_call_probe ${bare_probe##*/}" \
-    python3 scripts/bare_call_probe.py "$bare_probe"
+    cargo run --quiet --manifest-path harness-gates/Cargo.toml -- bare_call_probe "$bare_probe"
   step "qualified_call_probe ${bare_probe##*/}" \
-    python3 scripts/qualified_call_probe.py "$bare_probe"
+    cargo run --quiet --manifest-path harness-gates/Cargo.toml -- qualified_call_probe "$bare_probe"
 done
 if [ "${#ROOTS[@]}" -eq 0 ]; then
   echo "  (bare/qualified probes: no corpus roots, skipped -- not checked)"
@@ -253,12 +262,12 @@ fi
 # has not been fetched.
 step "public_corpus_check"    ./scripts/public_corpus_check.sh
 step "check_readme_claims --selftest" \
-  python3 scripts/check_readme_claims.py --selftest
+  cargo run --quiet --manifest-path harness-gates/Cargo.toml -- check_readme_claims --selftest
 # The claim checker compares the README with the full public corpus, not the
 # single feature-probe root that BESTOWEN_CORPUS may name.
 if [ "${#PUBLIC_ROOTS[@]}" -gt 0 ]; then
   step "check_readme_claims (public)" \
-    python3 scripts/check_readme_claims.py "$(IFS=:; echo "${PUBLIC_ROOTS[*]}")"
+    cargo run --quiet --manifest-path harness-gates/Cargo.toml -- check_readme_claims "$(IFS=:; echo "${PUBLIC_ROOTS[*]}")"
 else
   echo "  (README claims: no roots under BESTOWEN_PUBLIC_CORPUS, so no figures were compared -- skipping)"
 fi
@@ -272,17 +281,17 @@ fi
 # "verified end to end".
 if [ "${#ROOTS[@]}" -gt 0 ]; then
   step "broken_project_check --selftest" \
-    python3 scripts/broken_project_check.py --selftest
-  step "broken_project_check (public)" python3 scripts/broken_project_check.py \
+    cargo run --quiet --manifest-path harness-gates/Cargo.toml -- broken_project_check --selftest
+  step "broken_project_check (public)" cargo run --quiet --manifest-path harness-gates/Cargo.toml -- broken_project_check \
     "${ROOTS[0]}"
 else
   echo "  (broken-project check: no public corpus roots, skipped -- not checked)"
 fi
 
 step "verify_document_symbol --selftest" \
-  python3 scripts/verify_document_symbol.py --selftest
+  cargo run --quiet --manifest-path harness-gates/Cargo.toml -- verify_document_symbol --selftest
 
-step "verify_document_symbol" python3 scripts/verify_document_symbol.py \
+step "verify_document_symbol" cargo run --quiet --manifest-path harness-gates/Cargo.toml -- verify_document_symbol \
   "$BESTOWEN_CORPUS"
 
 echo

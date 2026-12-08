@@ -5,7 +5,8 @@ Verification tooling. Nothing here is a project dependency and nothing is shippe
 | Script | What it does |
 |---|---|
 | `ci.sh` | Runs the pull-request gate, then the corpus steps that need `BESTOWEN_CORPUS`. The claim checker gets the full root set under `BESTOWEN_PUBLIC_CORPUS`, not the single feature-probe root. Both skip when no roots are given. |
-| `check_readme_claims.py` | Derives the public corpus figures from the full root set given: repository count, collected and indexed files, broken-file split, lost bytes, and bare and qualified call sites. Compares them with the README, then checks documentation links against tracked files, table shapes, package file count and the no-em-dash rule. `--selftest` proves each check can fail. |
+| `../harness-gates` | The Rust gate checkers (binary `bestowen-gates`, package `bestowen-gates`, `serde_json` only, standalone crate outside the root workspace). Each checker runs from the repository root as `cargo run --quiet --manifest-path harness-gates/Cargo.toml -- NAME` where NAME is one of `recall_check`, `verify_references`, `verify_definition`, `verify_hover`, `verify_document_symbol`, `zero_findings`, `bare_call_probe`, `qualified_call_probe`, `broken_project_check`, `unclosed_brackets`, `compare_compiler` or `check_readme_claims`, with the same flags the former scripts took (`--selftest`, `--library-only`, `--lsp`). The reviewed exceptions manifest stays at `scripts/gate_exceptions.json`. |
+| `check_readme_claims` | Derives the public corpus figures from the full root set given: repository count, collected and indexed files, broken-file split, lost bytes, and bare and qualified call sites. Compares them with the README, then checks documentation links against tracked files, table shapes, package file count and the no-em-dash rule. `--selftest` proves each check can fail. |
 | `public_corpus_check.sh` | Runs the parse-failure ratchet over the public repositories. |
 | `validate-sarif.sh` | Validates `bestowen-cli check` output against the SARIF 2.1.0 schema with `ajv`. |
 | `hooks/pre-commit` | Format and lint gate. No tests. |
@@ -14,26 +15,23 @@ Verification tooling. Nothing here is a project dependency and nothing is shippe
 | `fetch_competitors.sh` | Downloads and SHA-256-verifies the pinned elixir-ls v0.31.1 release, pre-installs it under `--dest`, and builds the pinned Lexical v0.7.3 source tarball with the current toolchain. `--check` verifies pins and built tools and changes nothing. Performs network downloads when invoked without `--check`. |
 | `lexical-version-gate.patch` | Applied by `fetch_competitors.sh` to the Lexical v0.7.3 source before building. Extends the runtime version gate in `Lexical.Server.Boot` to Elixir 1.19/1.20 and OTP 28/29. |
 | `measure_lsp.py` | Load and warm-query latency over LSP on one project, with no comparison tool involved. |
-| `edit_profile.py` | Times an edit that moves the workspace against one that does not. |
-| `broken_project_check.py` | Breaks one real file, opens the whole project and checks that the other files still answer. |
+| `broken_project_check` | Breaks one real file, opens the whole project and checks that the other files still answer. |
 | `lsp_soak.py` | Soaks one server over a corpus: repeated didChange edits plus references, definition, hover and documentSymbol queries at a known probe, a corpus-wide rename by didChange, a restart, server RSS growth against a printed bound, and per-feature p50/p95 latency. `--selftest` drives a fake server at the process boundary over a tiny fixture. |
 | `protocol_robustness.py` | Sends malformed input to the CLI and the server and fails on a crash or hang. |
 | `lsp_conformance.py` | Runs vscode, neovim, emacs and minimal client profiles through the full lifecycle with response-shape and error-code checks, a malformed-input matrix (bad framing must error, be ignored, or exit cleanly, then still answer valid traffic), kill-and-restart recovery, and a bounded-file RSS case. Defaults to Phoenix in the public corpus. `--selftest` drives a good, bad-shape and panicking fake server at the process boundary. CI runs its selftest and a bounded fixture run in the soak job. |
-| `recall_check.py` | For each probe target, requires every qualified call in the source to appear in `references`. |
-| `verify_references.py` | Reads every reported reference position out of the corpus source and rejects unjustified positions. |
-| `verify_definition.py` | Reads every answer out of the source and requires a definition of the requested name. |
-| `verify_hover.py` | Requires the hover card to name the requested function and arity. |
-| `verify_document_symbol.py` | Compares `documentSymbol` with the declarations in the file itself. |
-| `compare_compiler.py` | Diffs the index against the compiler's own record of the functions it built. |
+| `recall_check` | For each probe target, requires every qualified call in the source to appear in `references`. |
+| `verify_references` | Reads every reported reference position out of the corpus source and rejects unjustified positions. |
+| `verify_definition` | Reads every answer out of the source and requires a definition of the requested name. |
+| `verify_hover` | Requires the hover card to name the requested function and arity. |
+| `verify_document_symbol` | Compares `documentSymbol` with the declarations in the file itself. |
+| `compare_compiler` | Diffs the index against the compiler's own record of the functions it built. |
 | `oracle_def_counts.exs` | Prints the definitions Elixir's own parser sees in one file. |
 | `extract_beam_defs.exs` | Prints the compiler's function record from a compiled `.beam` file. |
-| `elixir_parse_oracle.py` | Compares accept and reject sets against `Code.string_to_quoted!`. Needs Elixir on `PATH`. |
-| `bare_call_probe.py` | Asks `definition` at each bare call site and reads the answer back from the source. Default is all files; candidate false negatives fail unless they exactly match a reviewed entry in `gate_exceptions.json` (counted by category). `--library-only` (or `BESTOWEN_LIBRARY_ONLY=1`) drops sites under `test`/`tests`/`test_fixtures` before scanning and probing. |
-| `qualified_call_probe.py` | Asks `definition` at each qualified call site and reads the answer back from the source. Default is all files; candidate false negatives fail unless they exactly match a reviewed entry in `gate_exceptions.json` (counted by category). `--library-only` (or `BESTOWEN_LIBRARY_ONLY=1`) drops sites under `test`/`tests`/`test_fixtures` before scanning and probing. |
-| `zero_findings.py` | Runs `check` per root, with the root's file count beside its finding count. Default scope is every file: a finding passes only via an exact reviewed entry in `gate_exceptions.json` (classified and counted by category); anything unclassified fails. `--library-only` ignores findings under `test`, `tests` and `test_fixtures` segments, counted and labelled separately. `scripts/ci.sh` always runs the all-files classified scope. |
-| `gate_exceptions.py` / `gate_exceptions.json` | The reviewed exception manifest for the all-files gate. Each entry names its kind (`zero_findings`, `bare_probe`, or `qualified_probe`), corpus root (last two path components, e.g. `elixir-lang/elixir`), relative file, line, column when relevant, symbol/arity or exact message, category, and a human reason. Matching is exact per site, so a new finding fails until a human inspects it and adds an entry. |
-| `unclosed_brackets.py` | Checks that broken input produces a diagnostic. |
-| `refresh_oracle_answers.py` | Re-records only Bestowen's answers in the recorded oracle. Refuses to write if an oracle answer would change. |
+| `bare_call_probe` | Asks `definition` at each bare call site and reads the answer back from the source. Default is all files; candidate false negatives fail unless they exactly match a reviewed entry in `gate_exceptions.json` (counted by category). `--library-only` (or `BESTOWEN_LIBRARY_ONLY=1`) drops sites under `test`/`tests`/`test_fixtures` before scanning and probing. |
+| `qualified_call_probe` | Asks `definition` at each qualified call site and reads the answer back from the source. Default is all files; candidate false negatives fail unless they exactly match a reviewed entry in `gate_exceptions.json` (counted by category). `--library-only` (or `BESTOWEN_LIBRARY_ONLY=1`) drops sites under `test`/`tests`/`test_fixtures` before scanning and probing. |
+| `zero_findings` | Runs `check` per root, with the root's file count beside its finding count. Default scope is every file: a finding passes only via an exact reviewed entry in `gate_exceptions.json` (classified and counted by category); anything unclassified fails. `--library-only` ignores findings under `test`, `tests` and `test_fixtures` segments, counted and labelled separately. `scripts/ci.sh` always runs the all-files classified scope. |
+| `gate_exceptions.json` | The reviewed exception manifest for the all-files gate. Each entry names its kind (`zero_findings`, `bare_probe`, or `qualified_probe`), corpus root (last two path components, e.g. `elixir-lang/elixir`), relative file, line, column when relevant, symbol/arity or exact message, category, and a human reason. Matching is exact per site, so a new finding fails until a human inspects it and adds an entry. |
+| `unclosed_brackets` | Checks that broken input produces a diagnostic. |
 | `fetch_expert.sh` | Downloads and verifies the external Elixir language server used to produce an oracle. Performs a network download when invoked without `--check`. |
 
 ## Corpus runs
@@ -43,7 +41,7 @@ Set `BESTOWEN_CORPUS` to a colon-separated list of public Elixir repository root
 ```sh
 BESTOWEN_CORPUS=/path/to/public/a:/path/to/public/b scripts/ci.sh
 BESTOWEN_PUBLIC_CORPUS=/path/to/public_corpus scripts/fetch_public_corpus.sh --check
-python3 scripts/check_readme_claims.py /path/to/public/a
+cargo run --quiet --manifest-path harness-gates/Cargo.toml -- check_readme_claims /path/to/public/a
 ```
 
 ## Selftests
