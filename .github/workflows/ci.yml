@@ -275,11 +275,11 @@ jobs:
       - name: Build release binary
         shell: bash
         run: cargo build --release --locked --bin bestowen
-      - name: Multi-client soak (2 clients, 10 seconds, committed fixture)
+      - name: Multi-client soak (2 clients, 20 seconds, crash/memory, committed fixture)
         shell: bash
         run: |
           set -o pipefail
-          python3 scripts/lsp_soak.py tests/differential/fixture --binary target/release/bestowen --clients 2 --duration 10 --json soak.json 2>&1 | tee soak.log
+          python3 scripts/lsp_soak.py tests/differential/fixture --binary target/release/bestowen --clients 2 --duration 20 --crash-recovery --memory-pressure-mib 16 --max-rss-mib 512 --max-rss-growth-mib 256 --json soak.json 2>&1 | tee soak.log
       - name: LSP conformance (committed fixture, 20 memory files)
         shell: bash
         run: |

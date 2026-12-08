@@ -2,9 +2,11 @@ name: soak
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
   schedule:
-    # Nightly 03:17 UTC. Deliberately not a PR/push check: the run holds
-    # 8 clients against the corpus for 7200 seconds.
+    # Scheduled nightly 03:17 UTC and on pushes to main. Deliberately not a
+    # PR check: the run holds 8 clients against the corpus for 10800 seconds.
     - cron: "17 3 * * *"
 
 permissions:
@@ -15,9 +17,9 @@ env:
   BESTOWEN_PUBLIC_CORPUS: ${{ github.workspace }}/../public-corpus
 
 jobs:
-  soak:
+  soak-3h:
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 260
     steps:
       - uses: actions/checkout@v7
 
@@ -58,13 +60,14 @@ jobs:
       # about 98 MiB, so 50 MiB/h is more than 5x the observed worst slope
       # while still far below the 256 MiB total-growth bound. Tighten it
       # once longer nightly history exists.
-      - name: Run the 8-client soak
+      - name: Run the 8-client 3-hour soak
         shell: bash
         run: |
           set -o pipefail
           python3 scripts/lsp_soak.py \
             "$BESTOWEN_PUBLIC_CORPUS/phoenixframework/phoenix" \
-            --clients 8 --duration 7200 --sample-seconds 60 \
+            --clients 8 --duration 10800 --sample-seconds 60 \
+            --crash-recovery --memory-pressure-mib 16 \
             --max-rss-mib 512 --max-leak-mib-per-hour 50 \
             --max-rss-growth-mib 256 \
             --binary target/release/bestowen \
