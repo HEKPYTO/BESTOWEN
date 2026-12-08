@@ -80,15 +80,15 @@ jobs:
       # Pinned corpus: fetch_public_corpus.sh clones each repo at its
       # pinned SHA and skips repos already present, so the cache under
       # $HOME/.cache persists across runs on this runner. The verify loop
-      # fails the run unless Phoenix and Livebook sit exactly at their
-      # pinned HEADs; delete the cache dir to refetch from scratch.
-      - name: Fetch and verify the pinned corpus (Phoenix, Livebook)
+      # fails the run unless Phoenix, Livebook, Ecto and Plug sit exactly
+      # at their pinned HEADs; delete the cache dir to refetch from scratch.
+      - name: Fetch and verify the pinned corpus (Phoenix, Livebook, Ecto, Plug)
         shell: bash
         run: |
           set -euo pipefail
           echo "BENCH_CORPUS_ROOT=$HOME/.cache/bestowen-public-corpus" >> "$GITHUB_ENV"
           BESTOWEN_PUBLIC_CORPUS="$HOME/.cache/bestowen-public-corpus" bash scripts/fetch_public_corpus.sh
-          for repo in phoenixframework/phoenix livebook-dev/livebook; do
+          for repo in phoenixframework/phoenix livebook-dev/livebook elixir-ecto/ecto elixir-plug/plug; do
             want=$(bash scripts/fetch_public_corpus.sh --refs | awk -v r="$repo" '$1 == r {print $2}')
             got=$(git -C "$HOME/.cache/bestowen-public-corpus/$repo" rev-parse HEAD)
             echo "$repo pinned $want measured $got"
@@ -126,13 +126,15 @@ jobs:
           set -euo pipefail
           ./target/release/examples/sites "$BENCH_CORPUS_ROOT/phoenixframework/phoenix" --probes 60 --out "$RUNNER_TEMP/sites-phoenix.json"
           ./target/release/examples/sites "$BENCH_CORPUS_ROOT/livebook-dev/livebook" --probes 60 --out "$RUNNER_TEMP/sites-livebook.json"
+          ./target/release/examples/sites "$BENCH_CORPUS_ROOT/elixir-ecto/ecto" --probes 60 --out "$RUNNER_TEMP/sites-ecto.json"
+          ./target/release/examples/sites "$BENCH_CORPUS_ROOT/elixir-plug/plug" --probes 60 --out "$RUNNER_TEMP/sites-plug.json"
 
       # The four-tool harness. Cold and warm stay separate in the JSON;
       # wins require the paired bootstrap CI to exclude zero and the
       # median paired difference to clear --min-effect-ms. Load is
       # recorded per tool in the JSON (load_before/load_after) and in
       # the log around the run; this runner must carry no other load.
-      - name: Run the four-tool benchmark on Phoenix and Livebook
+      - name: Run the four-tool benchmark on Phoenix, Livebook, Ecto and Plug
         shell: bash
         env:
           BENCH_CORPUS_ROOT: ${{ env.BENCH_CORPUS_ROOT }}
@@ -147,8 +149,12 @@ jobs:
             --tool 'lexical=/tmp/bestowen-competitors/lexical/bin/start_lexical.sh' \
             --sites "phoenix=$RUNNER_TEMP/sites-phoenix.json" \
             --sites "livebook=$RUNNER_TEMP/sites-livebook.json" \
+            --sites "ecto=$RUNNER_TEMP/sites-ecto.json" \
+            --sites "plug=$RUNNER_TEMP/sites-plug.json" \
             --corpus "$BENCH_CORPUS_ROOT/phoenixframework/phoenix" \
             --corpus "$BENCH_CORPUS_ROOT/livebook-dev/livebook" \
+            --corpus "$BENCH_CORPUS_ROOT/elixir-ecto/ecto" \
+            --corpus "$BENCH_CORPUS_ROOT/elixir-plug/plug" \
             --cold-rounds 3 \
             --warm-repeats "${{ inputs.iterations }}" \
             --timeout 900 \
