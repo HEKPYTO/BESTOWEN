@@ -73,7 +73,7 @@ while [ $# -gt 0 ]; do
 done
 
 load1() { sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | awk '{print $1}'; }
-now_ms() { python3 -c 'import time; print(int(time.time() * 1000))'; }
+now_ms() { perl -MTime::HiRes=gettimeofday -e 'printf "%d\n", gettimeofday()*1000' 2>/dev/null || echo $(( $(date +%s) * 1000 )); }
 ex_files() { find "$1" -name '*.ex' -not -path '*/_build/*' -not -path '*/deps/*' \
                  -not -path '*/.git/*' 2>/dev/null | wc -l | tr -d ' '; }
 
@@ -210,7 +210,7 @@ echo "  $TIMEOUT s, because an unanswered corpus is a missing measurement,"
 echo "  not a fast one"
 LSP_ARGS=()
 for corpus in "${USABLE[@]}"; do LSP_ARGS+=(--corpus "$corpus"); done
-python3 -u scripts/benchmark_lsp.py --tool "bestowen=$BESTOWEN --stdio" --tool "expert=$EXPERT --stdio" \
+cargo run --quiet --manifest-path harness-bench/Cargo.toml -- benchmark --tool "bestowen=$BESTOWEN --stdio" --tool "expert=$EXPERT --stdio" \
     "${LSP_ARGS[@]}" --probes "$PROBES" --cold-rounds "$COLD_N" \
     --warm-repeats "$REPEATS" --timeout "$TIMEOUT" \
     --logs "$ARTIFACTS" --out "$ARTIFACTS/lsp.json"
@@ -226,13 +226,12 @@ if [ "$RUN_PARITY" = no ]; then
     LSP_STATUS=2
 elif [ ! -f "$ORACLE" ]; then
     echo "  NOT MEASURED: $ORACLE is absent, so no comparison with expert exists."
-    echo "  Produce it with tests/differential/capture.py as"
+    echo "  Produce it with the harness-bench capture subcommand as"
     echo "  tests/differential/README.md describes."
     LSP_STATUS=2
 else
-    ORACLE_VERSION=$(python3 -c \
-        'import json,sys; print(json.load(open(sys.argv[1]))["expert_version"])' \
-        "$ORACLE")
+    ORACLE_VERSION=$(jq -r '.expert_version // "unknown"' "$ORACLE" 2>/dev/null \
+        || sed -n 's/.*"expert_version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$ORACLE" | head -1)
     ORACLE_WHEN=$(date -r "$ORACLE" '+%Y-%m-%d %H:%M')
     echo "  oracle $ORACLE recorded against expert $ORACLE_VERSION on $ORACLE_WHEN"
     if [ "$ORACLE_VERSION" != "$EXPERT_VERSION" ]; then

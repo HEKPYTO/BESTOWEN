@@ -108,7 +108,7 @@ if [ ! -f "$ELS_DIR/launch.exs" ]; then
     if command -v unzip >/dev/null 2>&1; then
         unzip -q -o "$DOWNLOADS/$ELS_ASSET" -d "$ELS_DIR"
     else
-        python3 -m zipfile -e "$DOWNLOADS/$ELS_ASSET" "$ELS_DIR"
+        echo "unzip is required to unpack elixir-ls" >&2; exit 1
     fi
 fi
 if command -v elixir >/dev/null 2>&1; then
@@ -149,7 +149,7 @@ echo
 echo "competitors ready under $DEST"
 echo "example:"
 echo "  scripts/fetch_expert.sh"
-echo "  python3 scripts/benchmark_lsp.py \\"
+echo "  cargo run --quiet --manifest-path harness-bench/Cargo.toml -- benchmark \\"
 echo "    --tool 'bestowen=target/release/bestowen --stdio' \\"
 echo "    --tool 'expert=/tmp/expert-bin/expert --stdio' \\"
 echo "    --tool 'elixir-ls=env -u HEX_OFFLINE ELS_MODE=language_server MIX_INSTALL_DIR=$ELS_CACHES/mix-installs HEX_HOME=$ELS_CACHES/hex MIX_HOME=$ELS_CACHES/mix elixir $ELS_DIR/launch.exs' \\"

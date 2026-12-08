@@ -6,7 +6,7 @@
 //! an identical request sequence -- answers the same sequence through the
 //! resolution the server ships, and reports agreement.
 //!
-//! The oracle is produced by `tests/differential/capture.py`, which drives
+//! The oracle is produced by the `capture` subcommand of `harness-bench`, which drives
 //! both servers and needs the `expert` binary and Elixir. CI has neither, so
 //! the file is absent there and this test says so and returns rather than
 //! passing vacuously.
@@ -165,7 +165,7 @@ fn in_interpolation(source: &str, char: u32) -> bool {
 ///
 /// The line and the character count from the start of the file, and the
 /// character counts UTF-16 code units -- the unit the engine speaks, and the
-/// one `capture.py` records. Counting code points instead is the same count
+/// one `harness-bench capture` records. Counting code points instead is the same count
 /// until a character outside the Basic Multilingual Plane turns up, and then
 /// every position after it is off by one. The line index is the conversion,
 /// so the harness cannot disagree with the engine about it.
@@ -452,7 +452,7 @@ impl<'a> Engine<'a> {
 /// the path a client runs and not a scan the product does not ship. Driving
 /// the library rather than a subprocess buys a test that runs in
 /// milliseconds; the subprocess path is covered by `tests/lsp.rs` and by
-/// `capture.py`, whose recorded `bestowen` answers are asserted against this
+/// `harness-bench capture`, whose recorded `bestowen` answers are asserted against this
 /// one below.
 fn ours(engine: &Engine, root: &Path, hit: &Hit) -> Option<BTreeSet<Hit>> {
     let (file, line, char) = hit;
@@ -556,7 +556,7 @@ fn references_parity_against_expert() {
     let oracle_file = oracle_path();
     if !Path::new(&oracle_file).exists() {
         eprintln!(
-            "{oracle_file} absent: run tests/differential/capture.py against an expert \
+            "{oracle_file} absent: run the harness-bench capture subcommand against an expert \
              binary to measure parity. Differential test skipped."
         );
         return;
@@ -600,7 +600,7 @@ fn references_parity_against_expert() {
     for probe in sites["probes"].as_array().expect("probes") {
         let id = probe["id"].as_str().expect("an id");
         let record = expert[id];
-        // `capture.py` sends `includeDeclaration: false`, so a conformant
+        // `harness-bench capture` sends `includeDeclaration: false`, so a conformant
         // oracle contains no hit on a definition's own head. `expert` returns
         // them anyway (`c528c0e`), which is the oracle being wrong, not this
         // engine. Correct the *data* rather than relaxing the comparison: set
