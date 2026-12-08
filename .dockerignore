@@ -1,0 +1,17 @@
+.git
+.github
+target
+tests
+fuzz
+scripts
+docs
+corpus
+notes
+outputs
+.pi
+.expert
+*.log
+*.beam
+*.plt
+erl_crash.dump
+sites.json
