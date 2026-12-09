@@ -54,6 +54,21 @@ struct Probe {
     resolved: bool,
 }
 
+fn min_arities(files: &Workspace) -> HashMap<(String, String), u32> {
+    let mut out: HashMap<(String, String), u32> = HashMap::new();
+    for (_, src, tree) in files {
+        for m in module_index(tree, src).modules.iter() {
+            for d in &m.defs {
+                let entry = out
+                    .entry((m.name.clone(), d.name.clone()))
+                    .or_insert(d.arity);
+                *entry = (*entry).min(d.arity);
+            }
+        }
+    }
+    out
+}
+
 fn parenthesized(src: &str, lines: &LineIndex, offset: u32, name_len: usize) -> bool {
     let (line, col) = lines.line_col(src, offset as usize);
     let Some(text) = src.lines().nth(line as usize - 1) else {
@@ -137,6 +152,7 @@ fn main() {
             }
         }
     }
+    let min_arities = min_arities(&files);
     let mut ambiguous_probes = 0usize;
     let mut macro_sites: Vec<serde_json::Value> = Vec::new();
 
@@ -193,9 +209,19 @@ fn main() {
             }
             let (line, char) = lines.line_col(src, offset as usize);
             let resolved = target.is_some();
-            let label = target
-                .map(|(m, n, a)| format!("{m}.{n}/{a}"))
-                .unwrap_or_else(|| format!("{} (no target in corpus)", site.name));
+            let label = if let Some((m, n, a)) = &target {
+                let min = min_arities
+                    .get(&(m.clone(), n.clone()))
+                    .copied()
+                    .unwrap_or(*a);
+                if min < *a {
+                    format!("{m}.{n}/{min}..{a}")
+                } else {
+                    format!("{m}.{n}/{a}")
+                }
+            } else {
+                format!("{} (no target in corpus)", site.name)
+            };
             probes.push(Probe {
                 file: path.clone(),
                 line: line - 1,
@@ -285,5 +311,17 @@ mod tests {
         let lines = LineIndex::new(src);
         let offset = src.find("g 1").expect("the call") as u32;
         assert!(!parenthesized(src, &lines, offset, 1));
+    }
+
+    #[test]
+    fn a_default_definition_records_its_lowest_arity() {
+        let src = "defmodule A do\n  def f(a, b \\\\ 1), do: a\nend\n";
+        let files = vec![("a.ex".to_string(), src.to_string(), parse_str(src).syntax)];
+        let arities = min_arities(&files);
+        assert_eq!(
+            arities.get(&("A".to_string(), "f".to_string())),
+            Some(&1),
+            "f/1 and f/2 are one definition with a default"
+        );
     }
 }
