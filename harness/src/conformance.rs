@@ -1195,13 +1195,6 @@ fn default_corpus() -> PathBuf {
             return PathBuf::from(first);
         }
     }
-    if let Ok(home) = std::env::var("HOME") {
-        let candidate = PathBuf::from(home)
-            .join("tests/differential/fixture");
-        if candidate.is_dir() {
-            return candidate;
-        }
-    }
     std::env::current_dir()
         .unwrap_or_default()
         .join("tests/differential/fixture")
