@@ -63,7 +63,7 @@ The LSP runs recorded load 4.10 on 8 cores and did not drop the OS page cache. T
 - Corpus reference recall: 2,259 of 2,259 references found, 100 of 100 probe sets exact, 0 missed and 0 extra.
 - Warm expert comparison: Elixir-ls, 97 fair probes: bestowen p50 24.62 ms, p95 29.96 ms; expert p50 24.79 ms, p95 46.04 ms. Livebook, 99 fair probes: bestowen p50 24.19 ms, p95 29.46 ms; expert p50 24.50 ms, p95 44.93 ms. Both tools returned a non-empty list on every probe over 5 repeats per probe, at load 3.78 to 4.75 with page cache not dropped.
 - Memory: LSP server peak RSS 59.4 MiB after opening 1,004 files.
-- Packaging: 24 files, 459.0 KiB (94.3 KiB compressed).
+- Packaging: 24 files, 489.5 KiB (96.4 KiB compressed).
 
 ## Development
 
