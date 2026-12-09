@@ -95,7 +95,7 @@ fn sites_command(args: &[String]) -> Result<ExitCode, std::string::String> {
     files.sort();
 
     for path in &files {
-        let Ok(source) = std::fs::read_to_string(path) else {
+        let Ok(source) = bestowen::collector::read_capped(path) else {
             continue;
         };
         let parse = parse_str(&source);
@@ -142,7 +142,8 @@ fn parse_command(args: &[String]) -> Result<ExitCode, std::string::String> {
     let Some(path) = path else {
         return Err("parse needs a file\n\n".to_string() + USAGE);
     };
-    let source = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let source = bestowen::collector::read_capped(std::path::Path::new(path))
+        .map_err(|e| format!("{path}: {e}"))?;
 
     let parse = parse_str(&source);
 
@@ -224,7 +225,7 @@ fn references_command(args: &[String]) -> Result<ExitCode, std::string::String> 
 
     let mut trees = Vec::new();
     for path in &files {
-        let Ok(source) = std::fs::read_to_string(path) else {
+        let Ok(source) = bestowen::collector::read_capped(path) else {
             continue;
         };
         let parse = parse_str(&source);
@@ -312,7 +313,7 @@ fn index_command(args: &[String]) -> Result<ExitCode, std::string::String> {
     let mut defs = 0usize;
     let mut parse_errors: Vec<Value> = Vec::new();
     for path in &files {
-        let Ok(source) = std::fs::read_to_string(path) else {
+        let Ok(source) = bestowen::collector::read_capped(path) else {
             continue;
         };
         let parse = parse_str(&source);
@@ -549,7 +550,7 @@ fn check_command(args: &[String]) -> Result<ExitCode, std::string::String> {
     let mut facts = Vec::new();
     let mut parse_findings: Vec<(String, LocatedDiagnostic)> = Vec::new();
     for path in &files {
-        let Ok(source) = std::fs::read_to_string(path) else {
+        let Ok(source) = bestowen::collector::read_capped(path) else {
             continue;
         };
         let parse = parse_str(&source);

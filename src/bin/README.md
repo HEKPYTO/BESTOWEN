@@ -47,7 +47,7 @@ Positions are 0-based on line and column, and the column counts UTF-16 code unit
 
 ## The shared walk
 
-Both binaries call `bestowen::collector::collect`. The walk guards the canonical path of every entry. A directory is entered only when its canonical path lies under the root and has not been entered before. A file is read once. Links outside the root are not followed, and refused links are reported with their reasons.
+Both binaries call `bestowen::collector::collect`. The walk guards the canonical path of every entry. A directory is entered only when its canonical path lies under the root and has not been entered before. A file is read once. Links outside the root are not followed, and refused links are reported with their reasons. Both binaries read collected files through `bestowen::collector::read_capped`, which stops at `MAX_FILE_BYTES`, and `parse` refuses a file over that cap by name instead of reading it.
 
 ## What `check` reports
 

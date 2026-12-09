@@ -68,7 +68,7 @@ impl Server {
         let mut found = collected.files;
         found.sort();
         for path in found {
-            if let Ok(text) = std::fs::read_to_string(&path) {
+            if let Ok(text) = bestowen::collector::read_capped(&path) {
                 self.set_text(&path.to_string_lossy(), text);
             }
         }
@@ -79,7 +79,7 @@ impl Server {
         let mut found = dependencies.files;
         found.sort();
         for path in found {
-            if let Ok(text) = std::fs::read_to_string(&path) {
+            if let Ok(text) = bestowen::collector::read_capped(&path) {
                 let path = path.to_string_lossy().into_owned();
                 self.set_text(&path, text);
                 self.dependencies.insert(path);
