@@ -457,8 +457,9 @@ fn main() {
             )
             .into(),
         );
-        drop(conn);
-        io_threads.join().ok();
+        let _ = conn
+            .receiver
+            .recv_timeout(std::time::Duration::from_millis(100));
         std::process::exit(1);
     }
 

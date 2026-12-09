@@ -1219,8 +1219,21 @@ fn a_non_object_initialize_exits_1() {
         json!(-32600),
         "a non-object initialize is an invalid request: {reply}"
     );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let status = loop {
+        if let Some(status) = child
+            .try_wait()
+            .expect("checking whether the server exited")
+        {
+            break Some(status);
+        }
+        if std::time::Instant::now() >= deadline {
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
     drop(stdin);
-    let status = child.wait().expect("waiting for the server to exit");
+    let status = status.expect("the server must exit while stdin stays open");
     assert_eq!(
         status.code(),
         Some(1),
