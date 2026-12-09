@@ -695,7 +695,8 @@ pub fn contains_call(text: &str, name: &str) -> bool {
     }
     let mut from = 0usize;
     while let Some(rel) = text[from..].find(name) {
-        let after = from + rel + name.len();
+        let at = from + rel;
+        let after = at + name.len();
         let rest = &text[after..];
         let rest = if let Some(stripped) = rest.strip_prefix('?') {
             stripped
@@ -703,6 +704,18 @@ pub fn contains_call(text: &str, name: &str) -> bool {
             rest
         };
         if rest.trim_start().starts_with('(') {
+            return true;
+        }
+        let before_ok = text[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+        let bare_rest = rest.strip_prefix('!').unwrap_or(rest);
+        let after_ok = bare_rest
+            .chars()
+            .next()
+            .is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '_' | '?' | '!' | '.')));
+        if before_ok && after_ok && piped_into_str(&text[..at]) {
             return true;
         }
         from = after;
@@ -766,5 +779,29 @@ mod tests {
     fn a_piped_qualified_call_is_recognised() {
         let prefix: String = "      |> SourceFile.".chars().collect();
         assert!(piped_into_str(&prefix));
+    }
+
+    #[test]
+    fn a_bare_piped_call_is_recognised() {
+        assert!(contains_call(
+            "  |> validate_content_type",
+            "validate_content_type"
+        ));
+    }
+
+    #[test]
+    fn a_bare_identifier_without_a_pipe_is_not_a_call() {
+        assert!(!contains_call(
+            "    validate_content_type",
+            "validate_content_type"
+        ));
+        assert!(!contains_call(
+            "    validate_content_type_other",
+            "validate_content_type"
+        ));
+        assert!(!contains_call(
+            "  |> validate_content_type",
+            "validate_content_types"
+        ));
     }
 }
