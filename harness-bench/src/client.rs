@@ -219,6 +219,29 @@ impl Server {
         character: u64,
         timeout_secs: f64,
     ) -> Result<Option<Hits>, String> {
+        self.references_impl(root, file, line, character, timeout_secs, false)
+    }
+
+    pub(crate) fn references_measured(
+        &self,
+        root: &Path,
+        file: &str,
+        line: u64,
+        character: u64,
+        timeout_secs: f64,
+    ) -> Result<Option<Hits>, String> {
+        self.references_impl(root, file, line, character, timeout_secs, true)
+    }
+
+    fn references_impl(
+        &self,
+        root: &Path,
+        file: &str,
+        line: u64,
+        character: u64,
+        timeout_secs: f64,
+        server_error_as_err: bool,
+    ) -> Result<Option<Hits>, String> {
         let response = self.request(
             "textDocument/references",
             json!({
@@ -229,6 +252,11 @@ impl Server {
             timeout_secs,
         )?;
         let result = response.get("result").cloned().unwrap_or(Value::Null);
+        if server_error_as_err {
+            if let Some(error) = response.get("error") {
+                return Err(format!("server error for references: {error}"));
+            }
+        }
         if result.is_null() {
             return Ok(None);
         }

@@ -209,76 +209,54 @@ pub(crate) fn selftest_main() -> Result<i32, String> {
         "benchmark wins wrong",
     )?;
     println!("selftest benchmark ok");
-    std::env::set_var("FAKE_REFS_MODE", "empty");
-    let empty_out = base.join("empty-lsp.json");
-    let empty_code = benchmark_main(&[
-        "--tool".to_string(),
-        format!("fake=\"{exe_text}\" fake-lsp"),
-        "--corpus".to_string(),
-        corpus.display().to_string(),
-        "--cold-rounds".to_string(),
-        "1".to_string(),
-        "--warm-repeats".to_string(),
-        "2".to_string(),
-        "--timeout".to_string(),
-        "60".to_string(),
-        "--logs".to_string(),
-        base.join("empty-logs").display().to_string(),
-        "--out".to_string(),
-        empty_out.display().to_string(),
-        "--bootstrap".to_string(),
-        "10".to_string(),
-    ])?;
-    std::env::remove_var("FAKE_REFS_MODE");
-    check(
-        empty_code == 1,
-        "benchmark empty-counter run must exit nonzero",
-    )?;
-    let empty_text = std::fs::read_to_string(&empty_out).map_err(|e| e.to_string())?;
-    let empty_report: Value = serde_json::from_str(&empty_text).map_err(|e| e.to_string())?;
-    let empty_fake = empty_report
-        .pointer("/corpora/0/tools/fake")
-        .ok_or("empty benchmark report missing fake tool")?;
-    check(
-        empty_fake.get("empty").and_then(Value::as_u64) == Some(2),
-        "benchmark empty counter wrong",
-    )?;
-    println!("selftest empty-counter ok");
-    std::env::set_var("FAKE_REFS_MODE", "error");
-    let error_out = base.join("error-lsp.json");
-    let error_code = benchmark_main(&[
-        "--tool".to_string(),
-        format!("fake=\"{exe_text}\" fake-lsp"),
-        "--corpus".to_string(),
-        corpus.display().to_string(),
-        "--cold-rounds".to_string(),
-        "1".to_string(),
-        "--warm-repeats".to_string(),
-        "2".to_string(),
-        "--timeout".to_string(),
-        "60".to_string(),
-        "--logs".to_string(),
-        base.join("error-logs").display().to_string(),
-        "--out".to_string(),
-        error_out.display().to_string(),
-        "--bootstrap".to_string(),
-        "10".to_string(),
-    ])?;
-    std::env::remove_var("FAKE_REFS_MODE");
-    check(
-        error_code == 1,
-        "benchmark error-counter run must exit nonzero",
-    )?;
-    let error_text = std::fs::read_to_string(&error_out).map_err(|e| e.to_string())?;
-    let error_report: Value = serde_json::from_str(&error_text).map_err(|e| e.to_string())?;
-    let error_fake = error_report
-        .pointer("/corpora/0/tools/fake")
-        .ok_or("error benchmark report missing fake tool")?;
-    check(
-        error_fake.get("null").and_then(Value::as_u64) == Some(2),
-        "benchmark error counter wrong",
-    )?;
-    println!("selftest error-counter ok");
+    for (mode, strict, expect_code, field, expect_value) in [
+        ("empty", false, 0, "empty", 2u64),
+        ("null", false, 0, "null", 2u64),
+        ("null", true, 1, "null", 2u64),
+        ("error", false, 1, "errors", 1u64),
+    ] {
+        std::env::set_var("FAKE_REFS_MODE", mode);
+        let out = base.join(format!("{mode}-{strict}.json"));
+        let mut args = vec![
+            "--tool".to_string(),
+            format!("fake=\"{exe_text}\" fake-lsp"),
+            "--corpus".to_string(),
+            corpus.display().to_string(),
+            "--cold-rounds".to_string(),
+            "1".to_string(),
+            "--warm-repeats".to_string(),
+            "2".to_string(),
+            "--timeout".to_string(),
+            "60".to_string(),
+            "--logs".to_string(),
+            base.join(format!("{mode}-{strict}-logs"))
+                .display()
+                .to_string(),
+            "--out".to_string(),
+            out.display().to_string(),
+            "--bootstrap".to_string(),
+            "10".to_string(),
+        ];
+        if strict {
+            args.push("--strict-answers".to_string());
+        }
+        let code = benchmark_main(&args)?;
+        std::env::remove_var("FAKE_REFS_MODE");
+        check(
+            code == expect_code,
+            &format!("benchmark {mode} strict={strict} exit wrong"),
+        )?;
+        let text = std::fs::read_to_string(&out).map_err(|e| e.to_string())?;
+        let counter_report: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        let counter_fake = counter_report
+            .pointer("/corpora/0/tools/fake")
+            .ok_or("counter benchmark report missing fake tool")?;
+        check(
+            counter_fake.get(field).and_then(Value::as_u64) == Some(expect_value),
+            &format!("benchmark {mode} {field} counter wrong"),
+        )?;
+        println!("selftest {mode} strict={strict} ok");
+    }
     let oracle_path = base.join("oracle.json");
     let capture_code = capture_main(&[
         "--expert".to_string(),

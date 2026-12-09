@@ -234,6 +234,7 @@ pub(crate) fn capture_main(args: &[String]) -> Result<i32, String> {
         &[
             "expert", "bestowen", "fixture", "sites", "out", "log", "tries", "timeout",
         ],
+        &[],
     )?;
     let Some(expert) = flags.get_one("expert").filter(|value| !value.is_empty()) else {
         return Err("the following arguments are required: --expert".to_string());

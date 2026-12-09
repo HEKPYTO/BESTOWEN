@@ -18,6 +18,7 @@ pub(crate) struct Record {
     pub(crate) answered: u64,
     pub(crate) empty: u64,
     pub(crate) null: u64,
+    pub(crate) errors: u64,
     pub(crate) cold_asked: u64,
     pub(crate) cold_empty: u64,
     pub(crate) cold_null: u64,
@@ -45,6 +46,7 @@ impl Record {
         map.insert("answered".to_string(), json!(self.answered));
         map.insert("empty".to_string(), json!(self.empty));
         map.insert("null".to_string(), json!(self.null));
+        map.insert("errors".to_string(), json!(self.errors));
         map.insert("cold_asked".to_string(), json!(self.cold_asked));
         map.insert("cold_empty".to_string(), json!(self.cold_empty));
         map.insert("cold_null".to_string(), json!(self.cold_null));
@@ -162,7 +164,13 @@ fn run_concurrent(
                     for site in sites {
                         asked += 1;
                         let began = Instant::now();
-                        match server.references(root, &site.file, site.line, site.character, 60.0) {
+                        match server.references_measured(
+                            root,
+                            &site.file,
+                            site.line,
+                            site.character,
+                            60.0,
+                        ) {
                             Ok(Some(hits)) if !hits.is_empty() => {
                                 answered += 1;
                                 latencies.push(began.elapsed().as_secs_f64() * 1000.0);
@@ -252,7 +260,7 @@ fn wait_ready(
                 return None;
             }
             record.cold_asked += 1;
-            match server.references(
+            match server.references_measured(
                 root,
                 &site.file,
                 site.line,
@@ -456,9 +464,10 @@ pub(crate) fn measure(
                 break;
             }
             let began = Instant::now();
-            match server.references(root, &site.file, site.line, site.character, 60.0) {
+            match server.references_measured(root, &site.file, site.line, site.character, 60.0) {
                 Err(error) => {
                     record.error = Some(error);
+                    record.errors += 1;
                     stop = true;
                     break;
                 }

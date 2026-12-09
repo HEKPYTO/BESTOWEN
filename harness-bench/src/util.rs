@@ -21,9 +21,17 @@ impl Flags {
     pub(crate) fn get_one(&self, key: &str) -> Option<String> {
         self.values.get(key).and_then(|list| list.last().cloned())
     }
+
+    pub(crate) fn get_bool(&self, key: &str) -> bool {
+        matches!(self.get_one(key).as_deref(), Some("true") | Some("1"))
+    }
 }
 
-pub(crate) fn parse_flags(args: &[String], value_flags: &[&str]) -> Result<Flags, String> {
+pub(crate) fn parse_flags(
+    args: &[String],
+    value_flags: &[&str],
+    bool_flags: &[&str],
+) -> Result<Flags, String> {
     let mut flags = Flags::default();
     let mut i = 0usize;
     while i < args.len() {
@@ -33,11 +41,18 @@ pub(crate) fn parse_flags(args: &[String], value_flags: &[&str]) -> Result<Flags
                 Some((name, value)) => (name.to_string(), Some(value.to_string())),
                 None => (stripped.to_string(), None),
             };
-            if !value_flags.contains(&name.as_str()) {
+            let is_bool = bool_flags.contains(&name.as_str());
+            if !value_flags.contains(&name.as_str()) && !is_bool {
                 return Err(format!("unknown option --{name}"));
             }
             let value = match inline {
+                Some(value) if is_bool => match value.as_str() {
+                    "true" | "1" => "true".to_string(),
+                    "false" | "0" => "false".to_string(),
+                    _ => return Err(format!("invalid value for --{name}: '{value}'")),
+                },
                 Some(value) => value,
+                None if is_bool => "true".to_string(),
                 None => {
                     i += 1;
                     if i >= args.len() {

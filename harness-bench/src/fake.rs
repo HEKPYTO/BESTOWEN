@@ -58,6 +58,7 @@ pub(crate) fn fake_main(args: &[String]) -> i32 {
                     "documentSymbolProvider": true,
                 }
             }),
+            "textDocument/references" if refs_mode == "null" && refs_seen > 1 => Value::Null,
             "textDocument/references" if refs_mode == "empty" && refs_seen > 1 => json!([]),
             "textDocument/references" | "textDocument/definition" => {
                 json!([{"uri": uri, "range": range}])
