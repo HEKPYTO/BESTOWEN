@@ -8,6 +8,10 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+fn legal_arity(target: &Target, got: i64) -> bool {
+    (target.min_arity..=target.arity).contains(&got)
+}
+
 pub fn parse_defmodule_line(line: &str) -> Option<(String, usize)> {
     let b = line.as_bytes();
     let i = skip_ws_bytes(b, 0);
@@ -229,18 +233,14 @@ pub fn recall_main(args: &[String]) -> i32 {
     let mut checked: i64 = 0;
     let mut missed: i64 = 0;
     for probe in &probes {
-        let Some(target) = probe.get("target").and_then(|v| v.as_str()) else {
+        let Some(target_str) = probe.get("target").and_then(|v| v.as_str()) else {
             continue;
         };
-        let Some((module, rest)) = target.rsplit_once('.') else {
+        let Some(target) = parse_target(target_str) else {
             continue;
         };
-        let Some((name, arity_str)) = rest.split_once('/') else {
-            continue;
-        };
-        let Ok(want_arity) = arity_str.parse::<i64>() else {
-            continue;
-        };
+        let module = target.module.as_deref().unwrap_or("");
+        let name = target.name.trim_end_matches('?');
         let at = format!(
             "{}:{}:{}",
             probe.get("file").and_then(|v| v.as_str()).unwrap_or(""),
@@ -348,7 +348,7 @@ pub fn recall_main(args: &[String]) -> i32 {
                         continue;
                     }
                     let got_arity = if seen_args { argc + 1 } else { 0 };
-                    if got_arity != want_arity {
+                    if !legal_arity(&target, got_arity) {
                         continue;
                     }
                     checked += 1;
@@ -448,6 +448,16 @@ fn vr_selftest() -> i32 {
                 "selftest: arity of {text} read as {}, expected {want}",
                 got.map(|v| v.to_string())
                     .unwrap_or_else(|| "None".to_string())
+            );
+            failed += 1;
+        }
+    }
+    let target = parse_target("Mod.f/1..2").expect("a defaulted target");
+    for got in [0, 1, 2, 3] {
+        if legal_arity(&target, got) != (1..=2).contains(&got) {
+            eprintln!(
+                "selftest: arity {got} was judged wrongly against {}/{}",
+                target.min_arity, target.arity
             );
             failed += 1;
         }
@@ -580,19 +590,17 @@ pub fn verify_references_main(args: &[String]) -> i32 {
             unprobed += 1;
             continue;
         };
-        let Some(target) = probe.get("target").and_then(|v| v.as_str()) else {
+        let Some(target_str) = probe.get("target").and_then(|v| v.as_str()) else {
             skipped += 1;
             continue;
         };
+        let Some(target) = parse_target(target_str) else {
+            bad += 1;
+            println!("  unreadable target: {target_str}");
+            continue;
+        };
         probes_checked += 1;
-        let last_segment = target.rsplit('.').next().unwrap_or(target);
-        let name_raw = last_segment.split('/').next().unwrap_or(last_segment);
-        let name = name_raw.trim_end_matches('?');
-        let want: i64 = target
-            .split('/')
-            .nth(1)
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(0);
+        let name = target.name.trim_end_matches('?');
         for hit in &hits {
             let file = hit
                 .get("file")
@@ -648,10 +656,12 @@ pub fn verify_references_main(args: &[String]) -> i32 {
                 }
             }
             match got {
-                Some(g) if g != want => {
+                Some(g) if !legal_arity(&target, g) => {
                     bad += 1;
                     println!(
-                        "  arity {g} != {want}: {file}:{line}:{character}  {}",
+                        "  arity {g} outside {}-{}: {file}:{line}:{character}  {}",
+                        target.min_arity,
+                        target.arity,
                         text.trim().chars().take(60).collect::<String>()
                     );
                 }
@@ -858,9 +868,11 @@ pub fn verify_definition_main(args: &[String]) -> i32 {
             continue;
         };
         let target_str = probe.get("target").and_then(|v| v.as_str()).unwrap_or("");
-        let Some((module, name, arity)) = parse_target(target_str) else {
+        let Some(target) = parse_target(target_str) else {
             continue;
         };
+        let name = target.name.as_str();
+        let arity = target.arity;
         if found_name != name {
             wrong += 1;
             println!(
@@ -871,7 +883,7 @@ pub fn verify_definition_main(args: &[String]) -> i32 {
                     .unwrap_or_default(),
                 line + 1
             );
-        } else if let Some(module_name) = &module {
+        } else if let Some(module_name) = &target.module {
             let enclosing = enclosing_module(&source, line as usize);
             if enclosing.as_ref() != Some(module_name) {
                 wrong += 1;
@@ -949,7 +961,7 @@ pub fn verify_hover_main(args: &[String]) -> i32 {
         }
         checked += 1;
         let target_str = probe.get("target").and_then(|v| v.as_str()).unwrap_or("");
-        let Some((module, name, arity)) = parse_target(target_str) else {
+        let Some(target) = parse_target(target_str) else {
             continue;
         };
         let first = text.lines().next().unwrap_or("");
@@ -963,20 +975,27 @@ pub fn verify_hover_main(args: &[String]) -> i32 {
                     first.chars().take(60).collect::<String>()
                 );
             }
-            Some((got_module, got_name, got_arity)) => {
-                if got_name != name || got_arity != arity {
+            Some(got) => {
+                if got.name != target.name || got.arity != target.arity {
                     wrong += 1;
                     println!(
-                        "  {}: asked for {name}/{arity}, hover says {got_name}/{got_arity}",
-                        probe.get("file").and_then(|v| v.as_str()).unwrap_or("")
+                        "  {}: asked for {}/{}, hover says {}/{}",
+                        probe.get("file").and_then(|v| v.as_str()).unwrap_or(""),
+                        target.name,
+                        target.arity,
+                        got.name,
+                        got.arity
                     );
-                } else if let Some(module_name) = &module {
-                    if got_module.as_ref() != Some(module_name) {
+                } else if let Some(module_name) = &target.module {
+                    if got.module.as_ref() != Some(module_name) {
                         wrong += 1;
                         println!(
-                            "  {}: asked for {module_name}.{name}/{arity}, hover card names {}",
+                            "  {}: asked for {}.{}/{} , hover card names {}",
                             probe.get("file").and_then(|v| v.as_str()).unwrap_or(""),
-                            got_module.unwrap_or_else(|| "None".to_string())
+                            module_name,
+                            target.name,
+                            target.arity,
+                            got.module.unwrap_or_else(|| "None".to_string())
                         );
                     }
                 }

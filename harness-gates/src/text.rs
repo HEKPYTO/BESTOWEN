@@ -484,7 +484,15 @@ pub fn ends_with_do_word(line: &str) -> bool {
     }
 }
 
-pub fn parse_target(s: &str) -> Option<(Option<String>, String, String)> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    pub module: Option<String>,
+    pub name: String,
+    pub arity: i64,
+    pub min_arity: i64,
+}
+
+pub fn parse_target(s: &str) -> Option<Target> {
     let b = s.as_bytes();
     for slash in 0..b.len() {
         if b[slash] != b'/' {
@@ -497,7 +505,22 @@ pub fn parse_target(s: &str) -> Option<(Option<String>, String, String)> {
         if aend == slash + 1 {
             continue;
         }
-        let arity = &s[slash + 1..aend];
+        let first: i64 = s[slash + 1..aend].parse().ok()?;
+        let (min_arity, arity) = if s[aend..].starts_with("..") {
+            let mut mend = aend + 2;
+            while mend < b.len() && b[mend].is_ascii_digit() {
+                mend += 1;
+            }
+            if mend == aend + 2 {
+                continue;
+            }
+            (first, s[aend + 2..mend].parse().ok()?)
+        } else {
+            (first, first)
+        };
+        if min_arity > arity {
+            continue;
+        }
         let mut nend = slash;
         if nend > 0 && (b[nend - 1] == b'?' || b[nend - 1] == b'!') {
             nend -= 1;
@@ -525,7 +548,12 @@ pub fn parse_target(s: &str) -> Option<(Option<String>, String, String)> {
                 module = Some(s[mstart..mend].to_string());
             }
         }
-        return Some((module, name.to_string(), arity.to_string()));
+        return Some(Target {
+            module,
+            name: name.to_string(),
+            arity,
+            min_arity,
+        });
     }
     None
 }
@@ -554,6 +582,7 @@ pub fn pair_at(chars: &[char], pos: usize) -> bool {
 pub fn call_arity_chars(text: &[char]) -> Option<i64> {
     let open_at = text.iter().position(|c| *c == '(')?;
     let mut depth: i64 = 0;
+    let mut angles: i64 = 0;
     let mut args: i64 = 0;
     let mut seen = false;
     let mut in_pair_run = pair_at(text, open_at + 1);
@@ -574,12 +603,24 @@ pub fn call_arity_chars(text: &[char]) -> Option<i64> {
                 seen = true;
             }
             in_str = Some(c);
-        } else if matches!(c, '(' | '[' | '{' | '<') {
+        } else if matches!(c, '(' | '[' | '{') {
             if depth >= 1 {
                 seen = true;
             }
             depth += 1;
-        } else if matches!(c, ')' | ']' | '}' | '>') {
+        } else if c == '<' {
+            if depth >= 1 {
+                seen = true;
+            }
+            angles += 1;
+            depth += 1;
+        } else if c == '>' && angles > 0 {
+            angles -= 1;
+            depth -= 1;
+            if depth == 0 {
+                return Some(if seen { args + 1 } else { 0 });
+            }
+        } else if matches!(c, ')' | ']' | '}') {
             depth -= 1;
             if depth == 0 {
                 return Some(if seen { args + 1 } else { 0 });
@@ -635,7 +676,9 @@ pub fn piped_into_str(prefix: &str) -> bool {
     let mut i = skip_ws_bytes(b, 0);
     if i < b.len() && b[i].is_ascii_uppercase() {
         if let Some((_m, end)) = parse_module_name(b, i) {
-            if end < b.len() && b[end] == b'.' {
+            if end > i && b[end - 1] == b'.' {
+                i = end;
+            } else if end < b.len() && b[end] == b'.' {
                 i = end + 1;
             } else {
                 return false;
@@ -697,4 +740,31 @@ pub fn parse_alias_line(line: &str, uppercase_module: bool) -> Option<(String, O
         }
     }
     Some((full, None))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_target_keeps_the_defaulted_arity_range() {
+        let target = parse_target("Mod.f/1..2").expect("a range target");
+        assert_eq!((target.min_arity, target.arity), (1, 2));
+        let exact = parse_target("Mod.f/2").expect("an exact target");
+        assert_eq!((exact.min_arity, exact.arity), (2, 2));
+    }
+
+    #[test]
+    fn a_qualified_call_with_three_arguments_reads_as_three() {
+        let line = "    JsonRpc.telemetry(\"eep48\", %{\"k\" => v}, %{})";
+        let chars: Vec<_> = line.chars().collect();
+        let at = name_offset_chars(&chars, 12);
+        assert_eq!(call_arity_chars(&chars[at..]), Some(3));
+    }
+
+    #[test]
+    fn a_piped_qualified_call_is_recognised() {
+        let prefix: String = "      |> SourceFile.".chars().collect();
+        assert!(piped_into_str(&prefix));
+    }
 }
