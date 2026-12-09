@@ -51,6 +51,21 @@ pub fn collect(root: &Path) -> Collector {
     collect_with_caps(root, MAX_FILE_BYTES, MAX_COLLECTED_FILES)
 }
 
+pub fn read_capped(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    std::fs::File::open(path)?
+        .take(MAX_FILE_BYTES + 1)
+        .read_to_string(&mut text)?;
+    if text.len() as u64 > MAX_FILE_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "file too large",
+        ));
+    }
+    Ok(text)
+}
+
 struct Caps {
     max_bytes: u64,
     max_files: usize,
@@ -567,6 +582,23 @@ mod tests {
                 .any(|r| r.link.ends_with("big.ex") && r.reason == Reason::TooLarge),
             "the over-cap dependency file is refused by name: {:?}",
             collected.refused
+        );
+    }
+
+    #[test]
+    fn read_capped_reads_at_the_cap_and_refuses_over_it() {
+        let root = fixture("readcap");
+        sized_file(&root.join("lib/at.ex"), MAX_FILE_BYTES);
+        sized_file(&root.join("lib/over.ex"), MAX_FILE_BYTES + 1);
+
+        let at = read_capped(&root.join("lib/at.ex")).expect("read a file at the cap");
+        assert_eq!(at.len() as u64, MAX_FILE_BYTES);
+
+        let refused =
+            read_capped(&root.join("lib/over.ex")).expect_err("refuse a file over the cap");
+        assert!(
+            refused.to_string().contains("too large"),
+            "the refusal names the reason: {refused}"
         );
     }
 }
