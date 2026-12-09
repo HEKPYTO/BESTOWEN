@@ -158,8 +158,6 @@ impl Drop for Session {
     }
 }
 
-/// Spawn the server with the stdin handle kept by the caller, so a test can
-/// close the connection and observe the exit code.
 fn spawn_server() -> (Child, ChildStdin, BufReader<ChildStdout>) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_bestowen"))
         .arg("--stdio")
@@ -613,7 +611,6 @@ fn a_malformed_request_gets_the_protocol_error() {
     }
 
     // The handshake is a request too, and a null `params` is not one. The
-    // server refuses it and exits 1 instead of serving uninitialized.
     let (mut child, mut stdin, mut reader) = spawn_server();
     write_frame(
         &mut stdin,
