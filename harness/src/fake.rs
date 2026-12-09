@@ -375,3 +375,17 @@ pub fn conformance_server() -> i32 {
         }
     }
 }
+
+pub fn protocol_server() -> i32 {
+    let mode = std::env::var("PROTOCOL_FAKE_MODE").unwrap_or_default();
+    match mode.as_str() {
+        "slow-exit" => {
+            std::thread::sleep(Duration::from_millis(600));
+            0
+        }
+        "hang" => loop {
+            std::thread::sleep(Duration::from_secs(1));
+        },
+        _ => 2,
+    }
+}

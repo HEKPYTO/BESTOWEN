@@ -23,6 +23,7 @@ fn run() -> i32 {
     let rest: &[String] = &args[1..];
     match command.as_str() {
         "__fake-soak" => fake::soak_server(),
+        "__fake-protocol" => fake::protocol_server(),
         "__fake-conformance" => fake::conformance_server(),
         "soak" => soak::main(rest),
         "conformance" => conformance::main(rest),
