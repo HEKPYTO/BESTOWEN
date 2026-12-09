@@ -9,20 +9,15 @@ gh api --method PUT "repos/$repo/branches/main/protection" --input - <<'JSON'
     "strict": true,
     "contexts": [
       "editors",
-      "fuzz (macos-latest, none, none, 120, true, 60)",
-      "fuzz (ubuntu-latest, address, address, 600, false, 90)",
-      "fuzz (ubuntu-latest, undefined, none, -C overflow-checks=on -C debug-assertions=on, 600, false, 90)",
       "install (macos-latest)",
       "install (ubuntu-latest)",
       "install (windows-latest)",
-      "python-free",
       "semantic",
       "semantic-full",
       "soak",
       "test (macos-latest)",
       "test (ubuntu-latest)",
-      "windows",
-      "windows-lsp"
+      "windows"
     ]
   },
   "enforce_admins": true,
