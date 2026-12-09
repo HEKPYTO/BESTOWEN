@@ -1,7 +1,10 @@
-use crate::{cli_bin, make_tempdir, read_lossy, repo_root, resolve_path, run_capture, which};
+use crate::{
+    cli_bin, corpus_label, make_tempdir, read_lossy, repo_root, resolve_path, run_capture, which,
+};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const USE_INJECTED: &[&str] = &[
     "child_spec",
@@ -83,6 +86,7 @@ const USE_INJECTED: &[&str] = &[
 ];
 
 const SELFTEST_SRC: &str = "defmodule MacroProbe do\n  defguardp is_pos(n) when is_integer(n) and n > 0\n  defmacro public_macro(x), do: quote(do: unquote(x) + 1)\n  defmacrop private_macro(x), do: quote(do: unquote(x) + 2)\n  def plain(a), do: {a, is_pos(a)}\nend\n";
+const GENERATED_SELFTEST_SRC: &str = "defmodule GeneratedProbe do\n  defmacro __using__(_) do\n    quote do\n      def generated_from_macro, do: :ok\n    end\n  end\nend\n\ndefmodule UsesGeneratedProbe do\n  use GeneratedProbe\n  def plain, do: :ok\nend\n";
 
 fn last_chars(text: &str, n: usize) -> String {
     let chars: Vec<char> = text.chars().collect();
@@ -104,6 +108,163 @@ fn strip_overridable(sig: &str) -> String {
     sig.to_string()
 }
 
+const GENERATED_SIGNATURES: &[&str] = &[
+    "__info__/1",
+    "__struct__/0",
+    "__struct__/1",
+    "__impl__/1",
+    "__protocol__/1",
+    "__ex_unit__/2",
+    "__ex_unit_setup_0/1",
+];
+
+fn generated_signature(sig: &str) -> bool {
+    GENERATED_SIGNATURES.contains(&sig)
+}
+
+fn range_pattern(pattern: &str) -> Option<(&str, u32, u32, &str)> {
+    let (prefix, rest) = pattern.split_once('{')?;
+    let (range, suffix) = rest.split_once('}')?;
+    let (low, high) = range.split_once("..")?;
+    Some((prefix, low.parse().ok()?, high.parse().ok()?, suffix))
+}
+
+fn signature_matches(pattern: &str, signature: &str) -> bool {
+    let Some((prefix, low, high, suffix)) = range_pattern(pattern) else {
+        return pattern == signature;
+    };
+    if signature.len() < prefix.len() + suffix.len()
+        || !signature.starts_with(prefix)
+        || !signature.ends_with(suffix)
+    {
+        return false;
+    }
+    let digits = &signature[prefix.len()..signature.len() - suffix.len()];
+    digits
+        .parse::<u32>()
+        .is_ok_and(|n| (low..=high).contains(&n))
+}
+
+fn iso_days(value: &str) -> Option<i64> {
+    let (year, rest) = value.split_once('-')?;
+    let (month, day) = rest.split_once('-')?;
+    let year: i64 = year.parse().ok()?;
+    let month: i64 = month.parse().ok()?;
+    let day: i64 = day.parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let adjusted = if month <= 2 { year - 1 } else { year };
+    let era = adjusted.div_euclid(400);
+    let yoe = adjusted - era * 400;
+    let shifted = month + if month > 2 { -3 } else { 9 };
+    let doy = (153 * shifted + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146097 + doe - 719468)
+}
+
+fn current_days() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+        / 86400
+}
+
+fn load_compiler_exceptions() -> Result<Vec<Value>, String> {
+    let path = repo_root().join("scripts/compiler_exceptions.json");
+    let text =
+        std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let data: Value =
+        serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+    match data.get("exceptions").and_then(Value::as_array) {
+        Some(entries) if !entries.is_empty() => Ok(entries.clone()),
+        _ => Err(format!("{} has no exceptions", path.display())),
+    }
+}
+
+fn find_exception<'a>(
+    entries: &'a [Value],
+    corpus: &str,
+    module: &str,
+    signature: &str,
+) -> Option<&'a Value> {
+    entries.iter().find(|entry| {
+        entry.get("corpus").and_then(Value::as_str) == Some(corpus)
+            && entry.get("module").and_then(Value::as_str) == Some(module)
+            && entry
+                .get("signature")
+                .and_then(Value::as_str)
+                .is_some_and(|pattern| signature_matches(pattern, signature))
+    })
+}
+
+fn validate_exceptions(root: &Path, entries: &[Value]) -> Result<(), String> {
+    let today = current_days();
+    let corpus = corpus_label(root);
+    for entry in entries {
+        let Some(object) = entry.as_object() else {
+            return Err("compiler exception is not an object".into());
+        };
+        let module = object.get("module").and_then(Value::as_str).unwrap_or("");
+        let signature = object
+            .get("signature")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if module.is_empty() || signature.is_empty() || !signature.contains('/') {
+            return Err("compiler exception needs a module and signature".into());
+        }
+        if signature.contains('{') && range_pattern(signature).is_none() {
+            return Err(format!("bad signature pattern {signature}"));
+        }
+        if object
+            .get("corpus")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .is_empty()
+            || object
+                .get("category")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .is_empty()
+            || object
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .is_empty()
+        {
+            return Err(format!(
+                "{module} {signature} misses corpus, category or reason"
+            ));
+        }
+        let expires = object.get("expires").and_then(Value::as_str).unwrap_or("");
+        let Some(days) = iso_days(expires) else {
+            return Err(format!("bad expiry {expires} for {module} {signature}"));
+        };
+        if days < today {
+            return Err(format!("{module} {signature} expired on {expires}"));
+        }
+        let Some(evidence) = object.get("evidence").and_then(Value::as_object) else {
+            return Err(format!("{module} {signature} has no evidence"));
+        };
+        let file = evidence.get("file").and_then(Value::as_str).unwrap_or("");
+        let line = evidence.get("line").and_then(Value::as_i64).unwrap_or(0);
+        let text = evidence.get("text").and_then(Value::as_str).unwrap_or("");
+        if file.is_empty() || line < 1 || text.is_empty() {
+            return Err(format!("{module} {signature} has incomplete evidence"));
+        }
+        if object.get("corpus").and_then(Value::as_str) == Some(corpus.as_str()) {
+            let source = std::fs::read_to_string(root.join(file))
+                .map_err(|error| format!("{file}: {error}"))?;
+            let found = source.lines().nth((line - 1) as usize).unwrap_or("");
+            if !found.contains(text) {
+                return Err(format!("{file}:{line} no longer contains {text}"));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn injected_filter(sigs: &BTreeSet<String>) -> BTreeSet<String> {
     sigs.iter()
         .filter(|x| {
@@ -120,6 +281,45 @@ fn injected_filter(sigs: &BTreeSet<String>) -> BTreeSet<String> {
         .collect()
 }
 
+fn compile_fixture(src: &str) -> Option<(PathBuf, PathBuf)> {
+    let base = make_tempdir("compare-st-");
+    let source = base.join("src/macro_probe.ex");
+    let ebin = base.join("ebin");
+    let _ = std::fs::create_dir_all(base.join("src"));
+    let _ = std::fs::write(&source, src);
+    let _ = std::fs::create_dir_all(&ebin);
+    let built = run_capture(
+        Path::new("elixirc"),
+        &[
+            "-o".to_string(),
+            ebin.to_string_lossy().into_owned(),
+            source.to_string_lossy().into_owned(),
+        ],
+        None,
+        &[],
+    );
+    let has_beam = std::fs::read_dir(&ebin)
+        .map(|entries| {
+            entries
+                .flatten()
+                .any(|e| e.path().extension().map(|x| x == "beam").unwrap_or(false))
+        })
+        .unwrap_or(false);
+    match built {
+        Some((0, _, _)) if has_beam => Some((base, ebin)),
+        Some((_rc, _out, err)) => {
+            eprintln!("{}", last_chars(&err, 400));
+            eprintln!("the fixture did not compile; the self-test proves nothing");
+            let _ = std::fs::remove_dir_all(&base);
+            None
+        }
+        None => {
+            eprintln!("the fixture did not compile; the self-test proves nothing");
+            let _ = std::fs::remove_dir_all(&base);
+            None
+        }
+    }
+}
 fn compare_selftest() -> i32 {
     if !which("elixir") || !which("elixirc") {
         eprintln!("elixir/elixirc is not installed, so the self-test cannot run");
@@ -130,48 +330,13 @@ fn compare_selftest() -> i32 {
         eprintln!("{} is missing; run cargo build --release", binary.display());
         return 2;
     }
-    let base = make_tempdir("compare-st-");
-    let tmp = base.clone();
-    let _ = std::fs::create_dir_all(tmp.join("src"));
-    let _ = std::fs::write(tmp.join("src/macro_probe.ex"), SELFTEST_SRC);
-    let _ = std::fs::create_dir_all(tmp.join("ebin"));
-    let built = run_capture(
-        Path::new("elixirc"),
-        &[
-            "-o".to_string(),
-            tmp.join("ebin").to_string_lossy().into_owned(),
-            tmp.join("src/macro_probe.ex")
-                .to_string_lossy()
-                .into_owned(),
-        ],
-        None,
-        &[],
-    );
-    let has_beam = std::fs::read_dir(tmp.join("ebin"))
-        .map(|entries| {
-            entries
-                .flatten()
-                .any(|e| e.path().extension().map(|x| x == "beam").unwrap_or(false))
-        })
-        .unwrap_or(false);
-    match built {
-        Some((0, _out, _err)) if has_beam => {}
-        Some((_rc, _out, err)) => {
-            eprintln!("{}", last_chars(&err, 400));
-            eprintln!("the fixture did not compile; the self-test proves nothing");
-            let _ = std::fs::remove_dir_all(&base);
-            return 2;
-        }
-        None => {
-            eprintln!("the fixture did not compile; the self-test proves nothing");
-            let _ = std::fs::remove_dir_all(&base);
-            return 2;
-        }
-    }
-    let rc = compare_main_with(&tmp, &tmp.join("ebin"));
+    let Some((tmp, ebin)) = compile_fixture(SELFTEST_SRC) else {
+        return 2;
+    };
+    let rc = compare_main_with(&tmp, &ebin);
     if rc != 0 {
         eprintln!("the macro fixture must produce zero compiler-only entries");
-        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&tmp);
         return 1;
     }
     let index_out = run_capture(
@@ -203,12 +368,22 @@ fn compare_selftest() -> i32 {
             let mut sorted: Vec<String> = names.iter().cloned().collect();
             sorted.sort();
             eprintln!("the index should hold {want}; it holds {sorted:?}");
-            let _ = std::fs::remove_dir_all(&base);
+            let _ = std::fs::remove_dir_all(&tmp);
             return 1;
         }
     }
     println!("the macro fixture passes in both directions");
-    let _ = std::fs::remove_dir_all(&base);
+    let _ = std::fs::remove_dir_all(&tmp);
+    let Some((generated, generated_ebin)) = compile_fixture(GENERATED_SELFTEST_SRC) else {
+        return 2;
+    };
+    let generated_rc = compare_main_with(&generated, &generated_ebin);
+    let _ = std::fs::remove_dir_all(&generated);
+    if generated_rc == 0 {
+        eprintln!("a generated definition missing from the index must fail");
+        return 1;
+    }
+    println!("the fabricated compiler-only definition fails");
     0
 }
 
@@ -226,6 +401,16 @@ fn compare_main_with(corpus: &Path, ebin_arg: &Path) -> i32 {
     }
     let root = resolve_path(corpus);
     let root_ebin = resolve_path(ebin_arg);
+    let corpus = corpus_label(&root);
+    let exceptions = match load_compiler_exceptions()
+        .and_then(|entries| validate_exceptions(&root, &entries).map(|()| entries))
+    {
+        Ok(entries) => entries,
+        Err(error) => {
+            eprintln!("{error}");
+            return 2;
+        }
+    };
     let ebins: Vec<PathBuf> = if root_ebin.file_name().map(|s| s == "ebin").unwrap_or(false) {
         vec![root_ebin]
     } else {
@@ -273,7 +458,7 @@ fn compare_main_with(corpus: &Path, ebin_arg: &Path) -> i32 {
             };
             let module = module_raw.replacen("Elixir.", "", 1);
             let sig = strip_overridable(sig_raw);
-            if sig.starts_with("__") {
+            if generated_signature(&sig) {
                 continue;
             }
             compiler.entry(module).or_default().insert(sig);
@@ -298,9 +483,11 @@ fn compare_main_with(corpus: &Path, ebin_arg: &Path) -> i32 {
             let module = d.get("module").and_then(|v| v.as_str()).unwrap_or("");
             let name = d.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let arity = d.get("arity").and_then(|v| v.as_i64()).unwrap_or(0);
-            ours.entry(module.to_string())
-                .or_default()
-                .insert(format!("{name}/{arity}"));
+            let sig = format!("{name}/{arity}");
+            if generated_signature(&sig) {
+                continue;
+            }
+            ours.entry(module.to_string()).or_default().insert(sig);
         }
     }
     if compiler.is_empty() || ours.is_empty() {
@@ -338,40 +525,45 @@ fn compare_main_with(corpus: &Path, ebin_arg: &Path) -> i32 {
             }
         }
     }
-    let defaults: Vec<(String, String)> = ours_only
-        .iter()
-        .filter(|(_m, s)| s.ends_with("/0"))
-        .cloned()
-        .collect();
-    for item in &defaults {
-        ours_only.remove(item);
-    }
     println!(
         "modules: index {}  compiler {}  shared {}",
         ours.len(),
         compiler.len(),
         shared.len()
     );
-    println!(
-        "  index-only {} (+{} default-argument arities)",
-        ours_only.len(),
-        defaults.len()
-    );
+    println!("  index-only {}", ours_only.len());
     println!("  compiler-only {}", compiler_only.len());
-    for (m, s) in ours_only.iter().take(10) {
-        println!("    index only: {m} {s}");
+    for (m, s) in &ours_only {
+        println!("    index only: {m} {s} [private_macro]");
     }
-    for (m, s) in compiler_only.iter().take(15) {
-        println!("    compiler only: {m} {s}");
+    let mut excepted: BTreeMap<String, usize> = BTreeMap::new();
+    let mut unclassified: Vec<(String, String)> = Vec::new();
+    for (m, s) in &compiler_only {
+        match find_exception(&exceptions, &corpus, m, s) {
+            Some(entry) => {
+                let category = entry
+                    .get("category")
+                    .and_then(Value::as_str)
+                    .unwrap_or("excepted")
+                    .to_string();
+                println!("    compiler only: {m} {s} [excepted: {category}]");
+                *excepted.entry(category).or_insert(0) += 1;
+            }
+            None => {
+                println!("    compiler only: {m} {s} [unclassified]");
+                unclassified.push((m.clone(), s.clone()));
+            }
+        }
     }
-    if !compiler_only.is_empty() {
+    for (category, count) in &excepted {
+        println!("  excepted {count} [{category}]");
+    }
+    if !unclassified.is_empty() {
         eprintln!(
-            "\nthese are definitions Elixir's compiler produced that the index does not hold"
+            "\n{} compiler-only definition(s) are not covered by scripts/compiler_exceptions.json",
+            unclassified.len()
         );
         return 1;
-    }
-    if !ours_only.is_empty() {
-        println!("\nindex-only entries are private macros (`defguardp`, `defmacrop`): the index holds them and the compiler leaves no form for them, because a private macro is expanded away. A public `defmacro` is comparable -- its MACRO-<name>/n+1 form is unwrapped by extract_beam_defs.exs before it gets here.");
     }
     println!("\nno definition the compiler holds is missing from the index");
     0
@@ -1054,4 +1246,73 @@ pub fn claims_main(args: &[String]) -> i32 {
     }
     println!("  README figures match the full public corpus and the tracked tree");
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numeric_signature_pattern_is_exact() {
+        assert!(signature_matches("check_{0..2}/1", "check_1/1"));
+        assert!(!signature_matches("check_{0..2}/1", "check_3/1"));
+        assert!(!signature_matches("check_{0..2}/1", "other_1/1"));
+    }
+
+    #[test]
+    fn fabricated_definition_is_not_excepted() {
+        let entries = load_compiler_exceptions().unwrap();
+        assert!(find_exception(
+            &entries,
+            "elixir-lsp/elixir-ls",
+            "ElixirLS.DebugAdapter.BreakpointCondition",
+            "fabricated/0"
+        )
+        .is_none());
+        assert!(find_exception(
+            &entries,
+            "elixir-lsp/elixir-ls",
+            "ElixirLS.DebugAdapter.BreakpointCondition",
+            "check_42/1"
+        )
+        .is_some());
+    }
+
+    #[test]
+    fn expired_exception_fails() {
+        let entry = serde_json::json!({
+            "corpus": "elixir-lsp/elixir-ls",
+            "module": "Fixture",
+            "signature": "x/0",
+            "category": "macro_generated",
+            "expires": "2020-01-01",
+            "reason": "test fixture",
+            "evidence": {"file": "scripts/README.md", "line": 1, "text": "# `scripts`"}
+        });
+        let base = make_tempdir("compare-exceptions-");
+        let root = base.join("elixir-lsp/elixir-ls");
+        let _ = std::fs::create_dir_all(root.join("scripts"));
+        let _ = std::fs::write(root.join("scripts/README.md"), "# `scripts`\n");
+        assert!(validate_exceptions(&root, &[entry]).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn stale_evidence_fails() {
+        let entry = serde_json::json!({
+            "corpus": "elixir-lsp/elixir-ls",
+            "module": "Fixture",
+            "signature": "x/0",
+            "category": "macro_generated",
+            "expires": "2099-12-31",
+            "reason": "test fixture",
+            "evidence": {"file": "scripts/README.md", "line": 1, "text": "no such line"}
+        });
+        let base = make_tempdir("compare-exceptions-");
+        let root = base.join("elixir-lsp/elixir-ls");
+        let _ = std::fs::create_dir_all(root.join("scripts"));
+        let _ = std::fs::write(root.join("scripts/README.md"), "# `scripts`\n");
+        assert!(validate_exceptions(&root, &[entry]).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

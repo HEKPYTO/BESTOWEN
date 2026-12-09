@@ -1,0 +1,108 @@
+{
+  "exceptions": [
+    {
+      "corpus": "elixir-lsp/elixir-ls",
+      "module": "ElixirLS.DebugAdapter.BreakpointCondition",
+      "signature": "check_{0..99}/1",
+      "category": "macro_generated",
+      "expires": "2027-12-31",
+      "reason": "The for loop over @range defines check_0 to check_99 at compile time; the source model excludes generated definitions.",
+      "evidence": {
+        "file": "apps/debug_adapter/lib/debug_adapter/breakpoint_condition.ex",
+        "line": 194,
+        "text": "def unquote(:\"check_#{i}\")(binding) do"
+      }
+    },
+    {
+      "corpus": "elixir-lsp/elixir-ls",
+      "module": "ElixirLS.LanguageServer.Dialyzer.Manifest",
+      "signature": "plt/{0..2}",
+      "category": "macro_generated",
+      "expires": "2027-12-31",
+      "reason": "defrecord generates the plt record constructors; the source model keeps the record declaration, not its generated functions.",
+      "evidence": {
+        "file": "apps/language_server/lib/language_server/dialyzer/manifest.ex",
+        "line": 4,
+        "text": "defrecord(:plt, [:info, :types, :contracts, :callbacks, :exported_types])"
+      }
+    },
+    {
+      "corpus": "elixir-lsp/elixir-ls",
+      "module": "ElixirLS.LanguageServer.Plugins.Ecto",
+      "signature": "reduce/5",
+      "category": "macro_generated",
+      "expires": "2027-12-31",
+      "reason": "The GenericReducer __using__ macro injects reduce/5 into this plugin; the source model does not expand use.",
+      "evidence": {
+        "file": "apps/language_server/lib/language_server/providers/plugins/ecto.ex",
+        "line": 12,
+        "text": "use ElixirLS.LanguageServer.Providers.Completion.GenericReducer"
+      }
+    },
+    {
+      "corpus": "elixir-lsp/elixir-ls",
+      "module": "ElixirLS.LanguageServer.Plugins.Phoenix",
+      "signature": "reduce/5",
+      "category": "macro_generated",
+      "expires": "2027-12-31",
+      "reason": "The GenericReducer __using__ macro injects reduce/5 into this plugin; the source model does not expand use.",
+      "evidence": {
+        "file": "apps/language_server/lib/language_server/providers/plugins/phoenix.ex",
+        "line": 6,
+        "text": "use ElixirLS.LanguageServer.Providers.Completion.GenericReducer"
+      }
+    },
+    {
+      "corpus": "elixir-lsp/elixir-ls",
+      "module": "ElixirLS.LanguageServer.Test.CodeMod.Case",
+      "signature": "__using__/1",
+      "category": "macro_generated",
+      "expires": "2027-12-31",
+      "reason": "ExUnit.CaseTemplate generates __using__/1 from the using block; the source model keeps the using block, not the generated macro.",
+      "evidence": {
+        "file": "apps/language_server/test/support/code_mode_case.ex",
+        "line": 4,
+        "text": "use ExUnit.CaseTemplate"
+      }
+    },
+    {
+      "corpus": "elixir-lsp/elixir-ls",
+      "module": "ElixirLS.Utils.MixTest.Case",
+      "signature": "__using__/1",
+      "category": "macro_generated",
+      "expires": "2027-12-31",
+      "reason": "ExUnit.CaseTemplate generates __using__/1 from the using block; the source model keeps the using block, not the generated macro.",
+      "evidence": {
+        "file": "apps/elixir_ls_utils/test/support/mix_test.case.ex",
+        "line": 4,
+        "text": "use ExUnit.CaseTemplate"
+      }
+    },
+    {
+      "corpus": "elixir-lsp/elixir-ls",
+      "module": "ElixirLS.Test.UsesMacroA",
+      "signature": "macro_a_func/0",
+      "category": "macro_generated",
+      "expires": "2027-12-31",
+      "reason": "The MacroA __using__ macro injects macro_a_func/0 into this fixture; the source model does not expand use.",
+      "evidence": {
+        "file": "apps/language_server/test/support/fixtures/uses_macro_a.ex",
+        "line": 2,
+        "text": "use ElixirLS.Test.MacroA"
+      }
+    },
+    {
+      "corpus": "elixir-lsp/elixir-ls",
+      "module": "ElixirSenseExample.References.Super",
+      "signature": "required/1",
+      "category": "macro_generated",
+      "expires": "2027-12-31",
+      "reason": "The OverridableFunctions __using__ macro injects required/1 into this fixture; the source model does not expand use.",
+      "evidence": {
+        "file": "apps/language_server/test/support/references/super.ex",
+        "line": 2,
+        "text": "use ElixirSenseExample.OverridableFunctions"
+      }
+    }
+  ]
+}
