@@ -306,3 +306,50 @@ fn references_on_a_definition_name_answer() {
         "the one call of `Helper.run/1` is at 11:11, got {text}"
     );
 }
+
+#[test]
+fn an_oversized_file_is_refused_by_name_and_the_rest_of_the_tree_is_indexed() {
+    let (root, _) = fixture();
+    let big = root.join("lib/big.ex");
+    std::fs::write(&big, vec![b'a'; 4 * 1024 * 1024 + 1]).expect("write the oversized file");
+    let out = Command::new(env!("CARGO_BIN_EXE_bestowen-cli"))
+        .arg("index")
+        .arg(&root)
+        .arg("--json")
+        .output()
+        .expect("run bestowen-cli index");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "index must still succeed: {text} {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_str(text.trim())
+        .unwrap_or_else(|e| panic!("index --json did not emit JSON: {e}\n{text}"));
+    assert_eq!(
+        value["files"].as_u64(),
+        Some(1),
+        "only the normal file is collected: {text}"
+    );
+    let refused = value["refused"].as_array().expect("refused entries");
+    assert!(
+        refused.iter().any(
+            |r| r["link"].as_str().unwrap_or_default().ends_with("big.ex")
+                && r["reason"] == "file too large"
+        ),
+        "the oversized file is refused by name with its reason: {refused:?}"
+    );
+    let table = value["table"].as_array().expect("the indexed modules");
+    assert!(
+        table
+            .iter()
+            .any(|m| m["file"].as_str().unwrap_or_default().ends_with("x.ex")),
+        "the normal file is still indexed: {table:?}"
+    );
+    assert!(
+        !table
+            .iter()
+            .any(|m| m["file"].as_str().unwrap_or_default().ends_with("big.ex")),
+        "the oversized file is not indexed: {table:?}"
+    );
+}
