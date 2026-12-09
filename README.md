@@ -54,15 +54,19 @@ Warm shared-probe medians from the four-tool comparison over the Phoenix, Livebo
 | Livebook | 332 | 60 | 1.61 ms (1.59 to 1.69) | **5.1 ms** | 138 ms (137 to 183) |
 | Ecto | 62 | 57 | 1.63 ms (1.59 to 1.76) | 5.8 ms | 92 ms (92 to 105) |
 | Plug | 42 | 58 | 1.63 ms (1.60 to 1.66) | 8.6 ms | **34 ms (33 to 39)** |
+| elixir-ls | 872 | 60 | **1.62 ms (1.60 to 1.78)** | **4.5 ms** | **223 ms (222 to 229)** |
 
 The LSP runs recorded load 4.10 on 8 cores and did not drop the OS page cache. The sweep, protocol, fuzz and fixture runs did not record load or cache state, so no load or cache claim is made for them.
+
+A fifth row was measured on 2026-12-09 against expert alone, on the pinned elixir-ls corpus (`c299a430b413fd4d740e6ef1c03db16c8587d3ec`, 872 indexed `.ex` files and 892 opened including probe files; the sites example collected 1,004 files under the corpus root): 60 probes, 15 warm repeats, 3 cold starts, load 5.11 to 6.05 on 8 cores, page cache not dropped. Reproduce with `scripts/benchmark.sh` with `BESTOWEN_PUBLIC_CORPUS` set to the public corpus root; raw JSON lands in the artifacts directory (`lsp.json`).
 
 - Parse sweep: 19 public open-source repositories. 4,157 collected files. 4,116 indexed after hidden-directory exclusion. 0 library parse errors. 2 intentionally broken fixtures. 0 lost bytes.
 - Call-site inventory: 140,030 bare call sites. 107,372 qualified call sites across the same 4,116 indexed files.
 - Fixture differential: 26 of 26 probes agree on the server path.
 - Corpus reference recall: 2,259 of 2,259 references found, 100 of 100 probe sets exact, 0 missed and 0 extra.
 - Warm expert comparison: Elixir-ls, 97 fair probes: bestowen p50 24.62 ms, p95 29.96 ms; expert p50 24.79 ms, p95 46.04 ms. Livebook, 99 fair probes: bestowen p50 24.19 ms, p95 29.46 ms; expert p50 24.50 ms, p95 44.93 ms. Both tools returned a non-empty list on every probe over 5 repeats per probe, at load 3.78 to 4.75 with page cache not dropped.
-- Memory: LSP server peak RSS 59.4 MiB after opening 1,004 files.
+- Scale run, elixir-ls vs expert 0.1.11: bestowen cold median 223 ms (222 to 229, n=3), warm p50 1.62 ms, warm p95 4.5 ms, peak RSS 59.3 MiB, CPU time 1.19 s. Expert cold median 6,434 ms (6,111 to 22,053, n=3), warm p50 6.08 ms, warm p95 26.6 ms, peak RSS 252.1 MiB, CPU time 10.3 s. Four concurrent clients issuing identical probes (1,200 asked per tool, 0 errors for either): bestowen aggregate p95 3.4 ms (per-client 3.4 to 3.5 ms), expert aggregate p95 30.4 ms (per-client 29.7 to 32.8 ms). CPU time is the final warmed server process (`ps` time).
+- Memory: LSP server peak RSS 59.3 MiB after opening 892 files on the pinned elixir-ls corpus.
 - Packaging: 24 files, 489.5 KiB (96.4 KiB compressed).
 
 ## Development
