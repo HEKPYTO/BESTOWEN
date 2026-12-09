@@ -3,6 +3,9 @@ use std::path::{Path, PathBuf};
 
 const SKIPPED_DIRECTORIES: [&str; 3] = ["deps", "_build", "node_modules"];
 
+pub const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+pub const MAX_COLLECTED_FILES: usize = 10_000;
+
 pub struct Collector {
     pub files: Vec<PathBuf>,
     pub refused: Vec<RefusedLink>,
@@ -20,6 +23,8 @@ pub enum Reason {
     OutsideRoot,
     AlreadyRead,
     Broken,
+    TooLarge,
+    LimitReached,
 }
 
 impl std::fmt::Display for Reason {
@@ -29,6 +34,8 @@ impl std::fmt::Display for Reason {
             Reason::OutsideRoot => "outside the root",
             Reason::AlreadyRead => "already read",
             Reason::Broken => "broken",
+            Reason::TooLarge => "file too large",
+            Reason::LimitReached => "file count limit reached",
         };
         f.write_str(text)
     }
@@ -41,6 +48,16 @@ impl std::fmt::Display for RefusedLink {
 }
 
 pub fn collect(root: &Path) -> Collector {
+    collect_with_caps(root, MAX_FILE_BYTES, MAX_COLLECTED_FILES)
+}
+
+struct Caps {
+    max_bytes: u64,
+    max_files: usize,
+    stopped: bool,
+}
+
+fn collect_with_caps(root: &Path, max_bytes: u64, max_files: usize) -> Collector {
     let mut collector = Collector {
         files: Vec::new(),
         refused: Vec::new(),
@@ -50,6 +67,11 @@ pub fn collect(root: &Path) -> Collector {
     };
     let mut seen = HashSet::new();
     seen.insert(canonical_root.clone());
+    let mut caps = Caps {
+        max_bytes,
+        max_files,
+        stopped: false,
+    };
     walk(
         root,
         &canonical_root,
@@ -57,6 +79,7 @@ pub fn collect(root: &Path) -> Collector {
         root,
         &mut seen,
         &mut collector,
+        &mut caps,
     );
     collector
 }
@@ -74,6 +97,11 @@ pub fn collect_dependencies(root: &Path) -> Collector {
     };
     let mut seen = HashSet::new();
     seen.insert(canonical_root.clone());
+    let mut caps = Caps {
+        max_bytes: MAX_FILE_BYTES,
+        max_files: MAX_COLLECTED_FILES,
+        stopped: false,
+    };
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
@@ -120,7 +148,11 @@ pub fn collect_dependencies(root: &Path) -> Collector {
             root,
             &mut seen,
             &mut collector,
+            &mut caps,
         );
+        if caps.stopped {
+            break;
+        }
     }
     collector
 }
@@ -132,11 +164,15 @@ fn walk(
     caller_root: &Path,
     seen: &mut HashSet<PathBuf>,
     found: &mut Collector,
+    caps: &mut Caps,
 ) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
+        if caps.stopped {
+            return;
+        }
         let path = entry.path();
         let name = entry.file_name();
         let name = name.to_string_lossy();
@@ -184,23 +220,48 @@ fn walk(
                 }
                 continue;
             }
-            walk(&reported, &target, canonical_root, caller_root, seen, found);
+            walk(
+                &reported,
+                &target,
+                canonical_root,
+                caller_root,
+                seen,
+                found,
+                caps,
+            );
         } else {
             if is_link && !target.starts_with(canonical_root) {
                 refuse(found, path, Reason::OutsideRoot);
                 continue;
             }
-            if !seen.insert(target) {
+            if !seen.insert(target.clone()) {
                 if is_link {
                     refuse(found, path, Reason::AlreadyRead);
                 }
                 continue;
             }
-            if reported
+            if !reported
                 .extension()
                 .is_some_and(|e| e == "ex" || e == "exs")
             {
-                found.files.push(reported);
+                continue;
+            }
+            if found.files.len() >= caps.max_files {
+                refuse(found, path, Reason::LimitReached);
+                caps.stopped = true;
+                return;
+            }
+            let size = if is_link {
+                std::fs::metadata(&target).map(|m| m.len())
+            } else {
+                Ok(metadata.len())
+            };
+            if let Ok(size) = size {
+                if size > caps.max_bytes {
+                    refuse(found, path, Reason::TooLarge);
+                } else {
+                    found.files.push(reported);
+                }
             }
         }
     }
@@ -418,6 +479,94 @@ mod tests {
                 .iter()
                 .any(|path| path.starts_with(root.join("deps"))),
             "project collection still skips deps"
+        );
+    }
+    fn sized_file(path: &Path, size: u64) {
+        let mut bytes = b"defmodule M do\nend\n".to_vec();
+        bytes.resize(size as usize, b'x');
+        std::fs::write(path, bytes).expect("write the sized fixture");
+    }
+
+    #[test]
+    fn a_file_over_the_byte_cap_is_refused_and_the_walk_continues() {
+        let root = fixture("bytecap");
+        sized_file(&root.join("lib/under.ex"), MAX_FILE_BYTES);
+        sized_file(&root.join("lib/over.ex"), MAX_FILE_BYTES + 1);
+        std::fs::write(root.join("lib/after.ex"), "defmodule After do\nend\n")
+            .expect("write the fixture");
+
+        let collected = collect(&root);
+
+        assert!(
+            collected.files.contains(&root.join("lib/under.ex")),
+            "a file at the cap is collected: {:?}",
+            collected.files
+        );
+        assert!(
+            collected.files.contains(&root.join("lib/after.ex")),
+            "the walk continues past a refused file: {:?}",
+            collected.files
+        );
+        assert!(
+            !collected.files.contains(&root.join("lib/over.ex")),
+            "a file over the cap is not collected: {:?}",
+            collected.files
+        );
+        assert!(
+            collected
+                .refused
+                .iter()
+                .any(|r| r.link.ends_with("over.ex") && r.reason == Reason::TooLarge),
+            "the over-cap file is refused by name: {:?}",
+            collected.refused
+        );
+    }
+
+    #[test]
+    fn the_file_count_cap_stops_the_walk_with_one_limit_record() {
+        let root = fixture("countcap");
+        for name in ["a.ex", "b.ex", "c.ex", "d.ex"] {
+            std::fs::write(root.join(name), "defmodule M do\nend\n").expect("write the fixture");
+        }
+
+        let collected = collect_with_caps(&root, 1_048_576, 2);
+
+        assert_eq!(collected.files.len(), 2, "collection stops at the cap");
+        assert_eq!(
+            collected
+                .refused
+                .iter()
+                .filter(|r| r.reason == Reason::LimitReached)
+                .count(),
+            1,
+            "the walk stops with one visible limit record: {:?}",
+            collected.refused
+        );
+    }
+
+    #[test]
+    fn a_dependency_file_over_the_byte_cap_is_refused() {
+        let root = fixture("depbytecap");
+        let lib = root.join("deps/dep/lib");
+        std::fs::create_dir_all(&lib).expect("create the fixture directory");
+        sized_file(&lib.join("big.ex"), MAX_FILE_BYTES + 1);
+        std::fs::write(lib.join("small.ex"), "defmodule Small do\nend\n")
+            .expect("write the fixture");
+
+        let collected = collect_dependencies(&root);
+
+        assert!(
+            collected.files.contains(&lib.join("small.ex")),
+            "the small dependency file is collected: {:?}",
+            collected.files
+        );
+        assert!(
+            collected
+                .refused
+                .iter()
+                .any(|r| r.link.ends_with("big.ex") && r.reason == Reason::TooLarge),
+            "the over-cap dependency file is refused by name: {:?}",
+            collected.refused
         );
     }
 }

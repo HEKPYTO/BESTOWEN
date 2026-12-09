@@ -21,7 +21,7 @@ The server holds one `View` in `bin/bestowen.rs`. It owns the file snapshot, the
 
 ## The walk
 
-`collector::collect` is the only tree walk. Both binaries call it. A directory is entered only when its canonical path lies under the root and has not been entered before. A file is read once. Links outside the root are not followed. Both binaries report the links they refuse.
+`collector::collect` is the only tree walk. Both binaries call it. A directory is entered only when its canonical path lies under the root and has not been entered before. A file is read once. Links outside the root are not followed. Both binaries report the links they refuse. A `.ex` or `.exs` file larger than `collector::MAX_FILE_BYTES` (4 MiB) is refused by name and skipped, and the walk stops with one `collector::MAX_COLLECTED_FILES` (10,000) refusal record when the collected file count reaches that cap. The dependency walk applies the same caps.
 
 ## Resolution
 
