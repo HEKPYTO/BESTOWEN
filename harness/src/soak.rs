@@ -275,9 +275,24 @@ fn find_candidates(texts: &[(PathBuf, String)]) -> Vec<Probe> {
     for (path, text) in texts {
         let mut stack: Vec<(Block, usize)> = Vec::new();
         let mut pending: Option<(Block, usize)> = None;
+        let mut heredoc = false;
         for (lineno, line) in text.lines().enumerate() {
             let trimmed = line.trim();
             let indent = line.len() - line.trim_start().len();
+            let odd_quotes = trimmed.matches("\"\"\"").count() % 2 == 1;
+            if heredoc {
+                if odd_quotes {
+                    heredoc = false;
+                }
+                continue;
+            }
+            if odd_quotes {
+                heredoc = true;
+                continue;
+            }
+            if trimmed.starts_with('#') {
+                continue;
+            }
             if is_end_line(trimmed) {
                 if let Some(position) = stack
                     .iter()
