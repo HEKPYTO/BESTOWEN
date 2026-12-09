@@ -11,6 +11,57 @@ use std::path::{Path, PathBuf};
 fn legal_arity(target: &Target, got: i64) -> bool {
     (target.min_arity..=target.arity).contains(&got)
 }
+fn recall_arity(chars: &[char], open_at: usize) -> Option<i64> {
+    if chars.get(open_at) != Some(&'(') {
+        return None;
+    }
+    let mut depth: i64 = 0;
+    let mut argc: i64 = 0;
+    let mut seen_args = false;
+    let mut in_str: Option<char> = None;
+    let mut i = open_at;
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = in_str {
+            if c == '\\' {
+                i += 2;
+                continue;
+            }
+            if c == q {
+                in_str = None;
+            }
+            i += 1;
+            continue;
+        }
+        if c == '#' {
+            return None;
+        }
+        if c == '"' || c == '\'' {
+            if depth >= 1 {
+                seen_args = true;
+            }
+            in_str = Some(c);
+        } else if matches!(c, '(' | '[' | '{' | '<') {
+            if depth >= 1 {
+                seen_args = true;
+            }
+            depth += 1;
+        } else if matches!(c, ')' | ']' | '}' | '>') {
+            depth -= 1;
+            if depth == 0 {
+                return Some(if seen_args { argc + 1 } else { 0 });
+            }
+        } else if depth == 1 {
+            if c == ',' {
+                argc += 1;
+            } else if !c.is_whitespace() {
+                seen_args = true;
+            }
+        }
+        i += 1;
+    }
+    None
+}
 
 pub fn parse_defmodule_line(line: &str) -> Option<(String, usize)> {
     let b = line.as_bytes();
@@ -182,6 +233,49 @@ fn recall_selftest() -> i32 {
     } else {
         failed += 1;
     }
+    let str_root = make_tempdir("recall-str-").join("p");
+    let _ = std::fs::create_dir_all(str_root.join("lib"));
+    let _ = std::fs::write(
+        str_root.join("lib/tool.ex"),
+        "defmodule Tool do\n  def run(a), do: a\nend\n",
+    );
+    let str_caller = "defmodule Caller do\n  alias Tool, as: T\n  def go do\n    T.run(\"hello, world\")\n    T.run(\"hello\")\n  end\nend\n";
+    let _ = std::fs::write(str_root.join("lib/caller.ex"), str_caller);
+    let _ = std::fs::write(
+        str_root.join("lib/other.ex"),
+        "defmodule Other do\n  def gone(a), do: a\nend\n",
+    );
+    let str_col = str_caller
+        .split('\n')
+        .nth(3)
+        .and_then(|l| l.find("T.run("))
+        .map(|p| p + 2)
+        .unwrap_or(0);
+    let str_sites = str_root.join("str_sites.json");
+    let _ = std::fs::write(&str_sites, serde_json::json!({"probes": [{"id": "p", "file": "lib/caller.ex", "line": 3, "char": str_col, "target": "Tool.run/1"}]}).to_string());
+    if let Some((rc, out, _err)) = run(&str_root, &str_sites) {
+        let got = out.trim().to_string();
+        println!("{got}");
+        if rc != 0 || !got.contains("found in source: 2") || !got.contains("not reported: 0") {
+            eprintln!("selftest: a string argument was not counted as one argument");
+            failed += 1;
+        }
+    } else {
+        failed += 1;
+    }
+    let gone_sites = str_root.join("gone_sites.json");
+    let _ = std::fs::write(&gone_sites, serde_json::json!({"probes": [{"id": "p", "file": "lib/other.ex", "line": 1, "char": 6, "target": "Tool.run/1"}]}).to_string());
+    if let Some((rc, out, _err)) = run(&str_root, &gone_sites) {
+        let got = out.trim().to_string();
+        println!("{got}");
+        if rc != 1 || !got.contains("found in source: 2") || !got.contains("not reported: 2") {
+            eprintln!("selftest: an unreported string call was not counted as missed");
+            failed += 1;
+        }
+    } else {
+        failed += 1;
+    }
+    let _ = std::fs::remove_dir_all(&str_root);
     let empty = root.join("empty.json");
     let _ = std::fs::write(&empty, serde_json::json!({"probes": []}).to_string());
     if let Some((rc, _out, err)) = run(&root, &empty) {
@@ -322,32 +416,14 @@ pub fn recall_main(args: &[String]) -> i32 {
                         }
                     }
                     let Some(open_at) = matched else { continue };
-                    let mut depth: i64 = 0;
-                    let mut argc: i64 = 0;
-                    let mut seen_args = false;
-                    let mut i = open_at;
-                    while i < bytes.len() {
-                        let c = bytes[i] as char;
-                        if matches!(c, '(' | '[' | '{' | '<') {
-                            depth += 1;
-                        } else if matches!(c, ')' | ']' | '}' | '>') {
-                            depth -= 1;
-                            if depth == 0 {
-                                break;
-                            }
-                        } else if depth == 1 {
-                            if c == ',' {
-                                argc += 1;
-                            } else if !c.is_whitespace() {
-                                seen_args = true;
-                            }
-                        }
-                        i += 1;
-                    }
-                    if depth != 0 {
+                    let open_char = line[..open_at].chars().count();
+                    let source_chars: Vec<char> = original
+                        .get(row)
+                        .map(|l| l.chars().collect())
+                        .unwrap_or_default();
+                    let Some(got_arity) = recall_arity(&source_chars, open_char) else {
                         continue;
-                    }
-                    let got_arity = if seen_args { argc + 1 } else { 0 };
+                    };
                     if !legal_arity(&target, got_arity) {
                         continue;
                     }
