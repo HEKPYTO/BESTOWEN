@@ -307,6 +307,7 @@ impl Server {
         slot.workspace = Workspace::from_files(&facts);
         slot.facts = facts;
         *self.view.borrow_mut() = Some(slot);
+        *self.diag.borrow_mut() = None;
         true
     }
 
@@ -973,6 +974,42 @@ mod tests {
         assert!(
             view.source_of("b.ex").unwrap().contains("new_b"),
             "the second edit was dropped before the view was built"
+        );
+    }
+    #[test]
+    fn a_fold_invalidates_cached_semantic_diagnostics() {
+        let mut server = Server::new();
+        server.set_opened(
+            "helper.ex",
+            "defmodule Helper do\n  def walk(x), do: x\nend\n".to_string(),
+        );
+        server.set_opened(
+            "caller.ex",
+            "defmodule Caller do\n  alias Helper\n  def go(v), do: Helper.missing(v)\nend\n"
+                .to_string(),
+        );
+        let before = {
+            let view = server.view_of();
+            server.all_semantic(&view.files, &view.workspace)
+        };
+        let before = before.get("caller.ex").cloned().unwrap_or_default();
+        assert!(
+            before.iter().any(|d| d.message.contains("missing/1")),
+            "pre-fold diagnostics should report the undefined call: {before:?}"
+        );
+        server.set_text_edited(
+            "caller.ex",
+            "defmodule Caller do\n  alias Helper\n  def go(v), do: Helper.walk(v)\nend\n"
+                .to_string(),
+        );
+        let after = {
+            let view = server.view_of();
+            server.all_semantic(&view.files, &view.workspace)
+        };
+        let after = after.get("caller.ex").cloned().unwrap_or_default();
+        assert!(
+            !after.iter().any(|d| d.message.contains("missing/1")),
+            "a publish after a fold must not reuse pre-fold diagnostics: {after:?}"
         );
     }
 }
