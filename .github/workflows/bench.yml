@@ -23,6 +23,16 @@ on:
         required: false
         type: string
         default: "0.5"
+      concurrent_clients:
+        description: "Concurrent clients issuing identical probes against the warmed server"
+        required: false
+        type: string
+        default: "4"
+      concurrent_repeats:
+        description: "Probe-sequence passes per concurrent client"
+        required: false
+        type: string
+        default: "5"
 
 permissions:
   contents: read
@@ -84,13 +94,13 @@ jobs:
       # $HOME/.cache persists across runs on this runner. The verify loop
       # fails the run unless Phoenix, Livebook, Ecto and Plug sit exactly
       # at their pinned HEADs; delete the cache dir to refetch from scratch.
-      - name: Fetch and verify the pinned corpus (Phoenix, Livebook, Ecto, Plug)
+      - name: Fetch and verify the pinned corpus (Phoenix, Livebook, Ecto, Plug, elixir-ls scale corpus)
         shell: bash
         run: |
           set -euo pipefail
           echo "BENCH_CORPUS_ROOT=$HOME/.cache/bestowen-public-corpus" >> "$GITHUB_ENV"
           BESTOWEN_PUBLIC_CORPUS="$HOME/.cache/bestowen-public-corpus" bash scripts/fetch_public_corpus.sh
-          for repo in phoenixframework/phoenix livebook-dev/livebook elixir-ecto/ecto elixir-plug/plug; do
+          for repo in phoenixframework/phoenix livebook-dev/livebook elixir-ecto/ecto elixir-plug/plug elixir-lsp/elixir-ls; do
             want=$(bash scripts/fetch_public_corpus.sh --refs | awk -v r="$repo" '$1 == r {print $2}')
             got=$(git -C "$HOME/.cache/bestowen-public-corpus/$repo" rev-parse HEAD)
             echo "$repo pinned $want measured $got"
@@ -130,13 +140,14 @@ jobs:
           ./target/release/examples/sites "$BENCH_CORPUS_ROOT/livebook-dev/livebook" --probes 60 --out "$RUNNER_TEMP/sites-livebook.json"
           ./target/release/examples/sites "$BENCH_CORPUS_ROOT/elixir-ecto/ecto" --probes 60 --out "$RUNNER_TEMP/sites-ecto.json"
           ./target/release/examples/sites "$BENCH_CORPUS_ROOT/elixir-plug/plug" --probes 60 --out "$RUNNER_TEMP/sites-plug.json"
+          ./target/release/examples/sites "$BENCH_CORPUS_ROOT/elixir-lsp/elixir-ls" --probes 60 --out "$RUNNER_TEMP/sites-elixir-ls.json"
 
       # The four-tool harness. Cold and warm stay separate in the JSON;
       # wins require the paired bootstrap CI to exclude zero and the
       # median paired difference to clear --min-effect-ms. Load is
       # recorded per tool in the JSON (load_before/load_after) and in
       # the log around the run; this runner must carry no other load.
-      - name: Run the four-tool benchmark on Phoenix, Livebook, Ecto and Plug
+      - name: Run the four-tool benchmark on Phoenix, Livebook, Ecto, Plug and the elixir-ls scale corpus
         shell: bash
         env:
           BENCH_CORPUS_ROOT: ${{ env.BENCH_CORPUS_ROOT }}
@@ -153,12 +164,16 @@ jobs:
             --sites "livebook=$RUNNER_TEMP/sites-livebook.json" \
             --sites "ecto=$RUNNER_TEMP/sites-ecto.json" \
             --sites "plug=$RUNNER_TEMP/sites-plug.json" \
+            --sites "elixir-ls=$RUNNER_TEMP/sites-elixir-ls.json" \
             --corpus "$BENCH_CORPUS_ROOT/phoenixframework/phoenix" \
             --corpus "$BENCH_CORPUS_ROOT/livebook-dev/livebook" \
             --corpus "$BENCH_CORPUS_ROOT/elixir-ecto/ecto" \
             --corpus "$BENCH_CORPUS_ROOT/elixir-plug/plug" \
+            --corpus "$BENCH_CORPUS_ROOT/elixir-lsp/elixir-ls" \
             --cold-rounds 3 \
             --warm-repeats "${{ inputs.iterations }}" \
+            --concurrent-clients "${{ inputs.concurrent_clients }}" \
+            --concurrent-repeats "${{ inputs.concurrent_repeats }}" \
             --timeout 900 \
             --bootstrap "${{ inputs.bootstrap }}" \
             --confidence "${{ inputs.confidence }}" \

@@ -7,6 +7,8 @@
 #
 #   scripts/benchmark.sh                       # the default corpus list
 #   BESTOWEN_CORPUS=/path/to/a:/path/to/b scripts/benchmark.sh
+#   BESTOWEN_PUBLIC_CORPUS=/path/to/public_corpus scripts/benchmark.sh
+#     adds the pinned elixir-ls scale corpus (scripts/fetch_public_corpus.sh)
 #
 # What it prints, and why each part is there:
 #
@@ -37,6 +39,8 @@ ORACLE=tests/differential/expert-oracle.json
 PROBES=${PROBES:-30}
 REPEATS=${REPEATS:-15}
 COLD_N=${COLD_N:-3}
+CONC_CLIENTS=${CONC_CLIENTS:-4}
+CONC_REPEATS=${CONC_REPEATS:-5}
 # `expert`'s server start shells out to `mix deps.converge`, which reaches the
 # Hex registry. With no route to hex.pm that call times out after 60 s *per
 # dependency*, so on any real corpus the script printed the corpus header and
@@ -65,6 +69,8 @@ while [ $# -gt 0 ]; do
         --probes) PROBES=$2; shift 2 ;;
         -n|--repeats) REPEATS=$2; shift 2 ;;
         --cold-n) COLD_N=$2; shift 2 ;;
+        --concurrent-clients) CONC_CLIENTS=$2; shift 2 ;;
+        --concurrent-repeats) CONC_REPEATS=$2; shift 2 ;;
         --timeout) TIMEOUT=$2; shift 2 ;;
         --skip-parity) RUN_PARITY=no; shift ;;
         --help|-h) usage; exit 0 ;;
@@ -110,6 +116,22 @@ if [ -n "${BESTOWEN_CORPUS:-}" ]; then
 fi
 if [ -r "$ADVERSARIAL" ]; then CORPORA+=("$ADVERSARIAL"); fi
 
+# The scale corpus: elixir-ls at its pinned SHA from fetch_public_corpus.sh
+# (about a thousand .ex files). Refuse to measure a checkout that is not at
+# the pin: an unpinned corpus makes the row unreproducible.
+ELIXIR_LS=""
+ELIXIR_LS_SITES=""
+if [ -n "${BESTOWEN_PUBLIC_CORPUS:-}" ] && [ -d "$BESTOWEN_PUBLIC_CORPUS/elixir-lsp/elixir-ls" ]; then
+    ELIXIR_LS="$BESTOWEN_PUBLIC_CORPUS/elixir-lsp/elixir-ls"
+    want=$(bash scripts/fetch_public_corpus.sh --refs | awk '$1 == "elixir-lsp/elixir-ls" {print $2}')
+    got=$(git -C "$ELIXIR_LS" rev-parse HEAD 2>/dev/null || echo MISSING)
+    [ "$got" = "$want" ] || die "elixir-ls corpus $ELIXIR_LS is at $got, pinned $want. Refetch with scripts/fetch_public_corpus.sh."
+    found=no
+    for c in "${CORPORA[@]}"; do [ "$c" = "$ELIXIR_LS" ] && found=yes; done
+    [ "$found" = yes ] || CORPORA+=("$ELIXIR_LS")
+    echo "  elixir-ls scale corpus $ELIXIR_LS at pinned $want"
+fi
+
 echo "=============================================================="
 echo "bestowen vs expert"
 echo "  date        $(date '+%Y-%m-%d %H:%M:%S %Z')"
@@ -129,6 +151,7 @@ LOAD=$(load1)
 echo "  repeats     $COLD_N cold starts per tool per corpus, $REPEATS warm"
 echo "              passes of the probe sequence, $PROBES probe positions"
 echo "  deadline    $TIMEOUT s per tool per corpus"
+echo "  concurrent  $CONC_CLIENTS clients, $CONC_REPEATS probe-sequence passes per client, identical probes, after warm"
 echo "  load 1min   $LOAD on $CORES CPUs"
 awk -v load="$LOAD" -v cores="$CORES" 'BEGIN {
     if (cores != "?" && load + 0 > 2 * cores + 0)
@@ -210,9 +233,18 @@ echo "  $TIMEOUT s, because an unanswered corpus is a missing measurement,"
 echo "  not a fast one"
 LSP_ARGS=()
 for corpus in "${USABLE[@]}"; do LSP_ARGS+=(--corpus "$corpus"); done
+if [ -n "$ELIXIR_LS" ] && [ -x target/release/examples/sites ]; then
+    mkdir -p "$ARTIFACTS"
+    if target/release/examples/sites "$ELIXIR_LS" --probes 60 --out "$ARTIFACTS/sites-elixir-ls.json" >/dev/null 2>&1; then
+        ELIXIR_LS_SITES="$ARTIFACTS/sites-elixir-ls.json"
+        echo "  elixir-ls probe positions: $ELIXIR_LS_SITES (60 curated, pinned corpus)"
+    fi
+fi
+[ -n "$ELIXIR_LS_SITES" ] && LSP_ARGS+=(--sites "elixir-ls=$ELIXIR_LS_SITES")
 cargo run --quiet --manifest-path harness-bench/Cargo.toml -- benchmark --tool "bestowen=$BESTOWEN --stdio" --tool "expert=$EXPERT --stdio" \
     "${LSP_ARGS[@]}" --probes "$PROBES" --cold-rounds "$COLD_N" \
     --warm-repeats "$REPEATS" --timeout "$TIMEOUT" \
+    --concurrent-clients "$CONC_CLIENTS" --concurrent-repeats "$CONC_REPEATS" \
     --logs "$ARTIFACTS" --out "$ARTIFACTS/lsp.json"
 LSP_STATUS=$?
 echo "  load 1min after the LSP phase: $(load1) on $CORES CPUs"
