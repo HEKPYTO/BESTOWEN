@@ -245,6 +245,91 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+  # Compiler-oracle verification over the supported Elixir/OTP pairs. Bestowen
+  # itself never needs Elixir or OTP. This job compiles the pinned elixir-ls
+  # corpus with the matrix pair and runs compare_compiler plus the
+  # injected-error corpus gate against that build, so a claimed pair is one CI
+  # has executed. Pairs outside this matrix are not verified and not claimed.
+  oracle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - elixir: '1.20'
+            otp: '28'
+          - elixir: '1.20'
+            otp: '29'
+    env:
+      BESTOWEN_PUBLIC_CORPUS: ${{ github.workspace }}/../public-corpus
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Cache the public corpus
+        uses: actions/cache@v6
+        with:
+          path: ${{ github.workspace }}/../public-corpus
+          key: public-corpus-v1-${{ hashFiles('scripts/fetch_public_corpus.sh') }}
+          restore-keys: |
+            public-corpus-v1-
+
+      - name: Fetch the public corpus
+        shell: bash
+        run: |
+          bash scripts/fetch_public_corpus.sh
+          test -d "$BESTOWEN_PUBLIC_CORPUS/elixir-lsp/elixir-ls"
+
+      - name: Install Elixir and Erlang
+        uses: erlef/setup-beam@v1
+        with:
+          otp-version: ${{ matrix.otp }}
+          elixir-version: ${{ matrix.elixir }}
+
+      - name: Check the installed pair matches the matrix claim
+        shell: bash
+        run: |
+          elixir --version
+          otp="$(elixir --version | sed -n 's/^Erlang\/OTP \([0-9][0-9]*\).*/\1/p' | head -n 1)"
+          ex="$(elixir --version | sed -n 's/^Elixir \([0-9]*\.[0-9]*\)\..*/\1/p')"
+          test "$otp" = "${{ matrix.otp }}"
+          test "$ex" = "${{ matrix.elixir }}"
+
+      - name: Install rustup
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Install the pinned toolchain
+        shell: bash
+        run: rustup show active-toolchain
+
+      - name: Build release binaries
+        shell: bash
+        run: cargo build --release --locked --bin bestowen --bin bestowen-cli
+
+      - name: Compile the pinned elixir-ls corpus
+        shell: bash
+        run: |
+          cd "$BESTOWEN_PUBLIC_CORPUS/elixir-lsp/elixir-ls"
+          mix local.hex --force
+          mix local.rebar --force
+          MIX_ENV=test mix deps.get
+          MIX_BUILD_PATH="${{ runner.temp }}/elixir-ls-build" MIX_ENV=test mix compile
+          test -d "${{ runner.temp }}/elixir-ls-build/lib/language_server/ebin"
+
+      - name: Run compare_compiler and the corpus gate against the compiled corpus
+        shell: bash
+        env:
+          BESTOWEN_CORPUS: ${{ github.workspace }}/../public-corpus/elixir-lsp/elixir-ls
+          BESTOWEN_EBIN: ${{ runner.temp }}/elixir-ls-build/lib
+        run: |
+          set -o pipefail
+          cargo run --quiet --manifest-path harness-gates/Cargo.toml -- compare_compiler --selftest
+          cargo run --quiet --manifest-path harness-gates/Cargo.toml -- compare_compiler "$BESTOWEN_CORPUS" "$BESTOWEN_EBIN"
+          cargo test --release --locked --test corpus -- --ignored --nocapture
+
   # Short multi-client soak. No corpus fetch and no self-hosted runner: the
   # fake-server selftest plus a 10-second real-binary run over the committed
   # differential fixture keep this to a few minutes. The RSS bound is the
