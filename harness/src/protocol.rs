@@ -166,69 +166,87 @@ fn cli_cases(failures: &mut Vec<String>) {
     }
 }
 
+pub fn check_server_case(
+    binary: &str,
+    args: &[&str],
+    env: Option<(&str, &str)>,
+    label: &str,
+    payload: &[u8],
+    expect_alive: bool,
+) -> Option<String> {
+    let mut command = Command::new(binary);
+    command
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    if let Some((key, value)) = env {
+        command.env(key, value);
+    }
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => return Some(format!("server {label}: spawn failed {error}")),
+    };
+    let mut stdin_handle = child.stdin.take();
+    if let Some(stdin) = stdin_handle.as_mut() {
+        let _ = stdin.write_all(payload);
+        let _ = stdin.flush();
+    }
+    if expect_alive {
+        thread::sleep(Duration::from_millis(600));
+        if !matches!(child.try_wait(), Ok(None)) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Some(format!("server {label}: exited on input it should have absorbed -- a spec-legal `params: null` must not end the session"));
+        }
+        drop(stdin_handle.take());
+    }
+
+    let mut stderr_handle = child.stderr.take();
+    let stderr_thread = thread::spawn(move || {
+        let mut bytes = Bytes::new();
+        if let Some(handle) = stderr_handle.as_mut() {
+            let _ = handle.read_to_end(&mut bytes);
+        }
+        bytes
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut hung = false;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_status)) => break,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+            _ => {
+                hung = true;
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+        }
+    }
+    drop(stdin_handle.take());
+    if hung {
+        let _ = stderr_thread.join();
+        return Some(if expect_alive {
+            format!("server {label}: HUNG after answering")
+        } else {
+            format!("server {label}: still running on framing it cannot recover from; the spec says exit")
+        });
+    }
+    let stderr_bytes = stderr_thread.join().unwrap_or_default();
+    let text = String::from_utf8_lossy(&stderr_bytes);
+    if text.contains("panicked") {
+        return Some(format!("server {label}: panicked"));
+    }
+    None
+}
+
 fn server_cases(failures: &mut Vec<String>) {
     for (label, payload, expect_alive) in cases() {
-        let spawned = Command::new(SERVER)
-            .arg("--stdio")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn();
-        let mut child = match spawned {
-            Ok(child) => child,
-            Err(error) => {
-                failures.push(format!("server {}: spawn failed {}", label, error));
-                continue;
-            }
-        };
-        let mut stdin_handle = child.stdin.take();
-        if let Some(stdin) = stdin_handle.as_mut() {
-            let _ = stdin.write_all(&payload);
-            let _ = stdin.flush();
-        }
-        thread::sleep(Duration::from_millis(400));
-        let alive = matches!(child.try_wait(), Ok(None));
-        drop(stdin_handle.take());
-        let mut stderr_handle = child.stderr.take();
-        let stderr_thread = thread::spawn(move || {
-            let mut bytes = Bytes::new();
-            if let Some(handle) = stderr_handle.as_mut() {
-                let _ = handle.read_to_end(&mut bytes);
-            }
-            bytes
-        });
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut hung = false;
-        loop {
-            match child.try_wait() {
-                Ok(Some(_status)) => break,
-                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
-                _ => {
-                    hung = true;
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break;
-                }
-            }
-        }
-        if hung {
-            let _ = stderr_thread.join();
-            failures.push(format!("server {}: HUNG after answering", label));
-            continue;
-        }
-        let stderr_bytes = stderr_thread.join().unwrap_or_default();
-        let text = String::from_utf8_lossy(&stderr_bytes).into_owned();
-        if text.contains("panicked") {
-            failures.push(format!("server {}: panicked", label));
-        }
-        if expect_alive && !alive {
-            failures.push(format!("server {}: exited on input it should have absorbed -- a spec-legal `params: null` must not end the session", label));
-        }
-        if !expect_alive && alive {
-            failures.push(format!(
-                "server {}: still running on framing it cannot recover from; the spec says exit",
-                label
-            ));
+        if let Some(failure) =
+            check_server_case(SERVER, &["--stdio"], None, &label, &payload, expect_alive)
+        {
+            failures.push(failure);
         }
     }
 }
