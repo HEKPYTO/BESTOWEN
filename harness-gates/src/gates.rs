@@ -11,57 +11,6 @@ use std::path::{Path, PathBuf};
 fn legal_arity(target: &Target, got: i64) -> bool {
     (target.min_arity..=target.arity).contains(&got)
 }
-fn recall_arity(chars: &[char], open_at: usize) -> Option<i64> {
-    if chars.get(open_at) != Some(&'(') {
-        return None;
-    }
-    let mut depth: i64 = 0;
-    let mut argc: i64 = 0;
-    let mut seen_args = false;
-    let mut in_str: Option<char> = None;
-    let mut i = open_at;
-    while i < chars.len() {
-        let c = chars[i];
-        if let Some(q) = in_str {
-            if c == '\\' {
-                i += 2;
-                continue;
-            }
-            if c == q {
-                in_str = None;
-            }
-            i += 1;
-            continue;
-        }
-        if c == '#' {
-            return None;
-        }
-        if c == '"' || c == '\'' {
-            if depth >= 1 {
-                seen_args = true;
-            }
-            in_str = Some(c);
-        } else if matches!(c, '(' | '[' | '{' | '<') {
-            if depth >= 1 {
-                seen_args = true;
-            }
-            depth += 1;
-        } else if matches!(c, ')' | ']' | '}' | '>') {
-            depth -= 1;
-            if depth == 0 {
-                return Some(if seen_args { argc + 1 } else { 0 });
-            }
-        } else if depth == 1 {
-            if c == ',' {
-                argc += 1;
-            } else if !c.is_whitespace() {
-                seen_args = true;
-            }
-        }
-        i += 1;
-    }
-    None
-}
 
 pub fn parse_defmodule_line(line: &str) -> Option<(String, usize)> {
     let b = line.as_bytes();
@@ -275,6 +224,66 @@ fn recall_selftest() -> i32 {
     } else {
         failed += 1;
     }
+    let kw_root = make_tempdir("recall-kw-").join("p");
+    let _ = std::fs::create_dir_all(kw_root.join("lib"));
+    let _ = std::fs::write(
+        kw_root.join("lib/tool.ex"),
+        "defmodule Tool do\n  def run(a, b), do: a\nend\n",
+    );
+    let kw_caller = "defmodule Caller do\n  alias Tool, as: T\n  def go(v) do\n    T.run(v, k: 1, j: 2)\n    T.run(v > v, v)\n    T.run(\n      v,\n      v)\n  end\nend\n";
+    let _ = std::fs::write(kw_root.join("lib/caller.ex"), kw_caller);
+    let kw_col = kw_caller
+        .split('\n')
+        .nth(3)
+        .and_then(|l| l.find("T.run("))
+        .map(|p| p + 2)
+        .unwrap_or(0);
+    let kw_sites = kw_root.join("kw_sites.json");
+    let _ = std::fs::write(&kw_sites, serde_json::json!({"probes": [{"id": "p", "file": "lib/caller.ex", "line": 3, "char": kw_col, "target": "Tool.run/2"}]}).to_string());
+    if let Some((rc, out, _err)) = run(&kw_root, &kw_sites) {
+        let got = out.trim().to_string();
+        println!("{got}");
+        if rc != 0
+            || !got.contains("found in source: 3")
+            || !got.contains("not reported: 0")
+            || !got.contains("unchecked: 0")
+        {
+            eprintln!(
+                "selftest: a keyword, greater-than, or multiline call was not counted as checked"
+            );
+            failed += 1;
+        }
+    } else {
+        failed += 1;
+    }
+    let _ = std::fs::remove_dir_all(&kw_root);
+    let un_root = make_tempdir("recall-un-").join("p");
+    let _ = std::fs::create_dir_all(un_root.join("lib"));
+    let _ = std::fs::write(
+        un_root.join("lib/tool.ex"),
+        "defmodule Tool do\n  def run(a, b), do: a\nend\n",
+    );
+    let un_caller = "defmodule Caller do\n  alias Tool, as: T\n  def go(v) do\n    T.run(v, v)\n    T.run(v, # nope\n  end\nend\n";
+    let _ = std::fs::write(un_root.join("lib/caller.ex"), un_caller);
+    let un_col = un_caller
+        .split('\n')
+        .nth(3)
+        .and_then(|l| l.find("T.run("))
+        .map(|p| p + 2)
+        .unwrap_or(0);
+    let un_sites = un_root.join("un_sites.json");
+    let _ = std::fs::write(&un_sites, serde_json::json!({"probes": [{"id": "p", "file": "lib/caller.ex", "line": 3, "char": un_col, "target": "Tool.run/2"}]}).to_string());
+    if let Some((rc, out, _err)) = run(&un_root, &un_sites) {
+        let got = out.trim().to_string();
+        println!("{got}");
+        if rc != 1 || !got.contains("found in source: 1") || !got.contains("unchecked: 1") {
+            eprintln!("selftest: an unreadable qualified call was counted as checked or passed");
+            failed += 1;
+        }
+    } else {
+        failed += 1;
+    }
+    let _ = std::fs::remove_dir_all(&un_root);
     let _ = std::fs::remove_dir_all(&str_root);
     let empty = root.join("empty.json");
     let _ = std::fs::write(&empty, serde_json::json!({"probes": []}).to_string());
@@ -326,6 +335,7 @@ pub fn recall_main(args: &[String]) -> i32 {
     }
     let mut checked: i64 = 0;
     let mut missed: i64 = 0;
+    let mut unchecked: i64 = 0;
     for probe in &probes {
         let Some(target_str) = probe.get("target").and_then(|v| v.as_str()) else {
             continue;
@@ -378,6 +388,13 @@ pub fn recall_main(args: &[String]) -> i32 {
             let clean = strip_typespecs(&code_only(text));
             let rows = spellings_by_line(&clean, module);
             let original: Vec<&str> = text.split('\n').collect();
+            let full_chars: Vec<char> = text.chars().collect();
+            let mut line_starts: Vec<usize> = Vec::with_capacity(original.len());
+            let mut start = 0usize;
+            for l in &original {
+                line_starts.push(start);
+                start += l.chars().count() + 1;
+            }
             for (row, line) in clean.split('\n').enumerate() {
                 let mut quals: Vec<String> = rows
                     .get(row)
@@ -417,11 +434,22 @@ pub fn recall_main(args: &[String]) -> i32 {
                     }
                     let Some(open_at) = matched else { continue };
                     let open_char = line[..open_at].chars().count();
-                    let source_chars: Vec<char> = original
-                        .get(row)
-                        .map(|l| l.chars().collect())
-                        .unwrap_or_default();
-                    let Some(got_arity) = recall_arity(&source_chars, open_char) else {
+                    let global = line_starts.get(row).copied().unwrap_or(0) + open_char;
+                    let got_arity = if global < full_chars.len() {
+                        call_arity_chars(&full_chars[global..])
+                    } else {
+                        None
+                    };
+                    let Some(got_arity) = got_arity else {
+                        unchecked += 1;
+                        let shown: String = original
+                            .get(row)
+                            .map(|l| l.trim().chars().take(64).collect())
+                            .unwrap_or_default();
+                        println!("  unchecked: {rel}:{row}: {shown}");
+                        while pi < positions.len() && positions[pi] <= open_at {
+                            pi += 1;
+                        }
                         continue;
                     };
                     if !legal_arity(&target, got_arity) {
@@ -443,12 +471,12 @@ pub fn recall_main(args: &[String]) -> i32 {
             }
         }
     }
-    println!("qualified references found in source: {checked}   not reported: {missed}");
+    println!("qualified references found in source: {checked}   not reported: {missed}   unchecked: {unchecked}");
     if checked == 0 {
         eprintln!("found nothing to check; that is not a pass");
         return 2;
     }
-    if missed != 0 {
+    if missed != 0 || unchecked != 0 {
         1
     } else {
         0
@@ -625,7 +653,7 @@ pub fn verify_references_main(args: &[String]) -> i32 {
     } else {
         Vec::new()
     };
-    let mut cache: HashMap<String, Vec<String>> = HashMap::new();
+    let mut cache: HashMap<String, (Vec<String>, Vec<char>, Vec<usize>)> = HashMap::new();
     let mut probes_checked: i64 = 0;
     let mut unprobed: i64 = 0;
     let mut bad: i64 = 0;
@@ -689,47 +717,43 @@ pub fn verify_references_main(args: &[String]) -> i32 {
                 .or_else(|| hit.get("character"))
                 .and_then(|v| v.as_i64())
                 .unwrap_or(0);
-            let source = cache.entry(file.clone()).or_insert_with(|| {
-                let p = root.join(&file);
-                if p.is_file() {
-                    read_lossy(&p)
-                        .unwrap_or_default()
-                        .split('\n')
-                        .map(|s| s.to_string())
-                        .collect()
-                } else {
-                    Vec::new()
-                }
-            });
+            let (source, full_chars, line_starts) =
+                cache.entry(file.clone()).or_insert_with(|| {
+                    let p = root.join(&file);
+                    let text = if p.is_file() {
+                        read_lossy(&p).unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+                    let lines: Vec<String> = text.split('\n').map(|s| s.to_string()).collect();
+                    let chars: Vec<char> = text.chars().collect();
+                    let mut starts: Vec<usize> = Vec::with_capacity(lines.len());
+                    let mut start = 0usize;
+                    for l in &lines {
+                        starts.push(start);
+                        start += l.chars().count() + 1;
+                    }
+                    (lines, chars, starts)
+                });
             let text = if line >= 0 && (line as usize) < source.len() {
                 source[line as usize].clone()
             } else {
                 String::new()
             };
-            if !contains_call(&text, name) {
+            let char_at = if character > 0 { character as usize } else { 0 };
+            let global = line_starts.get(line.max(0) as usize).copied().unwrap_or(0) + char_at;
+            let got = if global < full_chars.len() {
+                hit_call_arity_chars(full_chars, global, name)
+            } else {
+                None
+            };
+            if got.is_none() && !contains_call(&text, name) {
                 bad += 1;
                 println!(
                     "  not a call to {name}: {file}:{line}:{character}  {}",
                     text.trim().chars().take(60).collect::<String>()
                 );
                 continue;
-            }
-            let chars: Vec<_> = text.chars().collect();
-            let at = if character > 0 {
-                name_offset_chars(&chars, character as usize)
-            } else {
-                name_offset_chars(&chars, 0)
-            };
-            let mut got = if at < chars.len() {
-                call_arity_chars(&chars[at..])
-            } else {
-                None
-            };
-            if got.is_some() {
-                let prefix: String = chars[..at.min(chars.len())].iter().collect();
-                if piped_into_str(&prefix) {
-                    got = got.map(|g| g + 1);
-                }
             }
             match got {
                 Some(g) if !legal_arity(&target, g) => {
@@ -741,7 +765,13 @@ pub fn verify_references_main(args: &[String]) -> i32 {
                         text.trim().chars().take(60).collect::<String>()
                     );
                 }
-                None => unreadable += 1,
+                None => {
+                    unreadable += 1;
+                    println!(
+                        "  arity unreadable: {file}:{line}:{character}  {}",
+                        text.trim().chars().take(60).collect::<String>()
+                    );
+                }
                 Some(_) => verified += 1,
             }
         }
@@ -755,7 +785,7 @@ pub fn verify_references_main(args: &[String]) -> i32 {
         eprintln!("checked nothing: the sites file has no resolvable probes");
         return 2;
     }
-    if bad != 0 {
+    if bad != 0 || unreadable != 0 {
         1
     } else {
         0
