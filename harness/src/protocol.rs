@@ -9,9 +9,16 @@ const SERVER: &str = "target/release/bestowen";
 const CLI: &str = "target/release/bestowen-cli";
 
 fn cases() -> Vec<(String, Bytes, bool)> {
-    let mut valid_then_garbage = frame_value(
-        &serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}}),
-    );
+    let initialize = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}});
+    let initialized_then = |request: serde_json::Value| {
+        let mut bytes = frame_value(&initialize);
+        bytes.extend_from_slice(&frame_value(
+            &serde_json::json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+        ));
+        bytes.extend_from_slice(&frame_value(&request));
+        bytes
+    };
+    let mut valid_then_garbage = frame_value(&initialize);
     valid_then_garbage.extend_from_slice(b"\xff\xfe garbage");
     vec![
         (
@@ -33,21 +40,23 @@ fn cases() -> Vec<(String, Bytes, bool)> {
         ("valid then garbage".to_string(), valid_then_garbage, true),
         (
             "params null".to_string(),
-            frame_value(
-                &serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": null}),
+            initialized_then(
+                serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "textDocument/documentSymbol", "params": null}),
             ),
             true,
         ),
         (
             "params wrong type".to_string(),
-            frame_value(
-                &serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": "nope"}),
+            initialized_then(
+                serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "textDocument/documentSymbol", "params": "nope"}),
             ),
             true,
         ),
         (
             "params omitted".to_string(),
-            frame_value(&serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"})),
+            initialized_then(
+                serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "textDocument/documentSymbol"}),
+            ),
             true,
         ),
         (
@@ -197,7 +206,7 @@ pub fn check_server_case(
         if !matches!(child.try_wait(), Ok(None)) {
             let _ = child.kill();
             let _ = child.wait();
-            return Some(format!("server {label}: exited on input it should have absorbed -- a spec-legal `params: null` must not end the session"));
+            return Some(format!("server {label}: exited on input it should have absorbed -- a malformed request must not end the session"));
         }
         drop(stdin_handle.take());
     }
