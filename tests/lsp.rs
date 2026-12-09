@@ -1208,6 +1208,10 @@ fn a_non_object_initialize_exits_1() {
         &mut stdin,
         &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": "not-an-object"}),
     );
+    write_frame(
+        &mut stdin,
+        &json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+    );
     let reply = read_message(&mut reader);
     assert_eq!(
         reply["id"],

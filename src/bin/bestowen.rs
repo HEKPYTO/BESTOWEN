@@ -457,9 +457,17 @@ fn main() {
             )
             .into(),
         );
-        let _ = conn
-            .receiver
-            .recv_timeout(std::time::Duration::from_millis(100));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
+        loop {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                break;
+            }
+            match conn.receiver.recv_timeout(deadline - now) {
+                Ok(_) => continue,
+                Err(_) => break,
+            }
+        }
         std::process::exit(1);
     }
 
