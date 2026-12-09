@@ -9,6 +9,19 @@ pub(crate) fn fake_main(args: &[String]) -> i32 {
     }
     let refs_mode = std::env::var("FAKE_REFS_MODE").unwrap_or_default();
     let mut refs_seen = 0u64;
+    if refs_mode == "die-after-first" {
+        if let Ok(state_path) = std::env::var("FAKE_FAIL_STATE") {
+            let count: u64 = std::fs::read_to_string(&state_path)
+                .ok()
+                .and_then(|text| text.trim().parse().ok())
+                .unwrap_or(0);
+            let next = count + 1;
+            let _ = std::fs::write(&state_path, next.to_string());
+            if next > 1 {
+                std::process::exit(1);
+            }
+        }
+    }
     let stdin = std::io::stdin();
     let mut reader = BufReader::new(stdin.lock());
     let stdout = std::io::stdout();

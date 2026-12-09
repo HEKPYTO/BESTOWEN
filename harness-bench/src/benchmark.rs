@@ -605,13 +605,13 @@ pub(crate) fn benchmark_main(args: &[String]) -> Result<i32, String> {
                 .and_then(|value| value.get("null"))
                 .and_then(Value::as_u64)
                 .unwrap_or(0);
-            let bad_errors = record.errors > 0 || c_errors > 0;
+            let bad_errors = record.errors > 0 || c_errors > 0 || record.error.is_some();
             let bad_answers = record.empty > 0 || record.null > 0 || c_empty > 0 || c_null > 0;
             if bad_errors || (strict_answers && bad_answers) {
                 failed += 1;
                 println!(
-                    "  {name}: FAILED nonzero counters errors {} warm empty {} null {} concurrent errors {} empty {} null {} strict_answers {}",
-                    record.errors, record.empty, record.null, c_errors, c_empty, c_null, strict_answers
+                    "  {name}: FAILED nonzero counters errors {} warm empty {} null {} concurrent errors {} empty {} null {} strict_answers {} error {}",
+                    record.errors, record.empty, record.null, c_errors, c_empty, c_null, strict_answers, record.error.as_deref().unwrap_or("-")
                 );
             }
             if record.asked == 0 && record.cold_ms.is_empty() {

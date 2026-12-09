@@ -214,6 +214,8 @@ pub(crate) fn selftest_main() -> Result<i32, String> {
         ("null", false, 0, "null", 2u64),
         ("null", true, 1, "null", 2u64),
         ("error", false, 1, "errors", 1u64),
+        ("empty", true, 1, "empty", 2u64),
+        ("error", true, 1, "errors", 1u64),
     ] {
         std::env::set_var("FAKE_REFS_MODE", mode);
         let out = base.join(format!("{mode}-{strict}.json"));
@@ -257,6 +259,51 @@ pub(crate) fn selftest_main() -> Result<i32, String> {
         )?;
         println!("selftest {mode} strict={strict} ok");
     }
+    std::env::set_var("FAKE_REFS_MODE", "die-after-first");
+    let fail_state = base.join("fail-state.txt");
+    std::env::set_var("FAKE_FAIL_STATE", &fail_state);
+    let die_out = base.join("die-lsp.json");
+    let die_code = benchmark_main(&[
+        "--tool".to_string(),
+        format!("fake=\"{exe_text}\" fake-lsp"),
+        "--corpus".to_string(),
+        corpus.display().to_string(),
+        "--cold-rounds".to_string(),
+        "2".to_string(),
+        "--warm-repeats".to_string(),
+        "2".to_string(),
+        "--timeout".to_string(),
+        "60".to_string(),
+        "--logs".to_string(),
+        base.join("die-logs").display().to_string(),
+        "--out".to_string(),
+        die_out.display().to_string(),
+        "--bootstrap".to_string(),
+        "10".to_string(),
+    ])?;
+    std::env::remove_var("FAKE_REFS_MODE");
+    std::env::remove_var("FAKE_FAIL_STATE");
+    check(
+        die_code == 1,
+        "benchmark die-after-first run must exit nonzero",
+    )?;
+    let die_text = std::fs::read_to_string(&die_out).map_err(|e| e.to_string())?;
+    let die_report: Value = serde_json::from_str(&die_text).map_err(|e| e.to_string())?;
+    let die_fake = die_report
+        .pointer("/corpora/0/tools/fake")
+        .ok_or("die benchmark report missing fake tool")?;
+    check(
+        die_fake.get("errors").and_then(Value::as_u64) == Some(0),
+        "benchmark die-after-first counted errors must stay zero",
+    )?;
+    check(
+        die_fake
+            .get("error")
+            .and_then(Value::as_str)
+            .is_some_and(|text| !text.is_empty()),
+        "benchmark die-after-first record.error missing",
+    )?;
+    println!("selftest die-after-first ok");
     let oracle_path = base.join("oracle.json");
     let capture_code = capture_main(&[
         "--expert".to_string(),
