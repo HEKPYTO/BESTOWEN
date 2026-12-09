@@ -32,3 +32,5 @@ A module needs a body. `defmodule Foo` with no `do` block and no keyword body is
 A parenthesis decides three different things. `at_module_def`, `at_def` and `parse_def_head` each answer one of declare, name and call. The corpus tests pin each answer separately.
 
 `parse_expr` is precedence climbing. `parse_unary` handles prefix operators. `parse_primary` dispatches on token kind. `parse_postfix_tail` handles fields, arguments and `do`. Every loop carries a `pos` guard, because recovery can return without consuming a token. Without the guard, an unexpected token spins forever.
+
+Recursion is capped. `parse_expr` and `parse_item` count active entries. Past the cap the parser emits an `ErrorNode` with a diagnostic, consumes the remaining input into it and keeps the tree lossless, so deeply nested input cannot overflow the stack.

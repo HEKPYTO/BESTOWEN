@@ -14,6 +14,7 @@ pub struct Parse {
 }
 
 const PREFIX_BP: u16 = InfixClass::Stab.binding_power() + 1;
+const MAX_DEPTH: usize = 256;
 
 pub fn parse_str(src: &str) -> Parse {
     let mut p = Parser::new(src);
@@ -47,6 +48,8 @@ struct Parser<'a> {
 
     no_stab: bool,
     blocks: usize,
+    depth: usize,
+    depth_capped: bool,
 
     builder: GreenNodeBuilder<'static>,
     diagnostics: Vec<Diagnostic>,
@@ -91,6 +94,8 @@ impl<'a> Parser<'a> {
             quote_depth: 0,
             no_stab: false,
             blocks: 0,
+            depth: 0,
+            depth_capped: false,
             emitted: 0,
             builder: GreenNodeBuilder::new(),
             diagnostics: lexed.diagnostics,
@@ -276,6 +281,9 @@ impl<'a> Parser<'a> {
     }
 
     fn report(&mut self, from: usize, message: impl Into<std::string::String>) {
+        if self.depth_capped && from >= self.src.len() {
+            return;
+        }
         let to = self.offset().max(from);
         self.push_diagnostic(from, to, message);
     }
@@ -306,6 +314,22 @@ impl<'a> Parser<'a> {
             }
         });
         self.report(from, format!("unexpected token, expected {what}"));
+    }
+
+    fn depth_exceeded(&mut self) {
+        let from = self.offset();
+        if self.at_eof() {
+            self.report(from, "expression nesting exceeds the maximum depth");
+            self.depth_capped = true;
+            return;
+        }
+        self.depth_capped = true;
+        self.wrap(ErrorNode, |p| {
+            while !p.at_eof() {
+                p.bump();
+            }
+        });
+        self.report(from, "expression nesting exceeds the maximum depth");
     }
 
     fn eat_or_recover(&mut self, kind: SyntaxKind, what: &str) {
@@ -350,6 +374,16 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_item(&mut self) {
+        if self.depth >= MAX_DEPTH {
+            self.depth_exceeded();
+            return;
+        }
+        self.depth += 1;
+        self.parse_item_inner();
+        self.depth -= 1;
+    }
+
+    fn parse_item_inner(&mut self) {
         if self.quote_depth > 0 {
             self.parse_expr(0);
             return;
@@ -552,7 +586,13 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_expr(&mut self, min_bp: u16) {
+        if self.depth >= MAX_DEPTH {
+            self.depth_exceeded();
+            return;
+        }
+        self.depth += 1;
         self.parse_binary(min_bp);
+        self.depth -= 1;
     }
 
     fn parse_binary(&mut self, min_bp: u16) {
@@ -573,7 +613,7 @@ impl<'a> Parser<'a> {
                     let before = self.emitted;
                     self.bump();
                     self.bump();
-                    self.parse_binary(bp);
+                    self.parse_expr(bp);
                     if self.emitted > before {
                         self.builder.start_node_at(cp, RowKind(BinaryOp as u16));
                         self.builder.finish_node();
@@ -606,7 +646,7 @@ impl<'a> Parser<'a> {
             if is_stab {
                 self.parse_item();
             } else {
-                self.parse_binary(next_min);
+                self.parse_expr(next_min);
             }
             if self.emitted > before {
                 let node = if is_stab {
@@ -640,7 +680,7 @@ impl<'a> Parser<'a> {
             Range => {
                 self.bump();
                 if self.can_start_expr() {
-                    self.parse_binary(InfixClass::Range.binding_power() + 1);
+                    self.parse_expr(InfixClass::Range.binding_power() + 1);
                 }
                 return;
             }
@@ -1850,6 +1890,97 @@ end
             if !label.starts_with("unterminated") {
                 assert_eq!(parse.diagnostics.len(), 0, "{label} produced {:?}", parse.diagnostics);
             }
+        }
+    }
+    #[test]
+    fn deep_nesting_is_capped_with_a_diagnostic_and_no_lost_bytes() {
+        let src = format!("{}x{}", "(".repeat(200_000), ")".repeat(200_000));
+        let parse = parse_str(&src);
+        assert_eq!(parse.green.to_string(), src);
+        assert_eq!(
+            parse.diagnostics.len(),
+            1,
+            "{:?}",
+            parse
+                .diagnostics
+                .iter()
+                .map(|d| &d.message)
+                .collect::<Vec<_>>()
+        );
+        let error_nodes: Vec<_> = parse
+            .syntax
+            .descendants_with_tokens()
+            .filter(|n| n.kind() == SyntaxKind::ErrorNode)
+            .collect();
+        assert!(!error_nodes.is_empty());
+        for node in &error_nodes {
+            let span = node.text_range();
+            assert!(
+                parse
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.range.start() <= span.start() && d.range.end() >= span.end()),
+                "error node at {span:?} has no diagnostic covering it"
+            );
+        }
+    }
+
+    #[test]
+    fn deep_lists_modules_and_right_associative_chains_hit_the_same_cap() {
+        let mut module_src = std::string::String::new();
+        for i in 0..5_000 {
+            module_src.push_str(&format!("defmodule M{i} do\n"));
+        }
+        module_src.push('x');
+        for _ in 0..5_000 {
+            module_src.push_str("\nend");
+        }
+        for src in [
+            format!("{}x{}", "[".repeat(50_000), "]".repeat(50_000)),
+            format!("x{}", " ^ x".repeat(50_000)),
+            module_src,
+        ] {
+            let parse = parse_str(&src);
+            assert_eq!(parse.green.to_string(), src);
+            assert!(!parse.diagnostics.is_empty());
+            for node in parse
+                .syntax
+                .descendants_with_tokens()
+                .filter(|n| n.kind() == SyntaxKind::ErrorNode)
+            {
+                let span = node.text_range();
+                assert!(
+                    parse
+                        .diagnostics
+                        .iter()
+                        .any(|d| d.range.start() <= span.start() && d.range.end() >= span.end()),
+                    "error node at {span:?} has no diagnostic covering it"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ordinary_nesting_still_parses_clean() {
+        let parens = format!("{}x{}", "(".repeat(24), ")".repeat(24));
+        let lists = format!("{}x{}", "[".repeat(24), "]".repeat(24));
+        for src in [
+            parens,
+            lists,
+            "defmodule A do\n  def f(x), do: [x, {x, (x)}]\nend\n".to_string(),
+        ] {
+            let parse = parse_str(&src);
+            assert_eq!(parse.green.to_string(), src);
+            assert_eq!(
+                parse.diagnostics.len(),
+                0,
+                "{:?}",
+                parse
+                    .diagnostics
+                    .iter()
+                    .map(|d| &d.message)
+                    .collect::<Vec<_>>()
+            );
         }
     }
 }
