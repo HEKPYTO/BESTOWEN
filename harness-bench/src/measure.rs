@@ -1,10 +1,11 @@
 use crate::client::{IdMode, Server};
 use crate::proc;
+use crate::stats::{median, percentile};
 use crate::util::Site;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Barrier, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -29,6 +30,9 @@ pub(crate) struct Record {
     pub(crate) elapsed_s: f64,
     pub(crate) samples: Vec<Vec<Option<f64>>>,
     pub(crate) rss_kb: Option<u64>,
+    pub(crate) peak_rss_kb: Option<u64>,
+    pub(crate) cpu_time_s: Option<f64>,
+    pub(crate) concurrent: Option<Value>,
 }
 
 impl Record {
@@ -59,6 +63,17 @@ impl Record {
         map.insert("elapsed_s".to_string(), json!(self.elapsed_s));
         map.insert("samples".to_string(), json!(self.samples));
         map.insert("rss_kb".to_string(), json!(self.rss_kb));
+        map.insert("warm_p50_ms".to_string(), json!(median(&self.answered_ms)));
+        map.insert(
+            "warm_p95_ms".to_string(),
+            json!(percentile(&self.answered_ms, 0.95)),
+        );
+        map.insert("peak_rss_kb".to_string(), json!(self.peak_rss_kb));
+        map.insert("cpu_time_s".to_string(), json!(self.cpu_time_s));
+        map.insert(
+            "concurrent".to_string(),
+            self.concurrent.clone().unwrap_or(Value::Null),
+        );
         Value::Object(map)
     }
 }
@@ -86,11 +101,121 @@ fn spawn_server(
     Ok((server, cancel))
 }
 
-fn stop_server(server: &Server, cancel: &AtomicBool) -> Option<u64> {
+fn stop_server(server: &Server, cancel: &AtomicBool) -> (Option<u64>, Option<f64>) {
     let rss = proc::rss_kb(server.pid());
+    let cpu = proc::cpu_time_s(server.pid());
     cancel.store(true, Ordering::Relaxed);
     server.kill();
-    rss
+    (rss, cpu)
+}
+
+fn note_stop(record: &mut Record, server: &Server, cancel: &AtomicBool) {
+    let (rss, cpu) = stop_server(server, cancel);
+    if rss.is_some() {
+        record.rss_kb = rss;
+    }
+    if cpu.is_some() {
+        record.cpu_time_s = cpu;
+    }
+}
+
+fn apply_peak(record: &mut Record, peak: &Mutex<u64>) {
+    if let Ok(guarded) = peak.lock() {
+        if *guarded > 0 {
+            record.peak_rss_kb = Some(*guarded);
+        }
+    }
+}
+
+fn run_concurrent(
+    server: &Server,
+    root: &Path,
+    sites: &[Site],
+    clients: u32,
+    repeats: u32,
+) -> Value {
+    let barrier = Arc::new(Barrier::new(clients as usize));
+    let results = thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for client in 0..clients {
+            let barrier = Arc::clone(&barrier);
+            handles.push(scope.spawn(move || {
+                barrier.wait();
+                let mut asked = 0u64;
+                let mut answered = 0u64;
+                let mut errors = 0u64;
+                let mut empty = 0u64;
+                let mut null = 0u64;
+                let mut latencies = Vec::new();
+                for _ in 0..repeats {
+                    for site in sites {
+                        asked += 1;
+                        let began = Instant::now();
+                        match server.references(root, &site.file, site.line, site.character, 60.0) {
+                            Ok(Some(hits)) if !hits.is_empty() => {
+                                answered += 1;
+                                latencies.push(began.elapsed().as_secs_f64() * 1000.0);
+                            }
+                            Ok(Some(_)) => empty += 1,
+                            Ok(None) => null += 1,
+                            Err(_) => errors += 1,
+                        }
+                    }
+                }
+                (
+                    client, asked, answered, errors, empty, null, false, latencies,
+                )
+            }));
+        }
+        let mut out = Vec::new();
+        for (id, handle) in handles.into_iter().enumerate() {
+            match handle.join() {
+                Ok(row) => out.push(row),
+                Err(_) => out.push((id as u32, 0, 0, 1, 0, 0, true, Vec::new())),
+            }
+        }
+        out
+    });
+    let mut per_client = Vec::new();
+    let mut asked = 0u64;
+    let mut answered = 0u64;
+    let mut errors = 0u64;
+    let mut empty = 0u64;
+    let mut null_count = 0u64;
+    let mut all = Vec::new();
+    for (client, c_asked, c_answered, c_errors, c_empty, c_null, panicked, latencies) in &results {
+        asked += *c_asked;
+        answered += *c_answered;
+        errors += *c_errors;
+        empty += *c_empty;
+        null_count += *c_null;
+        all.extend(latencies.iter().cloned());
+        per_client.push(json!({
+            "client": client,
+            "asked": c_asked,
+            "answered": c_answered,
+            "errors": c_errors,
+            "empty": c_empty,
+            "null": c_null,
+            "panicked": panicked,
+            "p50_ms": median(latencies),
+            "p95_ms": percentile(latencies, 0.95),
+            "values_ms": latencies,
+        }));
+    }
+    json!({
+        "clients": clients,
+        "repeats_per_client": repeats,
+        "probes_per_pass": sites.len(),
+        "asked": asked,
+        "answered": answered,
+        "errors": errors,
+        "empty": empty,
+        "null": null_count,
+        "p50_ms": median(&all),
+        "p95_ms": percentile(&all, 0.95),
+        "per_client": per_client,
+    })
 }
 
 fn wait_ready(
@@ -178,6 +303,8 @@ pub(crate) fn measure(
     warm_repeats: u32,
     log: &Path,
     timeout: u64,
+    concurrent_clients: u32,
+    concurrent_repeats: u32,
 ) -> Record {
     let mut record = Record {
         command: argv.to_vec(),
@@ -197,6 +324,29 @@ pub(crate) fn measure(
         }
     };
     let mut cancel = cancel;
+    let current_pid = Arc::new(AtomicU32::new(server.pid()));
+    let sample_stop = Arc::new(AtomicBool::new(false));
+    let peak = Arc::new(Mutex::new(0u64));
+    {
+        let current_pid = Arc::clone(&current_pid);
+        let sample_stop = Arc::clone(&sample_stop);
+        let peak = Arc::clone(&peak);
+        thread::spawn(move || {
+            while !sample_stop.load(Ordering::Relaxed) {
+                let pid = current_pid.load(Ordering::Relaxed);
+                if pid != 0 {
+                    if let Some(rss) = proc::rss_kb(pid) {
+                        if let Ok(mut guarded) = peak.lock() {
+                            if rss > *guarded {
+                                *guarded = rss;
+                            }
+                        }
+                    }
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+        });
+    }
     match up(
         &mut server,
         root,
@@ -208,7 +358,9 @@ pub(crate) fn measure(
     ) {
         Err(error) => {
             record.error = Some(error);
-            record.rss_kb = stop_server(&server, &cancel);
+            note_stop(&mut record, &server, &cancel);
+            sample_stop.store(true, Ordering::Relaxed);
+            apply_peak(&mut record, &peak);
             finalize(&mut record, started, timeout, files.len(), log);
             return record;
         }
@@ -218,7 +370,9 @@ pub(crate) fn measure(
                 log.display()
             ));
             record.samples = Vec::new();
-            record.rss_kb = stop_server(&server, &cancel);
+            note_stop(&mut record, &server, &cancel);
+            sample_stop.store(true, Ordering::Relaxed);
+            apply_peak(&mut record, &peak);
             finalize(&mut record, started, timeout, files.len(), log);
             return record;
         }
@@ -229,9 +383,7 @@ pub(crate) fn measure(
     }
     let mut failed = false;
     for round in 1..cold_rounds {
-        if let Some(rss) = stop_server(&server, &cancel) {
-            record.rss_kb = Some(rss);
-        }
+        note_stop(&mut record, &server, &cancel);
         let began = Instant::now();
         let spawned = spawn_server(argv, log, deadline, Arc::clone(&expired));
         let (new_server, new_cancel) = match spawned {
@@ -244,6 +396,7 @@ pub(crate) fn measure(
         };
         server = new_server;
         cancel = new_cancel;
+        current_pid.store(server.pid(), Ordering::Relaxed);
         match up(
             &mut server,
             root,
@@ -273,9 +426,9 @@ pub(crate) fn measure(
         }
     }
     if failed {
-        if let Some(rss) = stop_server(&server, &cancel) {
-            record.rss_kb = Some(rss);
-        }
+        note_stop(&mut record, &server, &cancel);
+        sample_stop.store(true, Ordering::Relaxed);
+        apply_peak(&mut record, &peak);
         finalize(&mut record, started, timeout, files.len(), log);
         return record;
     }
@@ -322,9 +475,18 @@ pub(crate) fn measure(
             record.samples.push(row);
         }
     }
-    if let Some(rss) = stop_server(&server, &cancel) {
-        record.rss_kb = Some(rss);
+    if concurrent_clients > 0 && !stop {
+        record.concurrent = Some(run_concurrent(
+            &server,
+            root,
+            sites,
+            concurrent_clients,
+            concurrent_repeats,
+        ));
     }
+    note_stop(&mut record, &server, &cancel);
+    sample_stop.store(true, Ordering::Relaxed);
+    apply_peak(&mut record, &peak);
     finalize(&mut record, started, timeout, files.len(), log);
     record
 }

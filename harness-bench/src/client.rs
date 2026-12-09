@@ -5,6 +5,7 @@ use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -22,7 +23,7 @@ pub(crate) struct Server {
     responses: Arc<Mutex<HashMap<String, Value>>>,
     child: Arc<Mutex<Child>>,
     pid: u32,
-    sent: i64,
+    sent: AtomicI64,
     poll: Duration,
     mode: IdMode,
 }
@@ -96,7 +97,7 @@ impl Server {
             responses,
             child: Arc::new(Mutex::new(child)),
             pid,
-            sent: 0,
+            sent: AtomicI64::new(0),
             poll: Duration::from_millis(poll_ms),
             mode,
         })
@@ -130,15 +131,15 @@ impl Server {
     }
 
     pub(crate) fn request(
-        &mut self,
+        &self,
         method: &str,
         params: Value,
         timeout_secs: f64,
     ) -> Result<Value, String> {
-        self.sent += 1;
+        let sent = self.sent.fetch_add(1, Ordering::Relaxed) + 1;
         let request_id = match self.mode {
-            IdMode::IntOffset => json!(1_000_000 + self.sent),
-            IdMode::StringC => json!(format!("c{}", self.sent)),
+            IdMode::IntOffset => json!(1_000_000 + sent),
+            IdMode::StringC => json!(format!("c{}", sent)),
         };
         self.raw(&json!({
             "jsonrpc": "2.0",
@@ -173,7 +174,7 @@ impl Server {
     }
 
     pub(crate) fn initialize(
-        &mut self,
+        &self,
         root: &Path,
         files: &[std::path::PathBuf],
     ) -> Result<Value, String> {
@@ -211,7 +212,7 @@ impl Server {
         Ok(result)
     }
     pub(crate) fn references(
-        &mut self,
+        &self,
         root: &Path,
         file: &str,
         line: u64,
@@ -252,7 +253,7 @@ impl Server {
     }
 
     fn positioned(
-        &mut self,
+        &self,
         method: &str,
         root: &Path,
         file: &str,
@@ -272,7 +273,7 @@ impl Server {
     }
 
     pub(crate) fn definition(
-        &mut self,
+        &self,
         root: &Path,
         file: &str,
         line: u64,
@@ -290,7 +291,7 @@ impl Server {
     }
 
     pub(crate) fn hover(
-        &mut self,
+        &self,
         root: &Path,
         file: &str,
         line: u64,
@@ -308,7 +309,7 @@ impl Server {
     }
 
     pub(crate) fn document_symbol(
-        &mut self,
+        &self,
         root: &Path,
         file: &str,
         timeout_secs: f64,

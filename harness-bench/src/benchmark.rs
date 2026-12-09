@@ -353,6 +353,32 @@ fn show(name: &str, record: &Record) -> String {
         "  {name:<9} cold {cold:<34} warm {warm:<34} p95 {p95:<26} answered {}/{} empty {} null {}",
         record.answered, record.asked, record.empty, record.null
     );
+    if let Some(concurrent) = &record.concurrent {
+        let p95 = concurrent.get("p95_ms").and_then(Value::as_f64);
+        let p95_text = match p95 {
+            Some(value) => format!("{value:.1} ms"),
+            None => "n/a".to_string(),
+        };
+        line.push_str(&format!(
+            "\n             concurrent {} clients p95 {} errors {} answered {}/{} empty {} null {}",
+            concurrent
+                .get("clients")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            p95_text,
+            concurrent
+                .get("errors")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            concurrent
+                .get("answered")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            concurrent.get("asked").and_then(Value::as_u64).unwrap_or(0),
+            concurrent.get("empty").and_then(Value::as_u64).unwrap_or(0),
+            concurrent.get("null").and_then(Value::as_u64).unwrap_or(0),
+        ));
+    }
     if let Some(error) = &record.error {
         line.push_str(&format!("\n             [partial: {error}]"));
     }
@@ -360,7 +386,7 @@ fn show(name: &str, record: &Record) -> String {
 }
 
 pub(crate) fn benchmark_usage() -> &'static str {
-    "usage: harness-bench benchmark --tool NAME=COMMAND --corpus DIR [options]\n  --tool NAME=COMMAND   repeatable; COMMAND is split into words, quote args or env assignments inside it\n  --corpus DIR          repeatable, required\n  --sites NAME=PATH     repeatable; curated probes for the corpus whose basename is NAME\n  --probes N            generated probe positions per corpus (default 30)\n  --cold-rounds N       cold starts per tool per corpus (default 3)\n  --warm-repeats N      warm passes over the probe sequence (default 15)\n  --timeout SECONDS     wall-clock cap per tool per corpus (default 600)\n  --logs DIR            server stderr logs (default /tmp/bestowen-benchmark)\n  --out PATH            JSON report (default /tmp/bestowen-benchmark/lsp.json)\n  --bootstrap N         bootstrap resamples per interval (default 2000)\n  --confidence LEVEL    in (0, 1) exclusive (default 0.95)\n  --min-effect-ms MS    minimum median paired difference for a verdict (default 0.5)"
+    "usage: harness-bench benchmark --tool NAME=COMMAND --corpus DIR [options]\n  --tool NAME=COMMAND   repeatable; COMMAND is split into words, quote args or env assignments inside it\n  --corpus DIR          repeatable, required\n  --sites NAME=PATH     repeatable; curated probes for the corpus whose basename is NAME\n  --probes N            generated probe positions per corpus (default 30)\n  --cold-rounds N       cold starts per tool per corpus (default 3)\n  --warm-repeats N      warm passes over the probe sequence (default 15)\n  --concurrent-clients N  concurrent clients against the warmed server, identical probes (default 0 = off)\n  --concurrent-repeats N  probe-sequence passes per concurrent client (default 15)\n  --timeout SECONDS     wall-clock cap per tool per corpus (default 600)\n  --logs DIR            server stderr logs (default /tmp/bestowen-benchmark)\n  --out PATH            JSON report (default /tmp/bestowen-benchmark/lsp.json)\n  --bootstrap N         bootstrap resamples per interval (default 2000)\n  --confidence LEVEL    in (0, 1) exclusive (default 0.95)\n  --min-effect-ms MS    minimum median paired difference for a verdict (default 0.5)"
 }
 
 fn int_flag(flags: &Flags, key: &str, default: u64) -> Result<u64, String> {
@@ -392,6 +418,8 @@ pub(crate) fn benchmark_main(args: &[String]) -> Result<i32, String> {
             "bootstrap",
             "confidence",
             "min-effect-ms",
+            "concurrent-clients",
+            "concurrent-repeats",
         ],
     )?;
     let tool_specs = flags.get_all("tool");
@@ -416,6 +444,13 @@ pub(crate) fn benchmark_main(args: &[String]) -> Result<i32, String> {
             .parse::<f64>()
             .map_err(|_| format!("invalid value for --min-effect-ms: '{value}'"))?,
     };
+    let concurrent_clients = int_flag(&flags, "concurrent-clients", 0)? as u32;
+    let concurrent_repeats = int_flag(&flags, "concurrent-repeats", 15)? as u32;
+    if concurrent_clients > 0 && concurrent_repeats == 0 {
+        return Err(
+            "--concurrent-repeats must be at least 1 when --concurrent-clients is set".to_string(),
+        );
+    }
     if !(confidence > 0.0 && confidence < 1.0) || bootstrap == 0 || min_effect_ms < 0.0 {
         return Err(
             "need 0 --confidence 1 exclusive, --bootstrap and --min-effect-ms non-negative, bootstrap at least 1"
@@ -542,6 +577,8 @@ pub(crate) fn benchmark_main(args: &[String]) -> Result<i32, String> {
                 warm_repeats,
                 &log_path,
                 timeout,
+                concurrent_clients,
+                concurrent_repeats,
             );
             println!("{}", show(name, &record));
             if record.asked == 0 && record.cold_ms.is_empty() {
@@ -731,6 +768,8 @@ pub(crate) fn benchmark_main(args: &[String]) -> Result<i32, String> {
     report.insert("confidence".to_string(), json!(confidence));
     report.insert("bootstrap".to_string(), json!(bootstrap));
     report.insert("min_effect_ms".to_string(), json!(min_effect_ms));
+    report.insert("concurrent_clients".to_string(), json!(concurrent_clients));
+    report.insert("concurrent_repeats".to_string(), json!(concurrent_repeats));
     report.insert("corpora".to_string(), json!(corpora));
     report.insert("wins".to_string(), json!(wins));
     report.insert("losses".to_string(), json!(losses));

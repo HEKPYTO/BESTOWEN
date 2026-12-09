@@ -32,6 +32,26 @@ pub(crate) fn rss_kb(pid: u32) -> Option<u64> {
     text.split_whitespace().next()?.parse::<u64>().ok()
 }
 
+pub(crate) fn cpu_time_s(pid: u32) -> Option<f64> {
+    let output = Command::new("ps")
+        .args(["-o", "time=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    parse_cpu_time(text.split_whitespace().next()?)
+}
+
+fn parse_cpu_time(raw: &str) -> Option<f64> {
+    let mut total = 0.0;
+    let mut factor = 1.0;
+    for part in raw.split(':').rev() {
+        let value: f64 = part.parse().ok()?;
+        total += value * factor;
+        factor *= 60.0;
+    }
+    Some(total)
+}
+
 pub(crate) fn kill_tree(pid: u32) {
     let mut descendants = Vec::new();
     let mut frontier = vec![pid];

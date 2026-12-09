@@ -48,7 +48,7 @@ pub(crate) fn selftest_main() -> Result<i32, String> {
     .map_err(|e| e.to_string())?;
     let exe: PathBuf = std::env::current_exe().map_err(|e| e.to_string())?;
     let exe_text = exe.display().to_string();
-    let mut server = Server::spawn(
+    let server = Server::spawn(
         &[exe_text.clone(), "fake-lsp".to_string()],
         &base.join("fake.log"),
         1,
@@ -131,6 +131,10 @@ pub(crate) fn selftest_main() -> Result<i32, String> {
         "200".to_string(),
         "--confidence".to_string(),
         "0.95".to_string(),
+        "--concurrent-clients".to_string(),
+        "4".to_string(),
+        "--concurrent-repeats".to_string(),
+        "2".to_string(),
     ])?;
     check(bench_code == 0, "benchmark selftest exit nonzero")?;
     let report_text = std::fs::read_to_string(&bench_out).map_err(|e| e.to_string())?;
@@ -152,6 +156,54 @@ pub(crate) fn selftest_main() -> Result<i32, String> {
             .is_some_and(|items| items.len() == 2),
         "benchmark cold count wrong",
     )?;
+    check(
+        fake.get("warm_p95_ms").and_then(Value::as_f64).is_some(),
+        "benchmark warm_p95_ms missing",
+    )?;
+    check(
+        fake.get("peak_rss_kb")
+            .and_then(Value::as_u64)
+            .is_some_and(|value| value > 0),
+        "benchmark peak_rss_kb missing",
+    )?;
+    check(
+        fake.get("cpu_time_s").and_then(Value::as_f64).is_some(),
+        "benchmark cpu_time_s missing",
+    )?;
+    let concurrent = fake
+        .get("concurrent")
+        .ok_or("benchmark concurrent missing")?;
+    check(
+        concurrent.get("clients").and_then(Value::as_u64) == Some(4),
+        "benchmark concurrent client count wrong",
+    )?;
+    check(
+        concurrent.get("errors").and_then(Value::as_u64) == Some(0),
+        "benchmark concurrent errors wrong",
+    )?;
+    let per_client = concurrent
+        .get("per_client")
+        .and_then(Value::as_array)
+        .ok_or("benchmark concurrent per_client missing")?;
+    check(
+        per_client.len() == 4,
+        "benchmark concurrent per_client count wrong",
+    )?;
+    for client in per_client {
+        check(
+            client.get("errors").and_then(Value::as_u64) == Some(0),
+            "benchmark concurrent client errors wrong",
+        )?;
+        check(
+            client.get("p95_ms").and_then(Value::as_f64).is_some(),
+            "benchmark concurrent client p95 missing",
+        )?;
+        check(
+            client.get("answered").and_then(Value::as_u64) == Some(2),
+            "benchmark concurrent client answered count wrong",
+        )?;
+    }
+    println!("selftest concurrent ok");
     check(
         report.get("wins").and_then(Value::as_u64) == Some(0),
         "benchmark wins wrong",
