@@ -67,7 +67,21 @@ A fifth row was measured on 2026-12-09 against expert alone, on the pinned elixi
 - Warm expert comparison: Elixir-ls, 97 fair probes: bestowen p50 24.62 ms, p95 29.96 ms; expert p50 24.79 ms, p95 46.04 ms. Livebook, 99 fair probes: bestowen p50 24.19 ms, p95 29.46 ms; expert p50 24.50 ms, p95 44.93 ms. Both tools returned a non-empty list on every probe over 5 repeats per probe, at load 3.78 to 4.75 with page cache not dropped.
 - Scale run, elixir-ls vs expert 0.1.11: bestowen cold median 223 ms (222 to 229, n=3), warm p50 1.62 ms, warm p95 4.5 ms, peak RSS 59.3 MiB, CPU time 1.19 s. Expert cold median 6,434 ms (6,111 to 22,053, n=3), warm p50 6.08 ms, warm p95 26.6 ms, peak RSS 252.1 MiB, CPU time 10.3 s. Four concurrent clients issuing identical probes (1,200 asked per tool, 0 errors for either): bestowen aggregate p95 3.4 ms (per-client 3.4 to 3.5 ms), expert aggregate p95 30.4 ms (per-client 29.7 to 32.8 ms). CPU time is the final warmed server process (`ps` time).
 - Memory: LSP server peak RSS 59.3 MiB after opening 892 files on the pinned elixir-ls corpus.
-- Packaging: 24 files, 489.5 KiB (96.4 KiB compressed).
+- Packaging: 24 files, 473.8 KiB (97.7 KiB compressed).
+
+## Service level objectives
+
+These are targets for Bestowen, not measured claims. The measurements below come from the 2026-12-09 elixir-ls run on 1,004 collected files, with 872 indexed `.ex` files and 892 opened. That run recorded load 5.11 to 6.05 on 8 cores and did not drop the OS page cache.
+
+| Objective | Target | Measured | Evidence |
+|---|---|---|---|
+| Cold index | <= 2 s | 222.6 ms (222 to 229 ms) | 2026-12-09 elixir-ls run, `lsp.json` |
+| Warm p95 | <= 50 ms | 4.5 ms | 2026-12-09 elixir-ls run, `lsp.json` |
+| Peak RSS | <= 256 MiB | 59.3 MiB | 2026-12-09 elixir-ls run, `lsp.json` |
+| Concurrent requests | 0 errors and p95 <= 50 ms | 4 clients, 1,200 requests, 0 errors, p95 3.4 ms | 2026-12-09 elixir-ls run, `lsp.json` |
+| 3-hour, 8-client soak | 0 crashes and p95 <= 50 ms | Not measured locally. The nightly soak workflow enforces this target. | `.github/workflows/soak.yml` |
+
+The 3-hour soak is a nightly gate. No local soak run measures that target.
 
 ## Development
 
@@ -79,6 +93,21 @@ scripts/ci.sh
 ```
 
 Run one integration suite at a time with `cargo test --test cli`, `cargo test --test corpus`, `cargo test --test differential -- --nocapture`, `cargo test --test lsp`, or `cargo test --test sarif`.
+
+## Reliability gates
+
+These checks cover the failure modes we treat as release blockers:
+
+- `cargo test` covers a bad initialize, disconnect without shutdown, kill and restart, and the oversized-file cap.
+- Parser fuzz runs in `.github/workflows/fuzz.yml`.
+- The nightly soak runs in `.github/workflows/soak.yml`.
+- The benchmark runs in `.github/workflows/bench.yml`.
+- Editor integration runs in `.github/workflows/editors.yml`.
+- The Windows LSP check runs in `.github/workflows/windows-lsp.yml`.
+
+## Packaging
+
+`cargo package` creates a crate tarball from the tracked files. `scripts/package-release.sh` builds both binaries and stages them with `README.md` and `LICENSE` in a local tarball. `Dockerfile` builds an image that runs the stdio server. These steps produce local artifacts. Nothing is published.
 
 ## Documentation
 
@@ -113,6 +142,8 @@ To upgrade, install over the current binary. Run `cargo install --force --path .
 ## Reporting bugs and privacy
 
 Report bugs in this repository issue tracker. Include the Bestowen version, your OS, and a minimal `.ex` fixture that reproduces the problem.
+
+### Telemetry
 
 Bestowen collects no telemetry, no analytics, and no crash reports. It makes no network calls.
 
