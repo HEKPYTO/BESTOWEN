@@ -317,9 +317,10 @@ impl<'a> Parser<'a> {
     }
 
     fn depth_exceeded(&mut self) {
+        let message = "expression nesting exceeds the maximum depth";
         let from = self.offset();
         if self.at_eof() {
-            self.report(from, "expression nesting exceeds the maximum depth");
+            self.report(from, message);
             self.depth_capped = true;
             return;
         }
@@ -329,7 +330,7 @@ impl<'a> Parser<'a> {
                 p.bump();
             }
         });
-        self.report(from, "expression nesting exceeds the maximum depth");
+        self.report(from, message);
     }
 
     fn eat_or_recover(&mut self, kind: SyntaxKind, what: &str) {
