@@ -5,6 +5,7 @@ Verification tooling. Nothing here is a project dependency and nothing is shippe
 | Entry | What it does |
 |---|---|
 | `ci.sh` | Runs the pull-request gate, then the corpus steps that need `BESTOWEN_CORPUS`. The claim checker gets the full root set under `BESTOWEN_PUBLIC_CORPUS`, not the single feature-probe root. Both skip when no roots are given. |
+| `package-release.sh` | Builds both release binaries, checks their `--version` answers, stages them with `README.md` and `LICENSE` under `dist`, and prints the tarball path with its SHA-256. Nothing is published. |
 | `apply-branch-protection.sh` | Applies the exact `main` protection payload: strict status checks for every pull-request CI context, admin enforcement, conversation resolution, and no force pushes or deletions. Package and 3-hour soak remain main-push gates, not required PR contexts. Requires a plan that supports branch protection. |
 | `../harness-gates` | The Rust gate checkers (binary `bestowen-gates`, package `bestowen-gates`, `serde_json` only). Each checker runs from the repository root as `cargo run --quiet --manifest-path harness-gates/Cargo.toml -- NAME` where NAME is one of `recall_check`, `verify_references`, `verify_definition`, `verify_hover`, `verify_document_symbol`, `zero_findings`, `bare_call_probe`, `qualified_call_probe`, `broken_project_check`, `unclosed_brackets`, `compare_compiler` or `check_readme_claims`, with the same flags the former scripts took (`--selftest`, `--library-only`, `--lsp`). The reviewed exception manifests stay at `scripts/gate_exceptions.json` and `scripts/compiler_exceptions.json`. |
 | `check_readme_claims` | Derives the public corpus figures from the full root set given: repository count, collected and indexed files, broken-file split, lost bytes, and bare and qualified call sites. Compares them with the README, then checks documentation links against tracked files, table shapes, package file count and the no-em-dash rule. `--selftest` proves each check can fail. |
@@ -36,6 +37,16 @@ Verification tooling. Nothing here is a project dependency and nothing is shippe
 | `compiler_exceptions.json` | The reviewed exception manifest for compiler-generated definitions. Each entry names the corpus, module, exact signature pattern, category, expiry date and source evidence file:line. An expired or stale entry fails the comparison. |
 | `unclosed_brackets` | Checks that broken input produces a diagnostic. |
 | `fetch_expert.sh` | Downloads and verifies the external Elixir language server used to produce an oracle. Performs a network download when invoked without `--check`. |
+
+## Packaging
+
+Build the local release tarball from the repository root:
+
+```sh
+scripts/package-release.sh
+```
+
+The script reads the package version from `Cargo.toml`, uses the host target triple, builds with the locked dependency graph, and stages the files under `dist/bestowen-<version>-<target>/`. A failed build or a failed `--version` check stops the script before archiving. The tarball name and SHA-256 are printed on success.
 
 ## Corpus runs
 
