@@ -186,6 +186,10 @@ fn walk(
             }
             walk(&reported, &target, canonical_root, caller_root, seen, found);
         } else {
+            if is_link && !target.starts_with(canonical_root) {
+                refuse(found, path, Reason::OutsideRoot);
+                continue;
+            }
             if !seen.insert(target) {
                 if is_link {
                     refuse(found, path, Reason::AlreadyRead);
@@ -293,8 +297,8 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_link_to_a_file_is_read_once() {
-        let root = fixture("file");
+    fn a_link_to_a_file_outside_the_root_is_refused() {
+        let root = fixture("fileoutside");
         let shared = std::env::temp_dir().join(format!(
             "bestowen-collector-shared-{}-{:?}",
             std::process::id(),
@@ -307,15 +311,42 @@ mod tests {
         let collected = collect(&root);
 
         assert_eq!(
-            collected.files.len(),
-            2,
-            "the shared file is read once, beside the file in the root"
+            collected.files,
+            vec![root.join("lib/x.ex")],
+            "the file outside the root is not read"
         );
         assert!(
-            collected.refused.is_empty(),
-            "a link to a file is followed, not refused: {:?}",
+            collected
+                .refused
+                .iter()
+                .any(|r| r.link.ends_with("s.ex") && r.reason == Reason::OutsideRoot),
+            "the walk names the link it refused: {:?}",
             collected.refused
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_file_inside_the_root_is_read_once() {
+        let root = fixture("fileinside");
+        std::fs::write(root.join("shared.ex"), "defmodule S do\nend\n")
+            .expect("write the shared file");
+        std::os::unix::fs::symlink(root.join("shared.ex"), root.join("alias.ex"))
+            .expect("make the link");
+
+        let collected = collect(&root);
+
+        assert_eq!(
+            collected
+                .files
+                .iter()
+                .filter(|path| path.ends_with("shared.ex"))
+                .count(),
+            1,
+            "the shared file is read once, beside the file in the root: {:?}",
+            collected.files
+        );
+        assert_eq!(collected.files.len(), 2, "only the fixture file joins it");
     }
 
     #[cfg(unix)]
