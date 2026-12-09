@@ -386,7 +386,7 @@ fn show(name: &str, record: &Record) -> String {
 }
 
 pub(crate) fn benchmark_usage() -> &'static str {
-    "usage: harness-bench benchmark --tool NAME=COMMAND --corpus DIR [options]\n  --tool NAME=COMMAND   repeatable; COMMAND is split into words, quote args or env assignments inside it\n  --corpus DIR          repeatable, required\n  --sites NAME=PATH     repeatable; curated probes for the corpus whose basename is NAME\n  --probes N            generated probe positions per corpus (default 30)\n  --cold-rounds N       cold starts per tool per corpus (default 3)\n  --warm-repeats N      warm passes over the probe sequence (default 15)\n  --concurrent-clients N  concurrent clients against the warmed server, identical probes (default 0 = off)\n  --concurrent-repeats N  probe-sequence passes per concurrent client (default 15)\n  --timeout SECONDS     wall-clock cap per tool per corpus (default 600)\n  --logs DIR            server stderr logs (default /tmp/bestowen-benchmark)\n  --out PATH            JSON report (default /tmp/bestowen-benchmark/lsp.json)\n  --bootstrap N         bootstrap resamples per interval (default 2000)\n  --confidence LEVEL    in (0, 1) exclusive (default 0.95)\n  --min-effect-ms MS    minimum median paired difference for a verdict (default 0.5)"
+    "usage: harness-bench benchmark --tool NAME=COMMAND --corpus DIR [options]\n  --tool NAME=COMMAND   repeatable; COMMAND is split into words, quote args or env assignments inside it\n  --corpus DIR          repeatable, required\n  --sites NAME=PATH     repeatable; curated probes for the corpus whose basename is NAME\n  --probes N            generated probe positions per corpus (default 30)\n  --cold-rounds N       cold starts per tool per corpus (default 3)\n  --warm-repeats N      warm passes over the probe sequence (default 15)\n  --concurrent-clients N  concurrent clients against the warmed server, identical probes (default 0 = off, maximum 64)\n  --concurrent-repeats N  probe-sequence passes per concurrent client (default 15)\n  --timeout SECONDS     wall-clock cap per tool per corpus (default 600)\n  --logs DIR            server stderr logs (default /tmp/bestowen-benchmark)\n  --out PATH            JSON report (default /tmp/bestowen-benchmark/lsp.json)\n  --bootstrap N         bootstrap resamples per interval (default 2000)\n  --confidence LEVEL    in (0, 1) exclusive (default 0.95)\n  --min-effect-ms MS    minimum median paired difference for a verdict (default 0.5)"
 }
 
 fn int_flag(flags: &Flags, key: &str, default: u64) -> Result<u64, String> {
@@ -444,8 +444,17 @@ pub(crate) fn benchmark_main(args: &[String]) -> Result<i32, String> {
             .parse::<f64>()
             .map_err(|_| format!("invalid value for --min-effect-ms: '{value}'"))?,
     };
-    let concurrent_clients = int_flag(&flags, "concurrent-clients", 0)? as u32;
-    let concurrent_repeats = int_flag(&flags, "concurrent-repeats", 15)? as u32;
+    let concurrent_clients_raw = int_flag(&flags, "concurrent-clients", 0)?;
+    if concurrent_clients_raw > 64 {
+        return Err(format!(
+            "--concurrent-clients must be between 1 and 64 (0 disables it), got {concurrent_clients_raw}"
+        ));
+    }
+    let concurrent_clients = u32::try_from(concurrent_clients_raw)
+        .map_err(|_| "--concurrent-clients is too large".to_string())?;
+    let concurrent_repeats_raw = int_flag(&flags, "concurrent-repeats", 15)?;
+    let concurrent_repeats = u32::try_from(concurrent_repeats_raw)
+        .map_err(|_| "--concurrent-repeats is too large".to_string())?;
     if concurrent_clients > 0 && concurrent_repeats == 0 {
         return Err(
             "--concurrent-repeats must be at least 1 when --concurrent-clients is set".to_string(),

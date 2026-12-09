@@ -114,9 +114,7 @@ fn note_stop(record: &mut Record, server: &Server, cancel: &AtomicBool) {
     if rss.is_some() {
         record.rss_kb = rss;
     }
-    if cpu.is_some() {
-        record.cpu_time_s = cpu;
-    }
+    record.cpu_time_s = cpu;
 }
 
 fn apply_peak(record: &mut Record, peak: &Mutex<u64>) {
@@ -125,6 +123,19 @@ fn apply_peak(record: &mut Record, peak: &Mutex<u64>) {
             record.peak_rss_kb = Some(*guarded);
         }
     }
+}
+
+fn finish_sampling(
+    record: &mut Record,
+    peak: &Arc<Mutex<u64>>,
+    stop: &AtomicBool,
+    handle: &mut Option<thread::JoinHandle<()>>,
+) {
+    stop.store(true, Ordering::Relaxed);
+    if let Some(handle) = handle.take() {
+        let _ = handle.join();
+    }
+    apply_peak(record, peak);
 }
 
 fn run_concurrent(
@@ -327,11 +338,11 @@ pub(crate) fn measure(
     let current_pid = Arc::new(AtomicU32::new(server.pid()));
     let sample_stop = Arc::new(AtomicBool::new(false));
     let peak = Arc::new(Mutex::new(0u64));
-    {
+    let mut sampler_handle = {
         let current_pid = Arc::clone(&current_pid);
         let sample_stop = Arc::clone(&sample_stop);
         let peak = Arc::clone(&peak);
-        thread::spawn(move || {
+        Some(thread::spawn(move || {
             while !sample_stop.load(Ordering::Relaxed) {
                 let pid = current_pid.load(Ordering::Relaxed);
                 if pid != 0 {
@@ -345,8 +356,8 @@ pub(crate) fn measure(
                 }
                 thread::sleep(Duration::from_millis(25));
             }
-        });
-    }
+        }))
+    };
     match up(
         &mut server,
         root,
@@ -359,8 +370,7 @@ pub(crate) fn measure(
         Err(error) => {
             record.error = Some(error);
             note_stop(&mut record, &server, &cancel);
-            sample_stop.store(true, Ordering::Relaxed);
-            apply_peak(&mut record, &peak);
+            finish_sampling(&mut record, &peak, &sample_stop, &mut sampler_handle);
             finalize(&mut record, started, timeout, files.len(), log);
             return record;
         }
@@ -371,8 +381,7 @@ pub(crate) fn measure(
             ));
             record.samples = Vec::new();
             note_stop(&mut record, &server, &cancel);
-            sample_stop.store(true, Ordering::Relaxed);
-            apply_peak(&mut record, &peak);
+            finish_sampling(&mut record, &peak, &sample_stop, &mut sampler_handle);
             finalize(&mut record, started, timeout, files.len(), log);
             return record;
         }
@@ -427,8 +436,7 @@ pub(crate) fn measure(
     }
     if failed {
         note_stop(&mut record, &server, &cancel);
-        sample_stop.store(true, Ordering::Relaxed);
-        apply_peak(&mut record, &peak);
+        finish_sampling(&mut record, &peak, &sample_stop, &mut sampler_handle);
         finalize(&mut record, started, timeout, files.len(), log);
         return record;
     }
@@ -485,8 +493,7 @@ pub(crate) fn measure(
         ));
     }
     note_stop(&mut record, &server, &cancel);
-    sample_stop.store(true, Ordering::Relaxed);
-    apply_peak(&mut record, &peak);
+    finish_sampling(&mut record, &peak, &sample_stop, &mut sampler_handle);
     finalize(&mut record, started, timeout, files.len(), log);
     record
 }

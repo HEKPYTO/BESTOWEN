@@ -7,8 +7,6 @@
 #
 #   scripts/benchmark.sh                       # the default corpus list
 #   BESTOWEN_CORPUS=/path/to/a:/path/to/b scripts/benchmark.sh
-#   BESTOWEN_PUBLIC_CORPUS=/path/to/public_corpus scripts/benchmark.sh
-#     adds the pinned elixir-ls scale corpus (scripts/fetch_public_corpus.sh)
 #
 # What it prints, and why each part is there:
 #
@@ -116,9 +114,6 @@ if [ -n "${BESTOWEN_CORPUS:-}" ]; then
 fi
 if [ -r "$ADVERSARIAL" ]; then CORPORA+=("$ADVERSARIAL"); fi
 
-# The scale corpus: elixir-ls at its pinned SHA from fetch_public_corpus.sh
-# (about a thousand .ex files). Refuse to measure a checkout that is not at
-# the pin: an unpinned corpus makes the row unreproducible.
 ELIXIR_LS=""
 ELIXIR_LS_SITES=""
 if [ -n "${BESTOWEN_PUBLIC_CORPUS:-}" ] && [ -d "$BESTOWEN_PUBLIC_CORPUS/elixir-lsp/elixir-ls" ]; then
