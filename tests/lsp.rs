@@ -178,6 +178,22 @@ fn write_frame(stdin: &mut ChildStdin, body: &Value) {
     stdin.flush().expect("flushing");
 }
 
+fn raw_initialize(stdin: &mut ChildStdin, reader: &mut BufReader<ChildStdout>, root: &Path) {
+    write_frame(
+        stdin,
+        &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"processId": null, "rootUri": path_to_uri(&root.to_string_lossy()), "capabilities": {}}}),
+    );
+    let reply = read_message(reader);
+    assert!(
+        reply["result"]["capabilities"].is_object(),
+        "initialize reply: {reply}"
+    );
+    write_frame(
+        stdin,
+        &json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+    );
+}
+
 fn path_to_uri(path: &str) -> String {
     let mut out = String::from("file://");
     for byte in path.bytes() {
@@ -1213,4 +1229,40 @@ fn a_non_object_initialize_exits_1() {
         Some(1),
         "a server that never completed initialize must exit 1, not serve: {status}"
     );
+}
+
+#[test]
+fn disconnect_without_shutdown_exits_1_but_shutdown_exits_0() {
+    let root = fixture("disconnect");
+
+    let (mut child, mut stdin, mut reader) = spawn_server();
+    raw_initialize(&mut stdin, &mut reader, &root);
+    drop(stdin);
+    let status = child.wait().expect("waiting for the server to exit");
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "closing the connection while running, without shutdown, must exit 1: {status}"
+    );
+
+    let (mut child, mut stdin, mut reader) = spawn_server();
+    raw_initialize(&mut stdin, &mut reader, &root);
+    write_frame(
+        &mut stdin,
+        &json!({"jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": null}),
+    );
+    let reply = read_message(&mut reader);
+    assert_eq!(reply["id"], json!(2), "the shutdown reply: {reply}");
+    write_frame(
+        &mut stdin,
+        &json!({"jsonrpc": "2.0", "method": "exit", "params": null}),
+    );
+    drop(stdin);
+    let status = child.wait().expect("waiting for the server to exit");
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "a real shutdown plus exit must still exit 0: {status}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
 }

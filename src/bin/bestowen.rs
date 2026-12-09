@@ -475,10 +475,12 @@ fn main() {
     let timing = std::env::var_os("BESTOWEN_TIMING").is_some();
     let mut spent: std::collections::BTreeMap<String, (usize, f64)> =
         std::collections::BTreeMap::new();
+    let mut shutdown_received = false;
     for message in &conn.receiver {
         match message {
             Message::Request(request) => {
                 if conn.handle_shutdown(&request).unwrap_or(false) {
+                    shutdown_received = true;
                     break;
                 }
                 if request.method == "initialize" {
@@ -539,6 +541,9 @@ fn main() {
 
     drop(conn);
     io_threads.join().ok();
+    if !shutdown_received {
+        std::process::exit(1);
+    }
 }
 
 fn handle_notification(conn: &Connection, server: &mut Server, note: Notification) {
