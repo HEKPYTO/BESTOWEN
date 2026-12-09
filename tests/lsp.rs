@@ -1280,3 +1280,67 @@ fn disconnect_without_shutdown_exits_1_but_shutdown_exits_0() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn a_killed_server_answers_again_after_a_restart() {
+    let root = fixture("restart");
+    let caller = path_to_uri(&root.join("lib/caller.ex").to_string_lossy());
+    let mut answers = Vec::new();
+    for round in 0..2 {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let root = root.clone();
+        let caller = caller.clone();
+        std::thread::spawn(move || {
+            let mut session = Session::start();
+            let init = session.initialize(&root);
+            let definition = session.request(
+                2,
+                "textDocument/definition",
+                json!({
+                    "textDocument": {"uri": caller},
+                    "position": {"line": 2, "character": 24},
+                }),
+            );
+            let _ = tx.send((session, init, definition));
+        });
+        let (mut session, init, definition) = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the server must answer before the deadline");
+        assert!(
+            init.pointer("/result/capabilities").is_some(),
+            "initialize reply: {init}"
+        );
+        assert!(
+            definition["result"]["uri"]
+                .as_str()
+                .unwrap_or_default()
+                .ends_with("helper.ex"),
+            "definition reply: {definition}"
+        );
+        answers.push(definition["result"].clone());
+        if round == 0 {
+            session.child.kill().expect("killing the server");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                if session
+                    .child
+                    .try_wait()
+                    .expect("checking the killed server")
+                    .is_some()
+                {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the killed server must exit before the deadline"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+    }
+    assert_eq!(
+        answers[0], answers[1],
+        "a restarted server must give the same answer on the same fixture"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
