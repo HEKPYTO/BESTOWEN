@@ -54,17 +54,28 @@ struct Probe {
     resolved: bool,
 }
 
-fn min_arities(files: &Workspace) -> HashMap<(String, String), u32> {
-    let mut out: HashMap<(String, String), u32> = HashMap::new();
-    for (_, src, tree) in files {
+fn definition_min_arities(files: &Workspace) -> HashMap<(String, String, u32), u32> {
+    let mut groups = HashMap::new();
+    for (fi, (_, src, tree)) in files.iter().enumerate() {
         for m in module_index(tree, src).modules.iter() {
             for d in &m.defs {
-                let entry = out
-                    .entry((m.name.clone(), d.name.clone()))
-                    .or_insert(d.arity);
-                *entry = (*entry).min(d.arity);
+                let key = (
+                    fi,
+                    m.name.clone(),
+                    d.name.clone(),
+                    u32::from(d.range.start()),
+                    u32::from(d.range.end()),
+                );
+                let entry = groups.entry(key).or_insert((d.arity, d.arity));
+                entry.0 = entry.0.min(d.arity);
+                entry.1 = entry.1.max(d.arity);
             }
         }
+    }
+    let mut out: HashMap<(String, String, u32), u32> = HashMap::new();
+    for ((_, module, name, _, _), (min, max)) in groups {
+        let entry = out.entry((module, name, max)).or_insert(min);
+        *entry = (*entry).min(min);
     }
     out
 }
@@ -152,7 +163,7 @@ fn main() {
             }
         }
     }
-    let min_arities = min_arities(&files);
+    let def_mins = definition_min_arities(&files);
     let mut ambiguous_probes = 0usize;
     let mut macro_sites: Vec<serde_json::Value> = Vec::new();
 
@@ -210,8 +221,8 @@ fn main() {
             let (line, char) = lines.line_col(src, offset as usize);
             let resolved = target.is_some();
             let label = if let Some((m, n, a)) = &target {
-                let min = min_arities
-                    .get(&(m.clone(), n.clone()))
+                let min = def_mins
+                    .get(&(m.clone(), n.clone(), *a))
                     .copied()
                     .unwrap_or(*a);
                 if min < *a {
@@ -317,11 +328,26 @@ mod tests {
     fn a_default_definition_records_its_lowest_arity() {
         let src = "defmodule A do\n  def f(a, b \\\\ 1), do: a\nend\n";
         let files = vec![("a.ex".to_string(), src.to_string(), parse_str(src).syntax)];
-        let arities = min_arities(&files);
+        let arities = definition_min_arities(&files);
         assert_eq!(
-            arities.get(&("A".to_string(), "f".to_string())),
+            arities.get(&("A".to_string(), "f".to_string(), 2)),
             Some(&1),
             "f/1 and f/2 are one definition with a default"
+        );
+    }
+    #[test]
+    fn separate_defs_do_not_widen_each_other() {
+        let src = "defmodule A do\n  def f(a), do: a\n  def f(a, b, c), do: a\nend\n";
+        let files = vec![("a.ex".to_string(), src.to_string(), parse_str(src).syntax)];
+        let arities = definition_min_arities(&files);
+        assert_eq!(
+            arities.get(&("A".to_string(), "f".to_string(), 3)),
+            Some(&3),
+            "f/3 is its own definition, so f/2 stays illegal"
+        );
+        assert_eq!(
+            arities.get(&("A".to_string(), "f".to_string(), 1)),
+            Some(&1)
         );
     }
 }

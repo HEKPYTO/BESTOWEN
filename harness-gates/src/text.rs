@@ -598,6 +598,11 @@ pub fn call_arity_chars(text: &[char]) -> Option<i64> {
             if c == q {
                 in_str = None;
             }
+        } else if c == '#' && depth >= 1 {
+            while i < text.len() && text[i] != '\n' {
+                i += 1;
+            }
+            continue;
         } else if c == '"' || c == '\'' {
             if depth == 1 {
                 seen = true;
@@ -637,6 +642,58 @@ pub fn call_arity_chars(text: &[char]) -> Option<i64> {
             }
         }
         i += 1;
+    }
+    None
+}
+
+pub fn hit_call_arity_chars(text: &[char], at: usize, name: &str) -> Option<i64> {
+    let name_chars: Vec<char> = name.chars().collect();
+    if name_chars.is_empty() || at >= text.len() {
+        return None;
+    }
+    let mut s = at;
+    while s + name_chars.len() <= text.len() {
+        if text[s] == '\n' {
+            return None;
+        }
+        if text[s..s + name_chars.len()] != name_chars[..] {
+            s += 1;
+            continue;
+        }
+        let before_ok = s == 0 || {
+            let p = text[s - 1];
+            !(p.is_alphanumeric() || p == '_')
+        };
+        if !before_ok {
+            s += 1;
+            continue;
+        }
+        let mut end = s + name_chars.len();
+        if end < text.len() && (text[end] == '?' || text[end] == '!') {
+            end += 1;
+        }
+        let after_ok = end >= text.len() || {
+            let c = text[end];
+            !(c.is_alphanumeric() || c == '_' || c == '?' || c == '!')
+        };
+        if !after_ok {
+            s += 1;
+            continue;
+        }
+        let mut j = end;
+        while j < text.len() && text[j].is_whitespace() {
+            j += 1;
+        }
+        let prefix: String = text[..s].iter().collect();
+        let piped = piped_into_str(&prefix);
+        if j < text.len() && text[j] == '(' {
+            let arity = call_arity_chars(&text[s..])?;
+            return Some(arity + i64::from(piped));
+        }
+        if piped {
+            return Some(1);
+        }
+        s = end.max(s + 1);
     }
     None
 }
@@ -790,6 +847,20 @@ mod tests {
     }
 
     #[test]
+    fn a_multiline_qualified_call_reads_its_arity() {
+        let line = "Mod.run(\n  a,\n  b)";
+        let chars: Vec<_> = line.chars().collect();
+        let at = line.find("run(").unwrap_or(0);
+        assert_eq!(hit_call_arity_chars(&chars, at, "run"), Some(2));
+    }
+
+    #[test]
+    fn a_call_on_the_next_line_is_not_attributed_to_this_hit() {
+        let line = "  x\nMod.run(a, b)";
+        let chars: Vec<_> = line.chars().collect();
+        assert_eq!(hit_call_arity_chars(&chars, 0, "run"), None);
+    }
+    #[test]
     fn a_bare_identifier_without_a_pipe_is_not_a_call() {
         assert!(!contains_call(
             "    validate_content_type",
@@ -803,5 +874,44 @@ mod tests {
             "  |> validate_content_type",
             "validate_content_types"
         ));
+    }
+    #[test]
+    fn a_bare_piped_hit_has_arity_one() {
+        let line = "  x |> validate |> other(1, 2)";
+        let chars: Vec<_> = line.chars().collect();
+        let at = line.find("validate").unwrap_or(0);
+        assert_eq!(hit_call_arity_chars(&chars, at, "validate"), Some(1));
+    }
+
+    #[test]
+    fn a_piped_parenthesized_hit_counts_the_pipe() {
+        let line = "  x |> validate(a)";
+        let chars: Vec<_> = line.chars().collect();
+        let at = line.find("validate").unwrap_or(0);
+        assert_eq!(hit_call_arity_chars(&chars, at, "validate"), Some(2));
+    }
+
+    #[test]
+    fn keyword_arguments_count_as_one_arity() {
+        let line = "Mod.run(a, k: 1, j: 2)";
+        let chars: Vec<_> = line.chars().collect();
+        let at = line.find("run(").unwrap_or(0);
+        assert_eq!(hit_call_arity_chars(&chars, at, "run"), Some(2));
+    }
+
+    #[test]
+    fn a_greater_than_inside_an_argument_does_not_close_the_call() {
+        let line = "Mod.run(a > b, c)";
+        let chars: Vec<_> = line.chars().collect();
+        let at = line.find("run(").unwrap_or(0);
+        assert_eq!(hit_call_arity_chars(&chars, at, "run"), Some(2));
+    }
+
+    #[test]
+    fn an_unclosed_qualified_call_is_unreadable() {
+        let line = "Mod.run(a, b";
+        let chars: Vec<_> = line.chars().collect();
+        let at = line.find("run(").unwrap_or(0);
+        assert_eq!(hit_call_arity_chars(&chars, at, "run"), None);
     }
 }
