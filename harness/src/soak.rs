@@ -231,36 +231,112 @@ fn call_matches(line: &str) -> Vec<(usize, String)> {
 
 type Site = (PathBuf, usize, usize);
 
+#[derive(Clone, Copy, PartialEq)]
+enum Block {
+    Module,
+    Def,
+    MacroDef,
+    Quote,
+    Other,
+}
+
+fn first_word(trimmed: &str) -> &str {
+    trimmed.split_whitespace().next().unwrap_or("")
+}
+
+fn block_kind(trimmed: &str) -> Block {
+    match first_word(trimmed) {
+        "defmodule" | "defprotocol" | "defimpl" => Block::Module,
+        "def" | "defp" => Block::Def,
+        "defmacro" | "defmacrop" => Block::MacroDef,
+        "quote" => Block::Quote,
+        _ => Block::Other,
+    }
+}
+
+fn is_end_line(trimmed: &str) -> bool {
+    let bytes = trimmed.as_bytes();
+    bytes.len() >= 3
+        && &bytes[..3] == b"end"
+        && (bytes.len() == 3 || !(bytes[3].is_ascii_alphanumeric() || bytes[3] == b'_'))
+}
+
+fn opens_block(trimmed: &str) -> bool {
+    let bytes = trimmed.as_bytes();
+    bytes.len() >= 2
+        && &bytes[bytes.len() - 2..] == b"do"
+        && (bytes.len() == 2 || bytes[bytes.len() - 3] == b' ' || bytes[bytes.len() - 3] == b'\t')
+}
+
 fn find_candidates(texts: &[(PathBuf, String)]) -> Vec<Probe> {
     let mut defs: HashMap<String, Vec<Site>> = HashMap::new();
     let mut callers: HashMap<String, Vec<Site>> = HashMap::new();
     let mut caller_order: Vec<String> = Vec::new();
     for (path, text) in texts {
+        let mut stack: Vec<(Block, usize)> = Vec::new();
+        let mut pending: Option<(Block, usize)> = None;
         for (lineno, line) in text.lines().enumerate() {
+            let trimmed = line.trim();
+            let indent = line.len() - line.trim_start().len();
+            if is_end_line(trimmed) {
+                if let Some(position) = stack
+                    .iter()
+                    .rposition(|(_, opener_indent)| *opener_indent == indent)
+                {
+                    stack.truncate(position);
+                }
+            }
+            let plain_def_line = matches!(first_word(trimmed), "def" | "defp");
             if let Some((character, name)) = parse_def_name(line) {
-                if name != "unquote" {
+                if name != "unquote" && stack.iter().all(|(kind, _)| *kind == Block::Module) {
                     defs.entry(name)
                         .or_default()
                         .push((path.clone(), lineno, character));
                 }
             }
-            for (character, name) in call_matches(line) {
-                let byte_start = line
-                    .char_indices()
-                    .nth(character)
-                    .map(|(index, _)| index)
-                    .unwrap_or(line.len());
-                let prefix = line[..byte_start].trim_end();
-                if prefix.ends_with("def") || prefix.ends_with("defp") {
-                    continue;
+            let caller_ok = !stack
+                .iter()
+                .any(|(kind, _)| matches!(kind, Block::Quote | Block::MacroDef))
+                && (plain_def_line || stack.iter().any(|(kind, _)| *kind == Block::Def));
+            if caller_ok {
+                for (character, name) in call_matches(line) {
+                    let byte_start = line
+                        .char_indices()
+                        .nth(character)
+                        .map(|(index, _)| index)
+                        .unwrap_or(line.len());
+                    let prefix = line[..byte_start].trim_end();
+                    if prefix.ends_with("def") || prefix.ends_with("defp") {
+                        continue;
+                    }
+                    if !callers.contains_key(&name) {
+                        caller_order.push(name.clone());
+                    }
+                    callers
+                        .entry(name)
+                        .or_default()
+                        .push((path.clone(), lineno, character));
                 }
-                if !callers.contains_key(&name) {
-                    caller_order.push(name.clone());
+            }
+            let opener_line = matches!(
+                first_word(trimmed),
+                "def" | "defp" | "defmacro" | "defmacrop" | "defmodule" | "defprotocol" | "defimpl"
+            );
+            if opens_block(trimmed) {
+                if opener_line || pending.is_none() {
+                    stack.push((block_kind(trimmed), indent));
+                } else if let Some(open) = pending.take() {
+                    stack.push(open);
                 }
-                callers
-                    .entry(name)
-                    .or_default()
-                    .push((path.clone(), lineno, character));
+                pending = None;
+            } else if matches!(
+                first_word(trimmed),
+                "def" | "defp" | "defmacro" | "defmacrop"
+            ) && !trimmed.contains("do:")
+            {
+                pending = Some((block_kind(trimmed), indent));
+            } else if plain_def_line {
+                pending = None;
             }
         }
     }
@@ -270,34 +346,34 @@ fn find_candidates(texts: &[(PathBuf, String)]) -> Vec<Probe> {
             Some(sites) => sites,
             None => continue,
         };
-        let Some(def_sites) = defs.get(&name) else {
+        let def_sites = match defs.get(&name) {
+            Some(sites) if sites.len() == 1 => sites,
+            _ => continue,
+        };
+        let (def_path, def_line, _def_char) = &def_sites[0];
+        let cross: Vec<Site> = sites
+            .iter()
+            .filter(|site| &site.0 != def_path)
+            .cloned()
+            .collect();
+        let Some(caller) = cross.into_iter().next() else {
             continue;
         };
-        for (def_path, def_line, _def_char) in def_sites {
-            let cross: Vec<Site> = sites
-                .iter()
-                .filter(|site| &site.0 != def_path)
-                .cloned()
-                .collect();
-            if let Some(caller) = cross.into_iter().next() {
-                let mut caller_files: Vec<PathBuf> = Vec::new();
-                for site in sites {
-                    if !caller_files.contains(&site.0) {
-                        caller_files.push(site.0.clone());
-                    }
-                }
-                caller_files.sort_by_key(|path| path.to_string_lossy().into_owned());
-                candidates.push(Probe {
-                    name: name.clone(),
-                    def_path: def_path.clone(),
-                    def_line: *def_line,
-                    caller,
-                    caller_files,
-                    n_callers: sites.len(),
-                });
-                break;
+        let mut caller_files: Vec<PathBuf> = Vec::new();
+        for site in sites {
+            if !caller_files.contains(&site.0) {
+                caller_files.push(site.0.clone());
             }
         }
+        caller_files.sort_by_key(|path| path.to_string_lossy().into_owned());
+        candidates.push(Probe {
+            name: name.clone(),
+            def_path: def_path.clone(),
+            def_line: *def_line,
+            caller,
+            caller_files,
+            n_callers: sites.len(),
+        });
     }
     candidates.sort_by(|left, right| {
         right
@@ -2071,6 +2147,43 @@ fn selftest() -> i32 {
                 }
                 None => failures.push("stress JSON unreadable".to_string()),
             }
+            let ambig_root = base.join("ambig");
+            let ambig = ambig_root.join("lib");
+            let _ = std::fs::create_dir_all(&ambig);
+            let _ = std::fs::write(
+                ambig.join("a.ex"),
+                "defmodule A do\n  def go(x), do: x\nend\n",
+            );
+            let _ = std::fs::write(ambig.join("b.ex"), "defmodule B do\n  def c1, do: A.go(1)\n  def c2, do: A.dup(1)\n  def c3, do: C.dup(2)\n  def c4, do: E.gen(1)\n  def c5, do: E.gen(2)\n  def c6, do: E.gen(3)\n  def c7, do: E.gen(4)\nend\n");
+            let _ = std::fs::write(
+                ambig.join("c.ex"),
+                "defmodule C do\n  def dup(x), do: x\nend\n",
+            );
+            let _ = std::fs::write(
+                ambig.join("d.ex"),
+                "defmodule D do\n  def dup(x), do: x\nend\n",
+            );
+            let _ = std::fs::write(ambig.join("e.ex"), "defmodule E do\n  defmacro maker do\n    quote do\n      def gen(x), do: x\n    end\n  end\nend\n");
+            let _ = std::fs::write(ambig.join("f.ex"), "defmodule F do\n  def tfield, do: \"field\"\n  typedstruct do\n    tfield(:seq, integer())\n  end\nend\n");
+            let _ = std::fs::write(ambig.join("g.ex"), "defmodule G do\n  typedstruct do\n    tfield(:seq, integer())\n    tfield(:type, String.t())\n  end\nend\n");
+            let (code, stdout, stderr, _elapsed) =
+                run_fake_soak(&exe, &ambig_root, &shim, "ok", "10", &[]);
+            if code != 0
+                || !stdout.contains("probe: go ")
+                || stdout.contains("probe: dup")
+                || stdout.contains("probe: gen")
+                || stdout.contains("probe: tfield")
+            {
+                failures.push(format!(
+                    "ambiguous probe fake did not select the unique go probe: exit {}: {}",
+                    code,
+                    format!("{}{}", stderr, stdout)
+                        .trim()
+                        .chars()
+                        .take(160)
+                        .collect::<String>()
+                ));
+            }
         }
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -2079,7 +2192,7 @@ fn selftest() -> i32 {
     for failure in &failures {
         eprintln!("selftest: {}", failure);
     }
-    println!("selftest: passes a good fake, refuses empty, dying and hanging ones, checks 2-client duration bounds, stress recovery/pressure and p95 ceiling, {} failed", failures.len());
+    println!("selftest: passes a good fake, refuses empty, dying and hanging ones, checks 2-client duration bounds, probe selection, stress recovery/pressure and p95 ceiling, {} failed", failures.len());
     if failures.is_empty() {
         0
     } else {
