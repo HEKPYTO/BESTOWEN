@@ -94,7 +94,7 @@ Run one integration suite at a time with `cargo test --test cli`, `cargo test --
 - Build requires Rust 1.98. `rust-toolchain.toml` pins channel `1.98`.
 - CI runs the test suite on Ubuntu and macOS. Windows runs build and package steps in `ci.yml`, plus a stdio LSP check in the `windows-lsp` workflow.
 - Editor tests run in CI on Ubuntu and drive VS Code, Neovim, and Emacs Eglot against the server. The server speaks LSP 3.17 over stdio.
-- You do not need Elixir or OTP to build or run Bestowen. CI installs Elixir 1.20 and OTP 29 only for the compiler-oracle verification jobs.
+- You do not need Elixir or OTP to build or run Bestowen. The supported compiler-oracle pairs are Elixir 1.20 with OTP 28 and Elixir 1.20 with OTP 29. The `oracle` job in `ci.yml` installs each pair, compiles the pinned elixir-ls corpus with it, and runs `compare_compiler` and the injected-error corpus gate against that build. The `semantic` and `semantic-full` jobs install Elixir 1.20 with OTP 29. Other Elixir or OTP versions are not verified by CI and are not claimed.
 
 ## Versioning and upgrading
 
