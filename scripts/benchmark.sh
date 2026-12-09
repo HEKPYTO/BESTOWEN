@@ -116,8 +116,9 @@ if [ -r "$ADVERSARIAL" ]; then CORPORA+=("$ADVERSARIAL"); fi
 
 ELIXIR_LS=""
 ELIXIR_LS_SITES=""
-if [ -n "${BESTOWEN_PUBLIC_CORPUS:-}" ] && [ -d "$BESTOWEN_PUBLIC_CORPUS/elixir-lsp/elixir-ls" ]; then
+if [ -n "${BESTOWEN_PUBLIC_CORPUS:-}" ]; then
     ELIXIR_LS="$BESTOWEN_PUBLIC_CORPUS/elixir-lsp/elixir-ls"
+    [ -d "$ELIXIR_LS" ] || die "scale corpus missing at $ELIXIR_LS; fetch it with: BESTOWEN_PUBLIC_CORPUS=$BESTOWEN_PUBLIC_CORPUS scripts/fetch_public_corpus.sh"
     want=$(bash scripts/fetch_public_corpus.sh --refs | awk '$1 == "elixir-lsp/elixir-ls" {print $2}')
     got=$(git -C "$ELIXIR_LS" rev-parse HEAD 2>/dev/null || echo MISSING)
     [ "$got" = "$want" ] || die "elixir-ls corpus $ELIXIR_LS is at $got, pinned $want. Refetch with scripts/fetch_public_corpus.sh."
@@ -228,12 +229,13 @@ echo "  $TIMEOUT s, because an unanswered corpus is a missing measurement,"
 echo "  not a fast one"
 LSP_ARGS=()
 for corpus in "${USABLE[@]}"; do LSP_ARGS+=(--corpus "$corpus"); done
-if [ -n "$ELIXIR_LS" ] && [ -x target/release/examples/sites ]; then
+if [ -n "$ELIXIR_LS" ]; then
+    [ -x target/release/examples/sites ] || die "scale sites example missing at target/release/examples/sites; build it with: cargo build --release --example sites"
     mkdir -p "$ARTIFACTS"
-    if target/release/examples/sites "$ELIXIR_LS" --probes 60 --out "$ARTIFACTS/sites-elixir-ls.json" >/dev/null 2>&1; then
-        ELIXIR_LS_SITES="$ARTIFACTS/sites-elixir-ls.json"
-        echo "  elixir-ls probe positions: $ELIXIR_LS_SITES (60 curated, pinned corpus)"
-    fi
+    target/release/examples/sites "$ELIXIR_LS" --probes 60 --out "$ARTIFACTS/sites-elixir-ls.json" >/dev/null 2>&1 || die "scale sites generation failed for $ELIXIR_LS; expected $ARTIFACTS/sites-elixir-ls.json from: target/release/examples/sites $ELIXIR_LS --probes 60 --out $ARTIFACTS/sites-elixir-ls.json"
+    [ -s "$ARTIFACTS/sites-elixir-ls.json" ] || die "scale sites file missing or empty at $ARTIFACTS/sites-elixir-ls.json; generate it with: target/release/examples/sites $ELIXIR_LS --probes 60 --out $ARTIFACTS/sites-elixir-ls.json"
+    ELIXIR_LS_SITES="$ARTIFACTS/sites-elixir-ls.json"
+    echo "  elixir-ls probe positions: $ELIXIR_LS_SITES (60 curated, pinned corpus)"
 fi
 [ -n "$ELIXIR_LS_SITES" ] && LSP_ARGS+=(--sites "elixir-ls=$ELIXIR_LS_SITES")
 cargo run --quiet --manifest-path harness-bench/Cargo.toml -- benchmark --tool "bestowen=$BESTOWEN --stdio" --tool "expert=$EXPERT --stdio" \

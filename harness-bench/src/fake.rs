@@ -7,6 +7,8 @@ pub(crate) fn fake_main(args: &[String]) -> i32 {
         println!("fake-lsp 0.0.0");
         return 0;
     }
+    let refs_mode = std::env::var("FAKE_REFS_MODE").unwrap_or_default();
+    let mut refs_seen = 0u64;
     let stdin = std::io::stdin();
     let mut reader = BufReader::new(stdin.lock());
     let stdout = std::io::stdout();
@@ -19,6 +21,17 @@ pub(crate) fn fake_main(args: &[String]) -> i32 {
         let Some(id) = message.get("id").cloned() else {
             continue;
         };
+        if method == "textDocument/references" {
+            refs_seen += 1;
+            if refs_mode == "error" && refs_seen > 1 {
+                let reply = json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "fake error"}});
+                if proc::write_message(&mut writer, &reply).is_err() {
+                    break;
+                }
+                let _ = writer.flush();
+                continue;
+            }
+        }
         let uri = message
             .pointer("/params/textDocument/uri")
             .and_then(Value::as_str)
@@ -45,6 +58,7 @@ pub(crate) fn fake_main(args: &[String]) -> i32 {
                     "documentSymbolProvider": true,
                 }
             }),
+            "textDocument/references" if refs_mode == "empty" && refs_seen > 1 => json!([]),
             "textDocument/references" | "textDocument/definition" => {
                 json!([{"uri": uri, "range": range}])
             }

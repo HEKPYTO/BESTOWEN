@@ -590,6 +590,26 @@ pub(crate) fn benchmark_main(args: &[String]) -> Result<i32, String> {
                 concurrent_repeats,
             );
             println!("{}", show(name, &record));
+            let concurrent = record.concurrent.as_ref();
+            let c_errors = concurrent
+                .and_then(|value| value.get("errors"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let c_empty = concurrent
+                .and_then(|value| value.get("empty"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let c_null = concurrent
+                .and_then(|value| value.get("null"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            if record.empty > 0 || record.null > 0 || c_errors > 0 || c_empty > 0 || c_null > 0 {
+                failed += 1;
+                println!(
+                    "  {name}: FAILED nonzero counters warm empty {} null {} concurrent errors {} empty {} null {}",
+                    record.empty, record.null, c_errors, c_empty, c_null
+                );
+            }
             if record.asked == 0 && record.cold_ms.is_empty() {
                 failed += 1;
             }

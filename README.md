@@ -46,7 +46,7 @@ Keep stdin open with `-i` for the stdio transport.
 
 ## Results
 
-Warm shared-probe medians from the four-tool comparison over the Phoenix, Livebook, Ecto, and Plug corpora (90, 332, 62, and 42 indexed files; 59, 60, 57, and 58 probes; 5 warm repeats). Bestowen answered 1,170 of 1,170 warm probes, with 12 wins, 0 losses, and 0 not-distinguishable comparisons under a paired bootstrap 95% CI and a 0.5 ms minimum effect.
+Warm shared-probe medians over five corpora: the four-tool comparison over Phoenix, Livebook, Ecto, and Plug (90, 332, 62, and 42 indexed files; 59, 60, 57, and 58 probes; 5 warm repeats), plus the elixir-ls scale row (872 indexed `.ex` files, 892 opened, 1,004 files collected under the corpus root; 60 probes; 15 warm repeats), which carries the 1000+ file scale claim and was measured against expert alone. Bestowen answered 1,170 of 1,170 warm probes in the four-tool comparison, with 12 wins, 0 losses, and 0 not-distinguishable comparisons under a paired bootstrap 95% CI and a 0.5 ms minimum effect.
 
 | Corpus | Files | Probes | Warm p50 (95% CI) | Warm p95 | Cold median (range) |
 |---|---|---|---|---|---|
