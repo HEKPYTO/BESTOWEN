@@ -571,16 +571,6 @@ impl Client {
         Ok(response)
     }
 
-    pub fn initialize_with_params(
-        &mut self,
-        params: Value,
-        timeout: Duration,
-    ) -> Result<Value, String> {
-        let response = self.request_envelope_timeout("initialize", params, timeout)?;
-        let _ = self.notify("initialized", serde_json::json!({}));
-        Ok(response)
-    }
-
     pub fn open_file_text(&mut self, path: &Path, text: &str, version: i64) -> Result<(), String> {
         self.notify("textDocument/didOpen", serde_json::json!({"textDocument": {"uri": path_uri(path), "languageId": "elixir", "version": version, "text": text}}))
     }

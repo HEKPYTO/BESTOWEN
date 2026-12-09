@@ -178,11 +178,6 @@ impl SyntaxKind {
         (self as u16) < FIRST_NODE
     }
 
-    #[inline]
-    pub fn is_keyword_like(self) -> bool {
-        matches!(self, Do | Fn | End)
-    }
-
     pub fn as_infix_class(self) -> Option<InfixClass> {
         Some(match self {
             Stab => InfixClass::Stab,

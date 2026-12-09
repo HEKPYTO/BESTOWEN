@@ -13,12 +13,6 @@ pub struct Attribute {
     pub range: TextRange,
 }
 
-impl Attribute {
-    pub fn is_documentation(&self) -> bool {
-        matches!(self.name.as_str(), "moduledoc" | "doc")
-    }
-}
-
 pub fn attributes(node: &SyntaxNode<Bestowen>, lines: &LineIndex, src: &str) -> Vec<Attribute> {
     let mut found = Vec::new();
     for attr in node.descendants().filter(|n| n.kind() == AttributeNode) {

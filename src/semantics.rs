@@ -122,13 +122,6 @@ impl ModuleIndex {
     pub fn module(&self, name: &str) -> Option<&ModuleDef> {
         self.modules.iter().find(|m| m.name == name)
     }
-
-    pub fn exported(&self) -> impl Iterator<Item = (&ModuleDef, &DefEntry)> {
-        self.modules
-            .iter()
-            .flat_map(|m| m.defs.iter().map(move |d| (m, d)))
-            .filter(|(_, d)| d.kind.is_exported())
-    }
 }
 
 pub fn module_index(tree: &SyntaxNode<Bestowen>, src: &str) -> ModuleIndex {
@@ -860,10 +853,6 @@ fn alias_short_name(directive: &Directive) -> Option<std::string::String> {
 }
 
 impl ModuleIndex {
-    pub fn module_names(&self) -> impl Iterator<Item = &str> {
-        self.modules.iter().map(|m| m.name.as_str())
-    }
-
     pub fn find(&self, module: &str, name: &str, arity: u32) -> Option<&DefEntry> {
         self.module(module)?
             .defs
@@ -1183,11 +1172,6 @@ impl Workspace {
             .map(|s| s.fields.as_slice())
     }
 
-    pub fn has_struct_field(&self, module: &str, field: &str) -> bool {
-        self.struct_fields(module)
-            .is_some_and(|f| f.iter().any(|x| x == field))
-    }
-
     pub fn bound_by(&self, module: &str) -> Vec<&str> {
         let mut seen: Vec<&str> = Vec::new();
         for edge in self.imports.importers_of(module) {
@@ -1211,15 +1195,6 @@ pub fn file_facts(tree: &rowan::SyntaxNode<crate::syntax::kind::Bestowen>, src: 
         aliases,
         structs,
         imports,
-    }
-}
-
-pub fn empty_facts() -> FileFacts {
-    FileFacts {
-        index: None,
-        aliases: AliasTable::new(),
-        structs: StructIndex::default(),
-        imports: ImportGraph::default(),
     }
 }
 

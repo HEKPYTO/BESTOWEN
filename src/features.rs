@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use rowan::TextRange;
 
 use crate::semantics::{module_index, ModuleIndex, Workspace};
@@ -455,10 +453,6 @@ pub struct CallSite {
     pub arity: u32,
     pub qualifier: Option<String>,
     pub range: TextRange,
-}
-
-pub fn owns_module(index: &ModuleIndex, module: &str) -> bool {
-    index.declares(module)
 }
 
 fn attribute_tokens(
@@ -1461,10 +1455,6 @@ impl FileIndexes {
         }
     }
 
-    pub fn all_indexes(&self) -> &Self {
-        self
-    }
-
     pub fn all(&self) -> &[crate::semantics::ModuleIndex] {
         &self.indexes
     }
@@ -1787,16 +1777,6 @@ pub fn candidate_modules(
                 out.push(edge.target.clone());
             }
         }
-    }
-    out
-}
-
-pub fn references_by_file(references: &[Reference]) -> BTreeMap<String, Vec<&Reference>> {
-    let mut out: BTreeMap<String, Vec<&Reference>> = BTreeMap::new();
-    for reference in references {
-        out.entry(reference.location.file.clone())
-            .or_default()
-            .push(reference);
     }
     out
 }
