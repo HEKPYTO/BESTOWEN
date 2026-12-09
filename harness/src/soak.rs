@@ -482,7 +482,9 @@ fn replace_call_name(text: &str, old: &str, new: &str) -> String {
     let mut last = 0usize;
     let mut index = 0usize;
     while index + old.len() <= bytes.len() {
-        if text[index..].starts_with(old) && (index == 0 || !is_word_byte(bytes[index - 1])) {
+        if bytes[index..].starts_with(old.as_bytes())
+            && (index == 0 || !is_word_byte(bytes[index - 1]))
+        {
             let end = index + old.len();
             let mut cursor = end;
             while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
@@ -547,6 +549,27 @@ fn latency_stats(samples: &[f64]) -> Value {
         "p95_ms": percentile(samples, 0.95),
         "max_ms": samples.iter().cloned().fold(f64::NEG_INFINITY, f64::max)
     })
+}
+
+fn check_p95_ceiling(feature: &str, samples: &[f64], max_p95: Option<f64>) -> bool {
+    let Some(bound) = max_p95 else {
+        return false;
+    };
+    if samples.is_empty() {
+        return false;
+    }
+    let p95 = percentile(samples, 0.95);
+    if p95 <= bound {
+        return false;
+    }
+    println!(
+        "soak: FAIL p95 {} {:.2} ms exceeds bound {:.2} ms (n={})",
+        feature,
+        p95,
+        bound,
+        samples.len()
+    );
+    true
 }
 
 fn fmt_mib(value: Option<f64>) -> String {
@@ -950,6 +973,7 @@ fn run_cycle(
     queries: usize,
     timeout: f64,
     max_growth: f64,
+    max_p95: Option<f64>,
 ) -> i32 {
     let files = sources(root);
     if files.is_empty() {
@@ -1036,6 +1060,10 @@ fn run_cycle(
             );
         }
     }
+    for feature in FEATURES {
+        let samples = latencies.get(feature).cloned().unwrap_or_default();
+        failed = check_p95_ceiling(feature, &samples, max_p95) || failed;
+    }
     println!("soak: {}", if failed { "FAIL" } else { "PASS" });
     if failed {
         1
@@ -1058,6 +1086,7 @@ fn run_duration(
     sample_seconds: f64,
     crash_recovery: bool,
     memory_pressure: Option<f64>,
+    max_p95: Option<f64>,
 ) -> i32 {
     let files = sources(root);
     if files.is_empty() {
@@ -1175,8 +1204,9 @@ fn run_duration(
                 }));
             }
             for handle in handles {
-                if let Ok(stat) = handle.join() {
-                    stats.push(stat);
+                match handle.join() {
+                    Ok(stat) => stats.push(stat),
+                    Err(_) => exit_code = 1,
                 }
             }
             stats.sort_by_key(|stat| stat.id);
@@ -1434,6 +1464,13 @@ fn run_duration(
             }
         }
     }
+    for feature in FEATURES {
+        let samples = pooled
+            .get(feature)
+            .map(|values| values.as_slice())
+            .unwrap_or(&[]);
+        failed = check_p95_ceiling(feature, samples, max_p95) || failed;
+    }
     if failed && exit_code == 0 {
         exit_code = 1;
     }
@@ -1455,6 +1492,10 @@ fn run_duration(
                 None => Value::Null,
             },
             "max_leak_mib_per_hour": match max_leak {
+                Some(value) => serde_json::json!(value),
+                None => Value::Null,
+            },
+            "max_p95_ms": match max_p95 {
                 Some(value) => serde_json::json!(value),
                 None => Value::Null,
             },
@@ -1509,6 +1550,7 @@ fn run_dispatch(
     sample_seconds: f64,
     crash_recovery: bool,
     memory_pressure: Option<f64>,
+    max_p95: Option<f64>,
 ) -> i32 {
     if duration.is_some() || clients != 1 || crash_recovery || memory_pressure.is_some() {
         run_duration(
@@ -1525,9 +1567,10 @@ fn run_dispatch(
             sample_seconds,
             crash_recovery,
             memory_pressure,
+            max_p95,
         )
     } else {
-        run_cycle(root, binary, cycles, queries, timeout, max_growth)
+        run_cycle(root, binary, cycles, queries, timeout, max_growth, max_p95)
     }
 }
 fn run_fake_soak(
@@ -1608,6 +1651,14 @@ fn selftest() -> i32 {
         || !pressured.starts_with("defmodule A do\n")
     {
         failures.push("pressure text does not pad past 1 MiB over the original text".to_string());
+    }
+    let renamed = replace_call_name(
+        "# hi \u{2014} there\ngo(1) and go_fast(2)\n",
+        "go",
+        "go_soak",
+    );
+    if renamed != "# hi \u{2014} there\ngo_soak(1) and go_fast(2)\n" {
+        failures.push("replace_call_name does not rename across multibyte text".to_string());
     }
     if let Ok(mut sleeper) = std::process::Command::new("sleep").arg("60").spawn() {
         let _ = sleeper.kill();
@@ -1885,6 +1936,40 @@ fn selftest() -> i32 {
                     stdout.trim().chars().take(160).collect::<String>()
                 ));
             }
+            let (code, stdout, _stderr, _elapsed) = run_fake_soak(
+                &exe,
+                &fixture,
+                &shim,
+                "slow",
+                "10",
+                &["--clients", "1", "--duration", "2", "--max-p95-ms", "50"],
+            );
+            if code != 1
+                || !stdout.contains("soak: FAIL p95 references")
+                || !stdout.contains("exceeds bound 50.00 ms")
+                || !stdout.contains("(n=")
+            {
+                failures.push(format!(
+                    "p95-ceiling slow fake exited {}, expected 1 naming the violating feature: {}",
+                    code,
+                    stdout.trim().chars().take(160).collect::<String>()
+                ));
+            }
+            let (code, stdout, _stderr, _elapsed) = run_fake_soak(
+                &exe,
+                &fixture,
+                &shim,
+                "slow",
+                "10",
+                &["--clients", "1", "--duration", "2", "--max-p95-ms", "1000"],
+            );
+            if code != 0 || stdout.contains("soak: FAIL p95") {
+                failures.push(format!(
+                    "p95-ceiling within-bound fake exited {}, expected 0: {}",
+                    code,
+                    stdout.trim().chars().take(160).collect::<String>()
+                ));
+            }
             let (code, stdout, _stderr, _elapsed) =
                 run_fake_soak(&exe, &fixture, &shim, "ok", "10", &["--duration", "2"]);
             if code != 0 || !stdout.contains("clients=2") {
@@ -1994,7 +2079,7 @@ fn selftest() -> i32 {
     for failure in &failures {
         eprintln!("selftest: {}", failure);
     }
-    println!("selftest: passes a good fake, refuses empty, dying and hanging ones, checks 2-client duration bounds and stress recovery/pressure, {} failed", failures.len());
+    println!("selftest: passes a good fake, refuses empty, dying and hanging ones, checks 2-client duration bounds, stress recovery/pressure and p95 ceiling, {} failed", failures.len());
     if failures.is_empty() {
         0
     } else {
@@ -2014,6 +2099,7 @@ pub fn main(args: &[String]) -> i32 {
     let mut max_growth = 64.0f64;
     let mut max_rss: Option<f64> = None;
     let mut max_leak: Option<f64> = None;
+    let mut max_p95: Option<f64> = None;
     let mut sample_opt: Option<f64> = None;
     let mut crash_recovery = false;
     let mut crash_set = false;
@@ -2116,6 +2202,16 @@ pub fn main(args: &[String]) -> i32 {
                     }
                 }
             }
+            "--max-p95-ms" => {
+                let value = take_value!("--max-p95-ms");
+                match value.parse::<f64>() {
+                    Ok(number) => max_p95 = Some(number),
+                    Err(_) => {
+                        eprintln!("invalid --max-p95-ms value: {}", value);
+                        return 2;
+                    }
+                }
+            }
             "--sample-seconds" => {
                 let value = take_value!("--sample-seconds");
                 match value.parse::<f64>() {
@@ -2142,7 +2238,7 @@ pub fn main(args: &[String]) -> i32 {
             }
             "--selftest" => selftest_flag = true,
             "--help" | "-h" => {
-                println!("usage: bestowen-lsp soak CORPUS [--cycles N] [--queries Q] [--clients N] [--duration S] [--json PATH] [--binary PATH] [--timeout S] [--max-rss-growth-mib N] [--max-rss-mib N] [--max-leak-mib-per-hour N] [--sample-seconds S] [--crash-recovery] [--memory-pressure-mib N] [--selftest]");
+                println!("usage: bestowen-lsp soak CORPUS [--cycles N] [--queries Q] [--clients N] [--duration S] [--json PATH] [--binary PATH] [--timeout S] [--max-rss-growth-mib N] [--max-rss-mib N] [--max-leak-mib-per-hour N] [--max-p95-ms N] [--sample-seconds S] [--crash-recovery] [--memory-pressure-mib N] [--selftest]");
                 return 0;
             }
             other if other.starts_with("--") => {
@@ -2170,6 +2266,7 @@ pub fn main(args: &[String]) -> i32 {
         || duration_opt.is_some()
         || max_rss.is_some()
         || max_leak.is_some()
+        || max_p95.is_some()
         || sample_opt.is_some()
         || crash_set
         || memory_pressure.is_some();
@@ -2194,10 +2291,11 @@ pub fn main(args: &[String]) -> i32 {
     }
     if max_rss.map(|value| value <= 0.0).unwrap_or(false)
         || max_leak.map(|value| value < 0.0).unwrap_or(false)
+        || max_p95.map(|value| value <= 0.0).unwrap_or(false)
         || sample_seconds <= 0.0
         || memory_pressure.map(|value| value <= 0.0).unwrap_or(false)
     {
-        eprintln!("lsp_soak: rss bounds must be positive and leak bound non-negative");
+        eprintln!("lsp_soak: bounds must be positive and leak bound non-negative");
         return 2;
     }
     let root_raw = PathBuf::from(&corpus_text);
@@ -2239,5 +2337,6 @@ pub fn main(args: &[String]) -> i32 {
         sample_seconds,
         crash_recovery,
         memory_pressure,
+        max_p95,
     )
 }

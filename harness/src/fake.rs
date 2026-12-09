@@ -166,6 +166,9 @@ pub fn soak_server() -> i32 {
                     retained.push(chunk);
                     std::thread::sleep(Duration::from_millis(50));
                 }
+                if mode == "slow" {
+                    std::thread::sleep(Duration::from_millis(60));
+                }
                 if mode == "empty" && references_seen > 1 {
                     serde_json::json!([])
                 } else {

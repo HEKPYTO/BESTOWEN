@@ -72,6 +72,7 @@ jobs:
             --crash-recovery --memory-pressure-mib 16 \
             --max-rss-mib 512 --max-leak-mib-per-hour 50 \
             --max-rss-growth-mib 256 \
+            --max-p95-ms 50 \
             --binary target/release/bestowen \
             --json soak.json 2>&1 | tee soak.log
 
