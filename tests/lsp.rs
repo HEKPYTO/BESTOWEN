@@ -158,6 +158,26 @@ impl Drop for Session {
     }
 }
 
+/// Spawn the server with the stdin handle kept by the caller, so a test can
+/// close the connection and observe the exit code.
+fn spawn_server() -> (Child, ChildStdin, BufReader<ChildStdout>) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bestowen"))
+        .arg("--stdio")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the server binary should start");
+    let stdin = child.stdin.take().expect("stdin");
+    let stdout = child.stdout.take().expect("stdout");
+    (child, stdin, BufReader::new(stdout))
+}
+
+fn write_frame(stdin: &mut ChildStdin, body: &Value) {
+    write!(stdin, "{}", frame(&body.to_string())).expect("writing to the server");
+    stdin.flush().expect("flushing");
+}
+
 fn path_to_uri(path: &str) -> String {
     let mut out = String::from("file://");
     for byte in path.bytes() {
@@ -577,19 +597,20 @@ fn a_malformed_request_gets_the_protocol_error() {
     }
 
     // The handshake is a request too, and a null `params` is not one. The
-    // server refuses it and keeps serving: a broken client must not take the
-    // session down with it.
-    let mut broken = Session::start();
-    let reply = broken.request(1, "initialize", json!(null));
-    assert_refused(&reply, "an initialize with null params");
-    let reply = broken.request(
-        2,
-        "textDocument/documentSymbol",
-        json!({"textDocument": {"uri": caller}}),
+    // server refuses it and exits 1 instead of serving uninitialized.
+    let (mut child, mut stdin, mut reader) = spawn_server();
+    write_frame(
+        &mut stdin,
+        &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": null}),
     );
-    assert!(
-        reply.get("error").is_none(),
-        "the server must keep serving after a refused handshake: {reply}"
+    let reply = read_message(&mut reader);
+    assert_refused(&reply, "an initialize with null params");
+    drop(stdin);
+    let status = child.wait().expect("waiting for the server to exit");
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "a refused handshake must exit 1: {status}"
     );
 
     // And the server is still serving.
@@ -1165,4 +1186,31 @@ fn definition_reaches_into_a_dependency_without_publishing_its_diagnostics() {
         session.pending
     );
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_non_object_initialize_exits_1() {
+    let (mut child, mut stdin, mut reader) = spawn_server();
+    write_frame(
+        &mut stdin,
+        &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": "not-an-object"}),
+    );
+    let reply = read_message(&mut reader);
+    assert_eq!(
+        reply["id"],
+        json!(1),
+        "the error replies to initialize: {reply}"
+    );
+    assert_eq!(
+        reply["error"]["code"],
+        json!(-32600),
+        "a non-object initialize is an invalid request: {reply}"
+    );
+    drop(stdin);
+    let status = child.wait().expect("waiting for the server to exit");
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "a server that never completed initialize must exit 1, not serve: {status}"
+    );
 }

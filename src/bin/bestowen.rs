@@ -457,6 +457,9 @@ fn main() {
             )
             .into(),
         );
+        drop(conn);
+        io_threads.join().ok();
+        std::process::exit(1);
     }
 
     let mut server = Server::new();
