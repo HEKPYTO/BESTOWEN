@@ -176,7 +176,11 @@ fn write_frame(stdin: &mut ChildStdin, body: &Value) {
     stdin.flush().expect("flushing");
 }
 
-fn raw_initialize(stdin: &mut ChildStdin, reader: &mut BufReader<ChildStdout>, root: &Path) {
+fn raw_initialize(
+    stdin: &mut ChildStdin,
+    reader: &mut BufReader<ChildStdout>,
+    root: &Path,
+) -> Value {
     write_frame(
         stdin,
         &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"processId": null, "rootUri": path_to_uri(&root.to_string_lossy()), "capabilities": {}}}),
@@ -190,6 +194,7 @@ fn raw_initialize(stdin: &mut ChildStdin, reader: &mut BufReader<ChildStdout>, r
         stdin,
         &json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
     );
+    reply
 }
 
 fn path_to_uri(path: &str) -> String {
@@ -1286,26 +1291,45 @@ fn a_killed_server_answers_again_after_a_restart() {
     let root = fixture("restart");
     let caller = path_to_uri(&root.join("lib/caller.ex").to_string_lossy());
     let mut answers = Vec::new();
-    for round in 0..2 {
-        let (tx, rx) = std::sync::mpsc::channel();
+    for _ in 0..2 {
+        let (mut child, mut stdin, mut reader) = spawn_server();
         let root = root.clone();
         let caller = caller.clone();
-        std::thread::spawn(move || {
-            let mut session = Session::start();
-            let init = session.initialize(&root);
-            let definition = session.request(
-                2,
-                "textDocument/definition",
-                json!({
-                    "textDocument": {"uri": caller},
-                    "position": {"line": 2, "character": 24},
-                }),
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let init = raw_initialize(&mut stdin, &mut reader, &root);
+            write_frame(
+                &mut stdin,
+                &json!({"jsonrpc": "2.0", "id": 2, "method": "textDocument/definition", "params": {"textDocument": {"uri": caller}, "position": {"line": 2, "character": 24}}}),
             );
-            let _ = tx.send((session, init, definition));
+            let definition = loop {
+                let message = read_message(&mut reader);
+                if message.get("id").and_then(Value::as_i64) == Some(2) {
+                    break message;
+                }
+            };
+            let _ = tx.send((init, definition));
         });
-        let (mut session, init, definition) = rx
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("the server must answer before the deadline");
+        let answer = rx.recv_timeout(std::time::Duration::from_secs(10));
+        let _ = child.kill();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if child
+                .try_wait()
+                .expect("checking the killed server")
+                .is_some()
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the killed server must exit before the deadline"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let joined = worker.join();
+        let (init, definition) = answer.expect("the server must answer before the deadline");
+        assert!(joined.is_ok(), "the worker must finish");
         assert!(
             init.pointer("/result/capabilities").is_some(),
             "initialize reply: {init}"
@@ -1318,25 +1342,6 @@ fn a_killed_server_answers_again_after_a_restart() {
             "definition reply: {definition}"
         );
         answers.push(definition["result"].clone());
-        if round == 0 {
-            session.child.kill().expect("killing the server");
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            loop {
-                if session
-                    .child
-                    .try_wait()
-                    .expect("checking the killed server")
-                    .is_some()
-                {
-                    break;
-                }
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "the killed server must exit before the deadline"
-                );
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-        }
     }
     assert_eq!(
         answers[0], answers[1],
