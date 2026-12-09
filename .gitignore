@@ -38,6 +38,7 @@ erl_crash.dump
 
 # Generated local output
 /outputs/
+/dist/
 
 # Generated probe files carry corpus paths and module names, so an unignored
 # default output is a leak waiting for the first person who follows a

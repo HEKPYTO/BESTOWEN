@@ -32,11 +32,15 @@ chmod 755 "$stage/bestowen" "$stage/bestowen-cli"
 chmod 644 "$stage/README.md" "$stage/LICENSE"
 find "$stage" -exec touch -t 200001010000 {} +
 
+tmp_archive="$archive.tmp.$$"
+trap 'rm -f "$tmp_archive"' EXIT
 (cd dist && tar -cf - \
     "${stage#dist/}/bestowen" \
     "${stage#dist/}/bestowen-cli" \
     "${stage#dist/}/README.md" \
-    "${stage#dist/}/LICENSE") | gzip -n > "$archive"
+    "${stage#dist/}/LICENSE") | gzip -n > "$tmp_archive"
+mv "$tmp_archive" "$archive"
+trap - EXIT
 
 if command -v shasum >/dev/null 2>&1; then
     checksum=$(shasum -a 256 "$archive" | awk '{print $1}')
