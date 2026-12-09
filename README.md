@@ -89,6 +89,29 @@ Run one integration suite at a time with `cargo test --test cli`, `cargo test --
 | [`scripts/README.md`](scripts/README.md) | Verification scripts and their gates |
 | [`fuzz/README.md`](fuzz/README.md) | Parser fuzz target and corpus |
 
+## Support and compatibility
+
+- Build requires Rust 1.98. `rust-toolchain.toml` pins channel `1.98`.
+- CI runs the test suite on Ubuntu and macOS. Windows runs build and package steps only.
+- Editor tests run in CI on Ubuntu and drive VS Code, Neovim, and Emacs Eglot against the server. The server speaks LSP 3.17 over stdio.
+- You do not need Elixir or OTP to build or run Bestowen. CI installs Elixir 1.20 and OTP 29 only for the compiler-oracle verification jobs.
+
+## Versioning and upgrading
+
+Bestowen follows Semantic Versioning 2.0.0. The public surface is the CLI commands and flags, the LSP methods and response shapes, and the JSON and SARIF output.
+
+While the version is 0.x, a minor release may carry a breaking change to that surface. The release announcement documents the change. A patch release does not break that surface. Version 1.0 freezes that surface under SemVer rules.
+
+Deprecation is announced before removal. The announcement names the replacement.
+
+To upgrade, install over the current binary. Run `cargo install --force --path .` or install a new package tarball. Bestowen keeps no persisted state and no config file to migrate.
+
+## Reporting bugs and privacy
+
+Report bugs in this repository issue tracker. Include the Bestowen version, your OS, and a minimal `.ex` fixture that reproduces the problem.
+
+Bestowen collects no telemetry, no analytics, and no crash reports. It makes no network calls.
+
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE).
