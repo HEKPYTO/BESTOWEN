@@ -79,9 +79,9 @@ These are targets for Bestowen, not measured claims. The measurements below come
 | Warm p95 | <= 50 ms | 4.5 ms | 2026-12-09 elixir-ls run, `lsp.json` |
 | Peak RSS | <= 256 MiB | 59.3 MiB | 2026-12-09 elixir-ls run, `lsp.json` |
 | Concurrent requests | 0 errors and p95 <= 50 ms | 4 clients, 1,200 requests, 0 errors, p95 3.4 ms | 2026-12-09 elixir-ls run, `lsp.json` |
-| 3-hour, 8-client soak | 0 crashes and p95 <= 50 ms | Not measured locally. The nightly soak workflow enforces this target. | `.github/workflows/soak.yml` |
+| 3-hour, 8-client soak | 0 crashes and p95 <= 50 ms | Not measured locally. The manual soak workflow enforces this target. | `.github/workflows/soak.yml` |
 
-The 3-hour soak is a nightly gate. No local soak run measures that target.
+The 3-hour soak is a manual gate, dispatched from `.github/workflows/soak.yml`. No local soak run measures that target.
 
 ## Development
 
@@ -100,10 +100,10 @@ These checks cover the failure modes we treat as release blockers:
 
 - `cargo test` covers a bad initialize, disconnect without shutdown, kill and restart, and the oversized-file cap.
 - Parser fuzz runs in `.github/workflows/fuzz.yml`.
-- The nightly soak runs in `.github/workflows/soak.yml`.
+- The soak is a manual gate in `.github/workflows/soak.yml`.
 - The benchmark runs in `.github/workflows/bench.yml`.
-- Editor integration runs in `.github/workflows/editors.yml`.
-- The Windows LSP check runs in `.github/workflows/windows-lsp.yml`.
+- Editor integration runs as the `editors` job in `.github/workflows/ci.yml`.
+- The Windows LSP stdio check runs as a step in the `windows` job in `.github/workflows/ci.yml`.
 
 ## Packaging
 
@@ -125,8 +125,8 @@ These checks cover the failure modes we treat as release blockers:
 ## Support and compatibility
 
 - Build requires Rust 1.98. `rust-toolchain.toml` pins channel `1.98`.
-- CI runs the test suite on Ubuntu and macOS. Windows runs build and package steps in `ci.yml`, plus a stdio LSP check in the `windows-lsp` workflow.
-- Editor tests run in CI on Ubuntu and drive VS Code, Neovim, and Emacs Eglot against the server. The server speaks LSP 3.17 over stdio.
+- CI runs the test suite on Ubuntu and macOS. In `ci.yml`, the Windows job builds, packages, and runs the stdio LSP check on the built binaries.
+- Editor tests run in CI on Ubuntu in the `editors` job of `ci.yml` and drive VS Code, Neovim, and Emacs Eglot against the server. The server speaks LSP 3.17 over stdio.
 - You do not need Elixir or OTP to build or run Bestowen. The supported compiler-oracle pairs are Elixir 1.20 with OTP 28 and Elixir 1.20 with OTP 29. The `oracle` job in `ci.yml` installs each pair, compiles the pinned elixir-ls corpus with it, and runs `compare_compiler` and the injected-error corpus gate against that build. The `semantic` and `semantic-full` jobs install Elixir 1.20 with OTP 29. Other Elixir or OTP versions are not verified by CI and are not claimed.
 
 ## Versioning and upgrading

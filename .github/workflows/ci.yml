@@ -62,11 +62,11 @@ jobs:
         shell: bash
         run: bash scripts/validate-sarif.sh .
 
-  # Windows proof is build + package only. `cargo test` is deliberately not
-  # run here: it is not verified to pass on Windows without platform-specific
-  # hacks, and a red-by-default leg teaches people to ignore the matrix. Add
-  # the test step once a Windows run shows the suite passing as-is. The
-  # packaged-install proof on Windows is the `install` job below.
+  # Windows proof is build, package, and a native stdio LSP check. `cargo
+  # test` is deliberately not run here: it is not verified to pass on Windows
+  # without platform-specific hacks, and a red-by-default leg teaches people
+  # to ignore the matrix. Add the test step once a Windows run shows the
+  # suite passing as-is. The packaged-install proof is the `install` job.
   windows:
     runs-on: windows-latest
     timeout-minutes: 60
@@ -86,6 +86,14 @@ jobs:
       - name: Build (release)
         shell: bash
         run: cargo build --release --locked
+
+      - name: Build the LSP harness
+        shell: bash
+        run: cargo build --release --locked --manifest-path harness/Cargo.toml --bin bestowen-lsp
+
+      - name: Run the stdio check
+        shell: bash
+        run: target/release/bestowen-lsp.exe windows-check --binary target/release/bestowen.exe
 
       - name: Package
         shell: bash
@@ -429,6 +437,128 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: crate-package-${{ matrix.os }}
+          path: target/package/bestowen-*.crate
+          if-no-files-found: error
+          retention-days: 14
+
+  editors:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install rustup
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Install the pinned toolchain
+        shell: bash
+        run: rustup show active-toolchain
+      - name: Install real editor clients
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y neovim emacs-nox xvfb \
+            libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 \
+            libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 \
+            libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libasound2t64 \
+            libatspi2.0-0t64 libgtk-3-0t64
+          nvim --version | head -1
+          emacs --version | head -1 || emacs-nox --version | head -1
+          node --version
+      - name: Build server (release)
+        shell: bash
+        run: cargo build --release --locked
+      # Fixture only: tests/editors/fixture is committed, no corpus needed.
+      - name: Neovim (real LSP client)
+        shell: bash
+        run: |
+          EDITOR_HOME=$(mktemp -d)
+          HOME=$EDITOR_HOME XDG_CONFIG_HOME=$EDITOR_HOME/.config \
+          XDG_DATA_HOME=$EDITOR_HOME/.local/share XDG_CACHE_HOME=$EDITOR_HOME/.cache \
+          BESTOWEN_SERVER=$PWD/target/release/bestowen \
+          EDITORS_RESULT_JSON=$PWD/tests/editors/neovim-result.json \
+          nvim --headless -u NONE -l tests/editors/neovim.lua
+      - name: Emacs Eglot (real LSP client)
+        shell: bash
+        run: |
+          EDITOR_HOME=$(mktemp -d)
+          EMACS_BIN=$(command -v emacs || command -v emacs-nox)
+          HOME=$EDITOR_HOME XDG_CONFIG_HOME=$EDITOR_HOME/.config \
+          XDG_DATA_HOME=$EDITOR_HOME/.local/share XDG_CACHE_HOME=$EDITOR_HOME/.cache \
+          BESTOWEN_SERVER=$PWD/target/release/bestowen \
+          EDITORS_RESULT_JSON=$PWD/tests/editors/emacs-result.json \
+          "$EMACS_BIN" --batch -Q -l tests/editors/emacs.el
+      - name: VS Code (real extension host, pinned download)
+        shell: bash
+        run: |
+          cd tests/editors/vscode
+          npm ci --ignore-scripts --no-audit --no-fund
+          EDITOR_HOME=$(mktemp -d)
+          HOME=$EDITOR_HOME \
+          BESTOWEN_SERVER=$GITHUB_WORKSPACE/target/release/bestowen \
+          EDITORS_RESULT_JSON=$GITHUB_WORKSPACE/tests/editors/vscode-result.json \
+          timeout 240 xvfb-run -a node run-tests.js
+      - name: Upload editor harness results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: editor-results
+          path: tests/editors/*-result.json
+          retention-days: 14
+          if-no-files-found: error
+
+  product:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install rustup
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Install the pinned toolchain
+        shell: bash
+        run: rustup show active-toolchain
+
+      - name: Build the crate package
+        shell: bash
+        run: cargo package --allow-dirty
+
+      - name: List the crate and fail on Python or harness files
+        shell: bash
+        run: |
+          crate_file="$(ls target/package/bestowen-*.crate | head -n 1)"
+          tar -tzf "$crate_file" | tee crate-contents.txt
+          if tar -tzf "$crate_file" | awk '/[.]py$/{found=1} END{exit found ? 0 : 1}'; then
+            echo "::error::packaged crate contains a Python file"
+            exit 1
+          fi
+          if tar -tzf "$crate_file" | awk '/(^|\/)scripts\//{found=1} END{exit found ? 0 : 1}'; then
+            echo "::error::packaged crate contains a scripts/ harness entry"
+            exit 1
+          fi
+
+      - name: Install from the packaged tarball and check versions
+        shell: bash
+        run: |
+          crate_file="$(ls target/package/bestowen-*.crate | head -n 1)"
+          pkg_src="$(mktemp -d)"
+          tar -xzf "$crate_file" -C "$pkg_src"
+          pkg_dir="$pkg_src/$(basename "$crate_file" .crate)"
+          install_root="$(mktemp -d)"
+          cargo install --path "$pkg_dir" --locked --bin bestowen --bin bestowen-cli --root "$install_root"
+          "$install_root/bin/bestowen" --version
+          "$install_root/bin/bestowen-cli" --version
+
+      - name: Upload the crate package
+        uses: actions/upload-artifact@v7
+        with:
+          name: crate-package
           path: target/package/bestowen-*.crate
           if-no-files-found: error
           retention-days: 14

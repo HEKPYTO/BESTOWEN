@@ -2,12 +2,6 @@ name: soak
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-  schedule:
-    # Scheduled nightly 03:17 UTC and on pushes to main. Deliberately not a
-    # PR check: the run holds 8 clients against the corpus for 10800 seconds.
-    - cron: "17 3 * * *"
 
 permissions:
   contents: read

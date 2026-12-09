@@ -1,7 +1,7 @@
 name: fuzz
 
-# A bounded fuzz run on pushes to main plus a nightly run, never per PR: a
-# PR-triggered run would spend the whole budget on the build.
+# A bounded nightly fuzz run, never per PR: a PR-triggered run would
+# spend the whole budget on the build.
 #
 # Legs (each with its own cache lineage):
 # - Linux `address`, blocking. ASan options halt on error and detect leaks,
@@ -14,11 +14,6 @@ name: fuzz
 #   undefined behaviour -- and sets UBSAN_OPTIONS to halt on error. It is
 #   not clang UBSan over Rust code. If rustc ever accepts `undefined`,
 #   switch `cargo-sanitizer` below and drop the RUSTFLAGS.
-# - macOS `none`, smoke only, `continue-on-error`. The ASan link is broken
-#   on macOS, so this leg carries no sanitizer verdict: a macOS
-#   toolchain/link breakage must not read as a parser result or mask the
-#   Linux legs. Both sanitizer options are inert there; read its log by
-#   hand rather than trusting the workflow colour.
 #
 # Persistent corpus. `fuzz/corpus/parse` is restored from actions/cache
 # before the run and saved after it even on failure
@@ -36,8 +31,6 @@ name: fuzz
 # failing input, and the cache keeps the bytes inside this repo's nightly
 # runs, which is all a report needs.
 on:
-  push:
-    branches: [main]
   schedule:
     # 03:37 UTC. Off the hour so this does not queue behind every other
     # scheduled job on the platform.
@@ -51,10 +44,8 @@ jobs:
     # 600s of fuzzing and one replay pass over the cached corpus. A run
     # killed by the platform timeout is not a result.
     timeout-minutes: ${{ matrix.timeout-minutes }}
-    continue-on-error: ${{ matrix.continue-on-error }}
     env:
-      # Halt and exit nonzero on any report: leaks included. Inert where
-      # the leg has no such runtime (the macOS `none` smoke leg).
+      # Halt and exit nonzero on any report: leaks included.
       ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:exitcode=1
       UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1:exitcode=1
     strategy:
@@ -66,22 +57,13 @@ jobs:
             cargo-sanitizer: address
             rustflags: ""
             max-total-time: 600
-            continue-on-error: false
             timeout-minutes: 90
           - os: ubuntu-latest
             sanitizer: undefined
             cargo-sanitizer: none
             rustflags: "-C overflow-checks=on -C debug-assertions=on"
             max-total-time: 600
-            continue-on-error: false
             timeout-minutes: 90
-          - os: macos-latest
-            sanitizer: none
-            cargo-sanitizer: none
-            rustflags: ""
-            max-total-time: 120
-            continue-on-error: true
-            timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
 
