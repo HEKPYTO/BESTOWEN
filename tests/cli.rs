@@ -1,17 +1,5 @@
-//! End-to-end tests of the batch binary.
-//!
-//! `bestowen-cli check` publishes SARIF 2.1.0 and a JSON form that CI consumes.
-//! Both were emitting `line_col`'s already-1-based line plus one more, so every
-//! published finding sat on the line *below* the call it named -- an editor
-//! squiggle under `end`, a PR annotation on the wrong row. Nothing else caught
-//! it: the counts were right and the messages named the right function, and the
-//! corpus test asserts against the semantic layer, which was always right.
-//!
-//! So this drives the binary. The check has to be here, at the emission.
-
 use std::process::Command;
 
-/// A call on line 14 naming a function that does not exist.
 const FIXTURE: &str = "\
 defmodule Helper do
   def run(x), do: x
@@ -31,12 +19,6 @@ defmodule Caller do
 end
 ";
 
-/// A finding on a line that holds a multi-byte character before it.
-///
-/// The column the CLI publishes is the unit an editor reads, which is a
-/// character count. A byte count puts the squiggle on the wrong character of
-/// the line, and the line before the call here is one byte longer than it is
-/// characters wide.
 const UNICODE_FIXTURE: &str = "\
 defmodule Other do
   def present(x), do: x
@@ -47,13 +29,6 @@ defmodule Caller do
 end
 ";
 
-/// Write the fixture to a temp directory of its own, and hand back the file
-/// and the root.
-///
-/// One directory per call. A shared fixed path made this race: `cargo test`
-/// runs the two tests in parallel, and one test's `remove_dir_all` landed
-/// between the other's `create_dir_all` and `write`, so the suite failed
-/// intermittently with "create the fixture root: No such file or directory".
 fn fixture() -> (std::path::PathBuf, std::path::PathBuf) {
     fixture_with(FIXTURE)
 }
@@ -134,12 +109,6 @@ fn the_text_form_agrees_with_the_json_form() {
     );
 }
 
-/// A finding is published on the character the user sees.
-///
-/// The published column counts characters. The line below holds a multi-byte
-/// character before the call, so the byte count and the character count of
-/// the call differ by one, and only one of them is the character the finding
-/// names.
 #[test]
 fn a_finding_publishes_a_character_column() {
     let (root, file) = fixture_with(UNICODE_FIXTURE);
@@ -185,12 +154,6 @@ fn a_finding_publishes_a_character_column() {
     );
 }
 
-/// A file that does not parse is a finding, not a file with no findings.
-///
-/// The CLI counted the parse errors it found and then threw the count away.
-/// The log carried no result for the broken file and only the exit code said
-/// anything, so a file that does not parse looked exactly like a file with
-/// nothing wrong, and nothing named the file that was broken.
 #[test]
 fn a_file_that_does_not_parse_is_reported() {
     let (root, _) = fixture();
@@ -240,13 +203,6 @@ fn a_file_that_does_not_parse_is_reported() {
     );
 }
 
-/// The index names the files it could not read.
-///
-/// The index counted the files that did not parse and threw the count away,
-/// so a file that does not parse looked exactly like a file with nothing
-/// wrong in it -- while the modules it holds were missing from the table the
-/// same command printed. `check` reports the same defect, so the index has to
-/// answer the same question about the same file.
 #[test]
 fn the_index_reports_the_files_that_did_not_parse() {
     let (root, _) = fixture();
@@ -273,7 +229,6 @@ fn the_index_reports_the_files_that_did_not_parse() {
         "the broken file is named: {errors:?}"
     );
 
-    // The text form says it too.
     let out = Command::new(env!("CARGO_BIN_EXE_bestowen-cli"))
         .arg("index")
         .arg(&root)
@@ -286,11 +241,6 @@ fn the_index_reports_the_files_that_did_not_parse() {
     );
 }
 
-/// A cursor on a definition's own name answers.
-///
-/// `references` read the cursor as a call, and a `def` name is not one, so the
-/// CLI answered nothing there. It now resolves the definition the cursor names
-/// and prints the call sites of that function.
 #[test]
 fn references_on_a_definition_name_answer() {
     let (root, _) = fixture();

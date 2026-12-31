@@ -25,7 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.tag || github.event.release.tag_name || github.ref }}
+          ref: ${{ env.TAG }}
           persist-credentials: false
       - name: Validate tag and version
         shell: bash
@@ -61,7 +61,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.tag || github.event.release.tag_name || github.ref }}
+          ref: ${{ env.TAG }}
           persist-credentials: false
       - name: Install rustup
         shell: bash
@@ -99,7 +99,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.tag || github.event.release.tag_name || github.ref }}
+          ref: ${{ env.TAG }}
           persist-credentials: false
       - name: Install rustup
         shell: bash
@@ -138,7 +138,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.tag || github.event.release.tag_name || github.ref }}
+          ref: ${{ env.TAG }}
           persist-credentials: false
       - name: Log in to GitHub Container Registry
         shell: bash
@@ -148,7 +148,7 @@ jobs:
       - name: Build and push container image
         shell: bash
         run: |
-          image="ghcr.io/hekpyto/bestowen:${TAG#v}"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:${TAG#v}"
           docker build -t "$image" .
           docker push "$image"
 

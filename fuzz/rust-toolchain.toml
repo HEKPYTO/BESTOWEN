@@ -1,9 +1,3 @@
-# Nightly, scoped to this directory only.
-#
-# rustup picks the *nearest* override, so `fuzz/rust-toolchain.toml` applies to
-# every build run from inside `fuzz/` -- which is exactly where cargo-fuzz runs
-# `cargo rustc`. The root `rust-toolchain.toml` stays on 1.98 stable and still
-# governs the library, the tests and CI.
 [toolchain]
 channel = "nightly-2026-12-01"
 components = ["rust-src"]
