@@ -63,11 +63,13 @@ jobs:
         with:
           ref: ${{ env.TAG }}
           persist-credentials: false
-      - name: Install rustup
+      - name: Ensure rustup
         shell: bash
         run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
       - name: Install the pinned toolchain
         shell: bash
         run: rustup toolchain install
@@ -101,11 +103,13 @@ jobs:
         with:
           ref: ${{ env.TAG }}
           persist-credentials: false
-      - name: Install rustup
+      - name: Ensure rustup
         shell: bash
         run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
       - name: Install the pinned toolchain
         shell: bash
         run: rustup toolchain install

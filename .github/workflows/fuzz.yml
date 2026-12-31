@@ -79,10 +79,12 @@ jobs:
             fuzz-parse-${{ matrix.sanitizer }}-${{ runner.os }}-
 
       # The runner image has git and node, not Rust.
-      - name: Install rustup
+      - name: Ensure rustup
         run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
 
       # `libfuzzer-sys` needs nightly and `rust-toolchain.toml` pins 1.98
       # stable. `+nightly` on the command line beats a directory pin, and
