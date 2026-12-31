@@ -353,3 +353,43 @@ fn an_oversized_file_is_refused_by_name_and_the_rest_of_the_tree_is_indexed() {
         "the oversized file is not indexed: {table:?}"
     );
 }
+#[test]
+fn help_prints_usage_and_exits_successfully() {
+    let long = Command::new(env!("CARGO_BIN_EXE_bestowen"))
+        .arg("--help")
+        .output()
+        .expect("run bestowen --help");
+    assert!(
+        long.status.success(),
+        "bestowen --help must succeed: {}",
+        String::from_utf8_lossy(&long.stderr)
+    );
+    let long_text = String::from_utf8_lossy(&long.stdout);
+    assert!(
+        long_text.contains("--stdio"),
+        "help names --stdio: {long_text}"
+    );
+    assert!(
+        long_text.contains("--version"),
+        "help names --version: {long_text}"
+    );
+
+    let short = Command::new(env!("CARGO_BIN_EXE_bestowen"))
+        .arg("-h")
+        .output()
+        .expect("run bestowen -h");
+    assert!(
+        short.status.success(),
+        "bestowen -h must succeed: {}",
+        String::from_utf8_lossy(&short.stderr)
+    );
+    let short_text = String::from_utf8_lossy(&short.stdout);
+    assert!(
+        short_text.contains("--stdio"),
+        "help names --stdio: {short_text}"
+    );
+    assert!(
+        short_text.contains("--version"),
+        "help names --version: {short_text}"
+    );
+}

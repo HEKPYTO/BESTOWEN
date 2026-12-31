@@ -12,6 +12,20 @@ use bestowen::semantics::{file_facts, Workspace};
 use bestowen::syntax::kind::Bestowen;
 use bestowen::syntax::LineIndex;
 
+const USAGE: &str = "\
+bestowen -- language server for BEAM source
+
+USAGE:
+    bestowen [--stdio]
+    bestowen --help
+    bestowen --version
+
+OPTIONS:
+    --stdio         Communicate over standard input and output.
+    --help, -h      Print this help.
+    --version, -V   Print the version.
+";
+
 struct DiagCache {
     by_file: BTreeMap<String, Vec<LocatedDiagnostic>>,
     fingerprint: u64,
@@ -425,6 +439,10 @@ impl Refusal {
 }
 
 fn main() {
+    if std::env::args().any(|arg| arg == "--help" || arg == "-h") {
+        print!("{USAGE}");
+        return;
+    }
     if std::env::args().any(|arg| arg == "--version" || arg == "-V") {
         println!("bestowen {}", env!("CARGO_PKG_VERSION"));
         return;

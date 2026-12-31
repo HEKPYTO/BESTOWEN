@@ -4,10 +4,7 @@
 # every build run from inside `fuzz/` -- which is exactly where cargo-fuzz runs
 # `cargo rustc`. The root `rust-toolchain.toml` stays on 1.98 stable and still
 # governs the library, the tests and CI.
-#
-# `cargo fuzz` must therefore be invoked from the repository root, where the
-# root pin selects the cargo-fuzz binary, or with the toolchain named
-# explicitly: `cargo +nightly fuzz run parse`.
 [toolchain]
 channel = "nightly-2026-12-01"
+components = ["rust-src"]
 profile = "minimal"

@@ -1,65 +1,34 @@
-# Real code, real names. Never committed.
-# Anchored: an ignored corpus is this directory and no other. Unanchored, it
-# also swallowed the fuzz seeds in `fuzz/corpus/`, which are hand-written
-# Elixir and have to be reviewable.
-/corpus/
-notes/
-*.beam
-*.plt
-
-# Elixir's Apache-2.0 grammar and tokenizer, read as a spec. The copies in
-# notes/ are ignored by the rule above; this catches one that gets moved
-# elsewhere, because nothing in this Rust project is ever .erl or .yrl.
-*.erl
-*.yrl
-
-# Elixir and Erlang build output
-_build/
-deps/
-elixir-ls.log
-erl_crash.dump
-
-# The expert language server writes logs, a build tree and ETS indexes here,
-# and its logs carry absolute paths. It self-ignores through an untracked
-# `.expert/.gitignore`, which a fresh clone does not have.
-.expert/
-
-# Rust
-/target/
-**/*.rs.bk
-
-# Rust Analyzer
-.rustc_info.json
-
-# Editors and OS
-.DS_Store
-.idea/
-*.swp
-
-# Generated local output
-/outputs/
-/dist/
-
-# Generated probe files carry corpus paths and module names, so an unignored
-# default output is a leak waiting for the first person who follows a
-# documented command verbatim.
-/sites.json
-tests/differential/sites-*.json
-
-# Markdown is local-only. Only README.md beside the code and LICENSE may be
-# committed; other notes stay on disk and out of git.
-*.md
-!README.md
-!**/README.md
-!LICENSE
-
-/docs
-
-# Pi session scratch: the todo store and its state. Never committed, never packaged.
-/.pi/
-
-# Local agent and editor state. Hidden root directories stay local; tracked
-# project config is re-included by name.
-/.?*/
-!/.github/
-/*.json
+*
+!**/
+!/.dockerignore
+!/.gitignore
+!/.pre-commit-config.yaml
+!/Cargo.toml
+!/Cargo.lock
+!/Dockerfile
+!/LICENSE
+!/README.md
+!/rust-toolchain.toml
+!/.github/dependabot.yml
+!/.github/workflows/*.yml
+!/src/**
+!/examples/**
+!/scripts/**
+!/fuzz/**
+!/harness/**
+!/harness-bench/**
+!/harness-gates/**
+!/tests/*.rs
+!/tests/*.md
+!/tests/differential/README.md
+!/tests/differential/expert-oracle.json
+!/tests/differential/sites.json
+!/tests/differential/fixture/mix.exs
+!/tests/differential/fixture/lib/**/*.ex
+!/tests/editors/.gitignore
+!/tests/editors/emacs.el
+!/tests/editors/neovim.lua
+!/tests/editors/fixture/lib/*.ex
+!/tests/editors/vscode/*.js
+!/tests/editors/vscode/*.json
+!/tests/editors/vscode/test/suite/*.js

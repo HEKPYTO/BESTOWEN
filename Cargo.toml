@@ -5,6 +5,11 @@ edition = "2021"
 rust-version = "1.98"
 description = "IDE-grade incremental semantic engine for Elixir"
 license = "Apache-2.0"
+documentation = "https://docs.rs/bestowen"
+repository = "https://github.com/HEKPYTO/BESTOWEN"
+homepage = "https://github.com/HEKPYTO/BESTOWEN"
+keywords = ["elixir", "lsp", "language-server", "static-analysis"]
+categories = ["development-tools"]
 include = [
     "Cargo.toml",
     "Cargo.lock",

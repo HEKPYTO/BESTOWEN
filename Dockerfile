@@ -16,4 +16,5 @@ RUN apt-get update \
 COPY --from=builder /build/target/release/bestowen /usr/local/bin/bestowen
 COPY --from=builder /build/target/release/bestowen-cli /usr/local/bin/bestowen-cli
 USER bestowen
+WORKDIR /work
 ENTRYPOINT ["/usr/local/bin/bestowen", "--stdio"]

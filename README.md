@@ -16,15 +16,29 @@ Bestowen is a semantic engine for Elixir written in Rust. It answers definitions
 ## Prerequisites
 
 - Rust 1.98 with Cargo. The pinned toolchain in `rust-toolchain.toml` selects channel `1.98` with `rustfmt` and `clippy`.
-- Optional: Docker, to build the server image from `Dockerfile`.
+- Optional: Docker, to run the published image or build the server image from `Dockerfile`.
 
 No Elixir runtime is needed to build or run the server or the CLI.
 
 ## Quick start
 
-From the repository root:
+Install from crates.io:
+
+```sh
+cargo install bestowen
+```
+
+Or install from a repository checkout:
+
 ```sh
 cargo install --path .
+```
+
+From the repository root:
+
+```sh
+bestowen --help
+bestowen-cli --help
 bestowen --version
 bestowen-cli --version
 bestowen-cli index ./tests/differential/fixture --json
@@ -35,14 +49,27 @@ bestowen --stdio
 
 The server waits for LSP messages on stdin. Any LSP client that launches a stdio server can use it.
 
-With Docker:
+GitHub release `v0.1.0` includes prebuilt tarballs for Linux x86_64 and macOS arm64, the crate tarball `bestowen-0.1.0.crate`, and `.sha256` checksum files. Extract the platform tarball and put `bestowen` and `bestowen-cli` on `PATH`.
+
+With Docker, run the published image with the project mounted:
+
+```sh
+docker run --rm -i -v "$PWD:/work" -w /work ghcr.io/hekpyto/bestowen:0.1.0
+```
+
+Keep stdin open with `-i` for the stdio transport. The image entrypoint runs `bestowen --stdio`. The container sees only the mounted directory, so the client must send `rootUri` as `file:///work` or another path inside the mount; a host path outside `/work` is not readable in the container. Run the batch CLI from the same image with `--entrypoint bestowen-cli`:
+
+```sh
+docker run --rm -v "$PWD:/work" -w /work --entrypoint bestowen-cli ghcr.io/hekpyto/bestowen:0.1.0 check /work
+docker run --rm --entrypoint bestowen-cli ghcr.io/hekpyto/bestowen:0.1.0 --help
+```
+
+To build the image from source and run it with the same mount:
 
 ```sh
 docker build -t bestowen .
-docker run --rm -i bestowen
+docker run --rm -i -v "$PWD:/work" -w /work bestowen
 ```
-
-Keep stdin open with `-i` for the stdio transport.
 
 ## Results
 
@@ -67,7 +94,7 @@ A fifth row was measured on 2026-12-09 against expert alone, on the pinned elixi
 - Warm expert comparison: Elixir-ls, 97 fair probes: bestowen p50 24.62 ms, p95 29.96 ms; expert p50 24.79 ms, p95 46.04 ms. Livebook, 99 fair probes: bestowen p50 24.19 ms, p95 29.46 ms; expert p50 24.50 ms, p95 44.93 ms. Both tools returned a non-empty list on every probe over 5 repeats per probe, at load 3.78 to 4.75 with page cache not dropped.
 - Scale run, elixir-ls vs expert 0.1.11: bestowen cold median 223 ms (222 to 229, n=3), warm p50 1.62 ms, warm p95 4.5 ms, peak RSS 59.3 MiB, CPU time 1.19 s. Expert cold median 6,434 ms (6,111 to 22,053, n=3), warm p50 6.08 ms, warm p95 26.6 ms, peak RSS 252.1 MiB, CPU time 10.3 s. Four concurrent clients issuing identical probes (1,200 asked per tool, 0 errors for either): bestowen aggregate p95 3.4 ms (per-client 3.4 to 3.5 ms), expert aggregate p95 30.4 ms (per-client 29.7 to 32.8 ms). CPU time is the final warmed server process (`ps` time).
 - Memory: LSP server peak RSS 59.3 MiB after opening 892 files on the pinned elixir-ls corpus.
-- Packaging: 24 files, 473.8 KiB (97.7 KiB compressed).
+- Packaging: 24 files, 477.2 KiB (98.7 KiB compressed).
 
 ## Service level objectives
 
@@ -81,7 +108,7 @@ These are targets for Bestowen, not measured claims. The measurements below come
 | Concurrent requests | 0 errors and p95 <= 50 ms | 4 clients, 1,200 requests, 0 errors, p95 3.4 ms | 2026-12-09 elixir-ls run, `lsp.json` |
 | 3-hour, 8-client soak | 0 crashes and p95 <= 50 ms | Not measured locally. The manual soak workflow enforces this target. | `.github/workflows/soak.yml` |
 
-The 3-hour soak is a manual gate, dispatched from `.github/workflows/soak.yml`. No local soak run measures that target.
+The 3-hour soak is a manual `workflow_dispatch` gate in `.github/workflows/soak.yml`. No local soak run measures that target.
 
 ## Development
 
@@ -99,15 +126,17 @@ Run one integration suite at a time with `cargo test --test cli`, `cargo test --
 These checks cover the failure modes we treat as release blockers:
 
 - `cargo test` covers a bad initialize, disconnect without shutdown, kill and restart, and the oversized-file cap.
-- Parser fuzz runs in `.github/workflows/fuzz.yml`.
-- The soak is a manual gate in `.github/workflows/soak.yml`.
-- The benchmark runs in `.github/workflows/bench.yml`.
+- Parser fuzz runs in `.github/workflows/fuzz.yml` on a nightly schedule and manual `workflow_dispatch`.
+- The 3-hour soak is a manual `workflow_dispatch` gate in `.github/workflows/soak.yml`; a short soak and conformance check run in the `soak` job in `.github/workflows/ci.yml`.
+- The benchmark is a manual `workflow_dispatch` workflow in `.github/workflows/bench.yml` on a self-hosted `benchmark` runner.
 - Editor integration runs as the `editors` job in `.github/workflows/ci.yml`.
 - The Windows LSP stdio check runs as a step in the `windows` job in `.github/workflows/ci.yml`.
 
 ## Packaging
 
-`cargo package` creates a crate tarball from the tracked files. `scripts/package-release.sh` builds both binaries and stages them with `README.md` and `LICENSE` in a local tarball. `Dockerfile` builds an image that runs the stdio server. These steps produce local artifacts. Nothing is published.
+Version 0.1.0 is released. The crate is published on crates.io as `bestowen`, so `cargo install bestowen` works. GitHub release `v0.1.0` includes Linux x86_64 and macOS arm64 tarballs, the crate tarball `bestowen-0.1.0.crate`, and `.sha256` checksum files. The container image is published at `ghcr.io/hekpyto/bestowen:0.1.0`.
+
+The `.github/workflows/release.yml` workflow runs on release publication, or via `workflow_dispatch` with the `tag` input, and builds and uploads the Linux and macOS tarballs, the crate tarball, and their `.sha256` checksum files to that release, and publishes the container image `ghcr.io/hekpyto/bestowen:<version>`. `cargo package` creates the crate tarball from the tracked files. `scripts/package-release.sh` builds both binaries and stages them with `README.md` and `LICENSE` in a local tarball. `Dockerfile` builds an image that runs the stdio server.
 
 ## Documentation
 
@@ -137,7 +166,7 @@ While the version is 0.x, a minor release may carry a breaking change to that su
 
 Deprecation is announced before removal. The announcement names the replacement.
 
-To upgrade, install over the current binary. Run `cargo install --force --path .` or install a new package tarball. Bestowen keeps no persisted state and no config file to migrate.
+To upgrade, install over the current binary. Run `cargo install --force bestowen`, `cargo install --force --path .`, or install a new package tarball. Bestowen keeps no persisted state and no config file to migrate.
 
 ## Reporting bugs and privacy
 

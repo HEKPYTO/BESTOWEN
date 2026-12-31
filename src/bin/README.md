@@ -4,7 +4,7 @@ Two binaries, thin over `bestowen::` and `bestowen::features`. Neither is a libr
 
 ## The LSP server
 
-`bestowen` speaks LSP 3.17 over stdio.
+`bestowen` speaks LSP 3.17 over stdio. `bestowen --help` and `bestowen -h` print usage and exit 0.
 
 | Method | Answered by |
 |---|---|
@@ -19,7 +19,9 @@ Two binaries, thin over `bestowen::` and `bestowen::features`. Neither is a libr
 
 ### Malformed requests
 
-A request the server cannot make sense of gets JSON-RPC error `-32600`. An unsupported method gets `-32601`. Neither returns a result. A broken handshake does not end the session.
+A request the server cannot make sense of after the handshake gets JSON-RPC error `-32600`. An unsupported method gets `-32601`. Neither returns a result, and the session continues. A second `initialize` also gets `-32600` and does not end the session.
+
+A broken handshake ends the session. If `initialize` arrives with params that are not an object, including `null`, the server sends JSON-RPC error `-32600`, drains input for up to 100 ms, and exits 1. If the handshake cannot be read or completed, the server prints the error and exits 1.
 
 ### The view
 
@@ -37,7 +39,7 @@ A request reads the view and nothing else. Text, line indexes and import graphs 
 |---|---|
 | `bestowen-cli parse <file>` | The tree as indented text, or the diagnostics |
 | `bestowen-cli index <dir>` | The module table, with `--json` for the machine form |
-| `bestowen-cli check <dir>` | Every finding, SARIF by default, with `--json` and `--text` alternatives |
+| `bestowen-cli check <dir>` | Every finding, SARIF by default; `--format` selects sarif, json, or text, and `--fail-on` sets the exit severity |
 | `bestowen-cli references <dir> <file>:<line>:<char>` | Every call site of one function, with `--json` for the machine form |
 | `bestowen-cli sites <dir>` | Every call site in the tree, one per line |
 

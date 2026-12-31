@@ -1,0 +1,171 @@
+name: release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to package and upload"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag || github.event.release.tag_name || github.ref_name }}
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.event.release.tag_name || github.ref }}
+          persist-credentials: false
+      - name: Validate tag and version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [[ "$TAG" != v* ]]; then
+            echo "tag must start with v: $TAG" >&2
+            exit 1
+          fi
+          version="$(awk -F'"' '/^\[package\]/{in_package=1; next} /^\[/{in_package=0} in_package && /^version[[:space:]]*=/ {print $2; exit}' Cargo.toml)"
+          if [[ "$TAG" != "v$version" ]]; then
+            echo "tag $TAG does not match Cargo.toml version $version" >&2
+            exit 1
+          fi
+          gh release view "$TAG" >/dev/null
+
+  binaries:
+    needs: validate
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            checksum: sha256sum
+          - os: macos-latest
+            checksum: shasum -a 256
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.event.release.tag_name || github.ref }}
+          persist-credentials: false
+      - name: Install rustup
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Install the pinned toolchain
+        shell: bash
+        run: rustup show active-toolchain
+      - name: Package release
+        shell: bash
+        run: bash scripts/package-release.sh
+      - name: Write checksums
+        shell: bash
+        run: |
+          cd dist
+          for archive in *.tar.gz; do
+            ${{ matrix.checksum }} "$archive" > "$archive.sha256"
+          done
+          ${{ matrix.checksum }} -c *.sha256
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bestowen-${{ matrix.os }}
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+          if-no-files-found: error
+
+  crate:
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.event.release.tag_name || github.ref }}
+          persist-credentials: false
+      - name: Install rustup
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Install the pinned toolchain
+        shell: bash
+        run: rustup show active-toolchain
+      - name: Package crate
+        shell: bash
+        run: cargo package --locked
+      - name: Write checksums
+        shell: bash
+        run: |
+          cd target/package
+          for archive in *.crate; do
+            sha256sum "$archive" > "$archive.sha256"
+          done
+          sha256sum -c *.sha256
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bestowen-crate
+          path: |
+            target/package/*.crate
+            target/package/*.sha256
+          if-no-files-found: error
+
+  container:
+    needs: [validate, binaries, crate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.event.release.tag_name || github.ref }}
+          persist-credentials: false
+      - name: Log in to GitHub Container Registry
+        shell: bash
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Build and push container image
+        shell: bash
+        run: |
+          image="ghcr.io/hekpyto/bestowen:${TAG#v}"
+          docker build -t "$image" .
+          docker push "$image"
+
+  publish:
+    needs: [validate, binaries, crate, container]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Upload release assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release upload "$TAG" release-assets/* --clobber

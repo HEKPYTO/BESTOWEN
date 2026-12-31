@@ -20,17 +20,16 @@ cd fuzz
 cargo fuzz run parse -- -max_total_time=3600
 ```
 
-Run from this directory. cargo-fuzz needs nightly, and the toolchain file here selects it. The root toolchain file pins stable for the library, tests and CI.
+Run from this directory. cargo-fuzz needs nightly, and the toolchain file here selects `nightly-2026-12-01` with `rust-src` for the standard-library rebuild. The root toolchain file pins stable for the library, tests and CI.
 
-Nightly CI (`.github/workflows/fuzz.yml`) runs three legs, each with `-timeout=10` per input, `-rss_limit_mb=4096`, and options set to halt on error (`ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:exitcode=1`, `UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1:exitcode=1`), so a sanitizer report fails the job instead of merely printing:
+The fuzz workflow (`.github/workflows/fuzz.yml`, nightly schedule and manual `workflow_dispatch`) runs two Linux legs, both blocking, with `working-directory: fuzz` and `-timeout=10` per input, `-rss_limit_mb=4096`, and options set to halt on error (`ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:exitcode=1`, `UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1:exitcode=1`), so a sanitizer report fails the job instead of merely printing:
 
 | Leg | Cargo sanitizer | Fuzz time | Blocking |
 |---|---|---|---|
 | Linux `address` | `address` | 600s | yes |
 | Linux `undefined` | `none` + overflow checks (see below) | 600s | yes |
-| macOS `none` | `none` (smoke) | 120s | no (`continue-on-error`) |
 
-There is no `undefined` sanitizer in this stack: cargo-fuzz 0.13.2 accepts only `address`, `leak`, `memory`, `thread`, `none`, and the pinned nightly rustc rejects `-Zsanitizer=undefined`. The `undefined` leg therefore builds with `--sanitizer=none` plus `RUSTFLAGS="-C overflow-checks=on -C debug-assertions=on"`. It catches the Rust-visible subset (integer overflow, debug assertions); it is not clang UBSan over Rust code. On macOS the address sanitizer does not link, so local runs there use `--sanitizer=none`; the macOS CI leg is smoke only and carries no sanitizer verdict.
+There is no `undefined` sanitizer in this stack: cargo-fuzz 0.13.2 accepts only `address`, `leak`, `memory`, `thread`, `none`, and the pinned nightly rustc rejects `-Zsanitizer=undefined`. The `undefined` leg therefore builds with `--sanitizer=none` plus `RUSTFLAGS="-C overflow-checks=on -C debug-assertions=on"`. It catches the Rust-visible subset (integer overflow, debug assertions); it is not clang UBSan over Rust code. There is no macOS leg in the workflow. On macOS the address sanitizer does not link, so local runs there use `--sanitizer=none`.
 
 ## Corpus
 
