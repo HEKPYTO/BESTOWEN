@@ -1,7 +1,6 @@
 # Bestowen
 
 [![CI](https://img.shields.io/github/actions/workflow/status/HEKPYTO/BESTOWEN/ci.yml?branch=main)](https://github.com/HEKPYTO/BESTOWEN/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/HEKPYTO/BESTOWEN)](https://github.com/HEKPYTO/BESTOWEN/releases/latest)
 [![crates.io](https://img.shields.io/crates/v/bestowen)](https://crates.io/crates/bestowen)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue)](LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-1.98-orange)](rust-toolchain.toml)
