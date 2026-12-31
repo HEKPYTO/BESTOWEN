@@ -23,7 +23,7 @@ include = [
 [dependencies]
 lsp-server = "0.10.0"
 rowan = "0.17"
-salsa = "0.28"
+salsa = "0.29"
 serde_json = "1"
 
 [[example]]
