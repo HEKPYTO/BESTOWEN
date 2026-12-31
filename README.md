@@ -1,7 +1,10 @@
 # Bestowen
 
-![License](https://img.shields.io/badge/License-Apache_2.0-blue)
-![Rust](https://img.shields.io/badge/Rust-1.98-orange)
+[![CI](https://img.shields.io/github/actions/workflow/status/HEKPYTO/BESTOWEN/ci.yml?branch=main)](https://github.com/HEKPYTO/BESTOWEN/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/HEKPYTO/BESTOWEN)](https://github.com/HEKPYTO/BESTOWEN/releases/latest)
+[![crates.io](https://img.shields.io/crates/v/bestowen)](https://crates.io/crates/bestowen)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue)](LICENSE)
+[![Rust](https://img.shields.io/badge/Rust-1.98-orange)](rust-toolchain.toml)
 
 Bestowen is a semantic engine for Elixir written in Rust. It answers definitions, references, hover signatures, document symbols, and diagnostics from a project tree over LSP or a batch CLI, and it keeps answering while a file has syntax errors because its parser recovers into a lossless tree instead of discarding the file.
 

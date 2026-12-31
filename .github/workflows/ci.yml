@@ -37,7 +37,7 @@ jobs:
       # action is involved.
       - name: Install the pinned toolchain
         shell: bash
-        run: rustup show active-toolchain
+        run: rustup toolchain install
 
       - name: Format
         shell: bash
@@ -81,7 +81,7 @@ jobs:
 
       - name: Install the pinned toolchain
         shell: bash
-        run: rustup show active-toolchain
+        run: rustup toolchain install
 
       - name: Build (release)
         shell: bash
@@ -151,7 +151,7 @@ jobs:
 
       - name: Install the pinned toolchain
         shell: bash
-        run: rustup show active-toolchain
+        run: rustup toolchain install
 
       - name: Build release binaries
         shell: bash
@@ -229,7 +229,7 @@ jobs:
 
       - name: Install the pinned toolchain
         shell: bash
-        run: rustup show active-toolchain
+        run: rustup toolchain install
 
       - name: Build release binaries
         shell: bash
@@ -311,7 +311,7 @@ jobs:
 
       - name: Install the pinned toolchain
         shell: bash
-        run: rustup show active-toolchain
+        run: rustup toolchain install
 
       - name: Build release binaries
         shell: bash
@@ -324,7 +324,12 @@ jobs:
           mix local.hex --force
           mix local.rebar --force
           MIX_ENV=test mix deps.get
-          MIX_BUILD_PATH="${{ runner.temp }}/elixir-ls-build" MIX_ENV=test mix compile
+          log="$(mktemp)"
+          if ! MIX_BUILD_PATH="${{ runner.temp }}/elixir-ls-build" MIX_ENV=test mix compile >"$log" 2>&1; then
+            cat "$log"
+            exit 1
+          fi
+          rm -f "$log"
           test -d "${{ runner.temp }}/elixir-ls-build/lib/language_server/ebin"
 
       - name: Run compare_compiler and the corpus gate against the compiled corpus
@@ -356,7 +361,7 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: Install the pinned toolchain
         shell: bash
-        run: rustup show active-toolchain
+        run: rustup toolchain install
       - name: Build release binaries
         shell: bash
         run: |
@@ -411,7 +416,7 @@ jobs:
 
       - name: Install the pinned toolchain
         shell: bash
-        run: rustup show active-toolchain
+        run: rustup toolchain install
 
       - name: Build the crate package
         shell: bash
@@ -453,7 +458,7 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: Install the pinned toolchain
         shell: bash
-        run: rustup show active-toolchain
+        run: rustup toolchain install
       - name: Install real editor clients
         shell: bash
         run: |
@@ -523,7 +528,7 @@ jobs:
 
       - name: Install the pinned toolchain
         shell: bash
-        run: rustup show active-toolchain
+        run: rustup toolchain install
 
       - name: Build the crate package
         shell: bash

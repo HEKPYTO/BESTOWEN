@@ -81,7 +81,7 @@ jobs:
 
       - name: Install the pinned toolchain
         shell: bash
-        run: rustup show active-toolchain
+        run: rustup toolchain install
 
       - name: Build release binaries
         shell: bash

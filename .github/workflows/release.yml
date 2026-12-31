@@ -70,7 +70,7 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: Install the pinned toolchain
         shell: bash
-        run: rustup show active-toolchain
+        run: rustup toolchain install
       - name: Package release
         shell: bash
         run: bash scripts/package-release.sh
@@ -108,7 +108,7 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: Install the pinned toolchain
         shell: bash
-        run: rustup show active-toolchain
+        run: rustup toolchain install
       - name: Package crate
         shell: bash
         run: cargo package --locked
