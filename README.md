@@ -94,7 +94,7 @@ A fifth row was measured on 2026-12-09 against expert alone, on the pinned elixi
 - Warm expert comparison: Elixir-ls, 97 fair probes: bestowen p50 24.62 ms, p95 29.96 ms; expert p50 24.79 ms, p95 46.04 ms. Livebook, 99 fair probes: bestowen p50 24.19 ms, p95 29.46 ms; expert p50 24.50 ms, p95 44.93 ms. Both tools returned a non-empty list on every probe over 5 repeats per probe, at load 3.78 to 4.75 with page cache not dropped.
 - Scale run, elixir-ls vs expert 0.1.11: bestowen cold median 223 ms (222 to 229, n=3), warm p50 1.62 ms, warm p95 4.5 ms, peak RSS 59.3 MiB, CPU time 1.19 s. Expert cold median 6,434 ms (6,111 to 22,053, n=3), warm p50 6.08 ms, warm p95 26.6 ms, peak RSS 252.1 MiB, CPU time 10.3 s. Four concurrent clients issuing identical probes (1,200 asked per tool, 0 errors for either): bestowen aggregate p95 3.4 ms (per-client 3.4 to 3.5 ms), expert aggregate p95 30.4 ms (per-client 29.7 to 32.8 ms). CPU time is the final warmed server process (`ps` time).
 - Memory: LSP server peak RSS 59.3 MiB after opening 892 files on the pinned elixir-ls corpus.
-- Packaging: 24 files, 477.2 KiB (98.7 KiB compressed).
+- Packaging: 25 files, 477.4 KiB (98.8 KiB compressed).
 
 ## Service level objectives
 
