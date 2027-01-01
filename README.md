@@ -53,7 +53,7 @@ bestowen --stdio
 
 The server waits for LSP messages on stdin. Any LSP client that launches a stdio server can use it.
 
-A published GitHub release includes prebuilt tarballs for Linux x86_64 and macOS arm64, the crate tarball `bestowen-<version>.crate`, and `.sha256` checksum files. Extract the platform tarball and put `bestowen` and `bestowen-cli` on `PATH`. Published images use `ghcr.io/hekpyto/bestowen:<version>`. The current public release is `v0.1.0`.
+A published GitHub release includes prebuilt tarballs for Linux x86_64 and macOS arm64, the crate tarball `bestowen-<version>.crate`, and `.sha256` checksum files. Extract the platform tarball and put `bestowen` and `bestowen-cli` on `PATH`. Published images use `ghcr.io/hekpyto/bestowen:<version>`. The current GitHub release is `v0.2.0`. The current crates.io release is `v0.1.0`.
 
 With Docker, build and run from this checkout with the project mounted:
 
@@ -118,7 +118,7 @@ These checks cover the failure modes we treat as release blockers:
 
 ## Packaging
 
-Version 0.2.0 is the release candidate. The current public release is `v0.1.0` on crates.io and GitHub. When a matching `v0.2.0` tag and GitHub release are created, the release workflow validates the tagged tree and publishes Linux x86_64 and macOS arm64 tarballs, the crate tarball `bestowen-0.2.0.crate`, `.sha256` checksum files, and the container image `ghcr.io/hekpyto/bestowen:0.2.0`.
+Version 0.2.0 is published in the GitHub release `v0.2.0` at commit `09c3a75`. The release includes Linux x86_64 and macOS arm64 tarballs, the crate tarball `bestowen-0.2.0.crate`, `.sha256` checksum files, and the container image `ghcr.io/hekpyto/bestowen:0.2.0`. The current crates.io release remains `v0.1.0`; publishing `v0.2.0` to crates.io is a separate manual step.
 
 The `.github/workflows/release.yml` workflow runs on release publication, or via `workflow_dispatch` with the `tag` input. Its validation job audits the root and fuzz lockfiles (failing if `fuzz/Cargo.lock` is missing), runs formatting, workspace clippy, workspace tests, attribution verification, and the package smoke check, verifies that the tag matches `Cargo.toml`, and builds and smoke-checks the container image without pushing it, labeled `org.opencontainers.image.revision` with the tag commit. The build jobs produce the Linux and macOS tarballs, the crate tarball, and their `.sha256` checksum files. The publish job resumes safely: it compares SHA-256 digests for already published assets, skips matches, refuses digest mismatches and unexpected assets, and uploads missing assets. The container job runs after publish, fails closed when the existing image manifest cannot be inspected, and is resumable only when an existing image tag has the matching tag-commit revision label; a different revision is refused. `cargo package` creates the crate tarball from the tracked files. `scripts/package-release.sh` builds both binaries and stages them with `README.md`, `LICENSE`, and `NOTICE` in a local tarball. `Dockerfile` builds an image that runs the stdio server and ships `LICENSE` and `NOTICE`.
 
