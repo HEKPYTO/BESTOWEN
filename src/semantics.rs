@@ -139,7 +139,11 @@ pub fn module_index(tree: &SyntaxNode<Bestowen>, src: &str) -> ModuleIndex {
     }
 
     read_directives(tree, &mut index.directives, &lines, src);
-    for block in tree.descendants().filter(|n| n.kind() == SyntaxKind::Block) {
+    for block in tree
+        .descendants()
+        .filter(|n| n.kind() == SyntaxKind::Block)
+        .filter(|n| !n.ancestors().any(|a| a.kind() == SyntaxKind::Quote))
+    {
         read_directives(&block, &mut index.directives, &lines, src);
     }
 

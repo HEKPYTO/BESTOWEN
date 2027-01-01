@@ -3887,6 +3887,26 @@ mod tests {
             assert_eq!(sites[0].arity, arity, "{label}: {name} arity");
         }
     }
+
+    #[test]
+    fn an_import_inside_a_quote_does_not_steal_a_bare_call() {
+        let routes = "defmodule Routes do\n  defmacro live(a, b, c \\\\ []), do: {a, b, c}\nend\n";
+        let helpers =
+            "defmodule Helpers do\n  defmacro live(conn, path \\\\ nil, opts \\\\ []), do: {conn, path, opts}\nend\n";
+        let test = "defmodule RouterTest do\n  import Helpers\n  def go(conn) do\n    live(conn, \"/\")\n    quote do\n      defmodule Nested do\n        import Routes\n      end\n    end\n  end\nend\n";
+        let files = vec![
+            ("routes.ex".to_string(), routes.to_string(), tree_of(routes)),
+            (
+                "helpers.ex".to_string(),
+                helpers.to_string(),
+                tree_of(helpers),
+            ),
+            ("test.exs".to_string(), test.to_string(), tree_of(test)),
+        ];
+        let refs = ReferenceIndex::build(&files).references("Helpers", "live", 3);
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].location.file, "test.exs");
+    }
 }
 
 #[cfg(test)]

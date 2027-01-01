@@ -15,6 +15,50 @@ pub struct Parse {
 
 const PREFIX_BP: u16 = InfixClass::Stab.binding_power() + 1;
 const MAX_DEPTH: usize = 256;
+const MAX_LOOKAHEAD_DEPTH: usize = 64;
+
+fn closing_delimiter(kind: SyntaxKind) -> Option<SyntaxKind> {
+    Some(match kind {
+        LParen => RParen,
+        LBracket => RBracket,
+        LCurly => RCurly,
+        LBitstring => RBitstring,
+        _ => return None,
+    })
+}
+
+fn is_closing_delimiter(kind: SyntaxKind) -> bool {
+    matches!(kind, RParen | RBracket | RCurly | RBitstring)
+}
+
+fn can_start_expr_kind(kind: SyntaxKind) -> bool {
+    matches!(
+        kind,
+        Int | Float
+            | Char
+            | Atom
+            | String
+            | Charlist
+            | Sigil
+            | Heredoc
+            | Identifier
+            | Alias
+            | True
+            | False
+            | Nil
+            | LParen
+            | LBracket
+            | LCurly
+            | LBitstring
+            | Percent
+            | Fn
+            | Unary
+            | At
+            | Capture
+            | Ellipsis
+            | InMatch
+    )
+}
 
 pub fn parse_str(src: &str) -> Parse {
     let mut p = Parser::new(src);
@@ -130,36 +174,137 @@ impl<'a> Parser<'a> {
 
     #[inline]
     fn at_line_start(&self) -> bool {
-        self.sig_line_start.get(self.pos).copied().unwrap_or(false)
+        self.at_line_start_at(0)
+    }
+
+    #[inline]
+    fn at_line_start_at(&self, n: usize) -> bool {
+        self.sig_line_start
+            .get(self.pos + n)
+            .copied()
+            .unwrap_or(false)
     }
 
     fn at_word(&self, word: &str) -> bool {
         self.kind() == Identifier && self.text() == word
     }
 
-    fn at_kw_key(&self) -> bool {
-        if !self.text().ends_with(':') || self.text() == "::" {
+    fn at_kw_key_at(&self, n: usize) -> bool {
+        let text = self.sig_texts.get(self.pos + n).copied().unwrap_or("");
+        if !text.ends_with(':') || text == "::" {
             return false;
         }
-        match self.kind() {
+        match self.kind_at(n) {
             Identifier => true,
-            Atom => !self.text().starts_with(":\""),
+            Atom => !text.starts_with(":\""),
             _ => false,
         }
     }
 
-    fn quote_block_follows(&self) -> bool {
-        let mut depth = 0i32;
-        for n in 1..64usize {
-            match self.kind_at(n) {
-                LParen | LBracket | LCurly | LBitstring => depth += 1,
-                RParen | RBracket | RCurly => depth = (depth - 1).max(0),
-                End | Semicolon | Eof => return false,
-                Do if depth == 0 => return true,
-                _ => {}
+    fn at_kw_key(&self) -> bool {
+        self.at_kw_key_at(0)
+    }
+
+    fn balanced_group_end(&self, open: usize) -> Option<usize> {
+        let mut stack = [Eof; MAX_LOOKAHEAD_DEPTH];
+        let mut depth = 0usize;
+        let mut n = open;
+        loop {
+            let kind = self.kind_at(n);
+            if matches!(kind, Eof | End | Semicolon) {
+                return None;
             }
+            if let Some(close) = closing_delimiter(kind) {
+                if depth == MAX_LOOKAHEAD_DEPTH {
+                    return None;
+                }
+                stack[depth] = close;
+                depth += 1;
+            } else if is_closing_delimiter(kind) {
+                if depth == 0 || stack[depth - 1] != kind {
+                    return None;
+                }
+                depth -= 1;
+                if depth == 0 {
+                    return Some(n + 1);
+                }
+            }
+            n += 1;
         }
-        false
+    }
+
+    fn quote_args_follow(&self, start: usize) -> bool {
+        let mut stack = [Eof; MAX_LOOKAHEAD_DEPTH];
+        let mut depth = 0usize;
+        let mut n = start;
+        let mut prev = Eof;
+        let mut expect_arg = false;
+        loop {
+            let kind = self.kind_at(n);
+            if matches!(kind, Eof | End | Semicolon) {
+                return false;
+            }
+            if depth == 0 {
+                if kind == Do {
+                    return !expect_arg;
+                }
+                if kind == Comma {
+                    if expect_arg {
+                        return false;
+                    }
+                    expect_arg = true;
+                    prev = kind;
+                    n += 1;
+                    continue;
+                }
+                if is_closing_delimiter(kind) {
+                    return false;
+                }
+                if expect_arg {
+                    if !can_start_expr_kind(kind) {
+                        return false;
+                    }
+                    expect_arg = false;
+                }
+                if self.at_line_start_at(n) {
+                    let continues = matches!(prev, Comma | Unary | Not | At | Capture | Percent)
+                        || prev.as_infix_class().is_some()
+                        || (kind.as_infix_class().is_some() && kind != Dot)
+                        || self.at_kw_key_at(n - 1);
+                    if !continues {
+                        return false;
+                    }
+                }
+            }
+            if let Some(close) = closing_delimiter(kind) {
+                if depth == MAX_LOOKAHEAD_DEPTH {
+                    return false;
+                }
+                stack[depth] = close;
+                depth += 1;
+            } else if is_closing_delimiter(kind) {
+                if depth == 0 || stack[depth - 1] != kind {
+                    return false;
+                }
+                depth -= 1;
+            }
+            prev = kind;
+            n += 1;
+        }
+    }
+
+    fn quote_block_follows(&self) -> bool {
+        if self.at_line_start_at(1) {
+            return false;
+        }
+        match self.kind_at(1) {
+            LParen => self
+                .balanced_group_end(1)
+                .is_some_and(|after| self.kind_at(after) == Do),
+            Do => true,
+            kind if can_start_expr_kind(kind) => self.quote_args_follow(1),
+            _ => false,
+        }
     }
 
     fn at_module_def(&self) -> bool {
@@ -571,15 +716,8 @@ impl<'a> Parser<'a> {
         self.can_start_expr() || matches!(self.kind(), Dual | Not)
     }
 
-    #[allow(clippy::match_like_matches_macro)]
     fn can_start_expr(&self) -> bool {
-        match self.kind() {
-            Int | Float | Char | Atom | String | Charlist | Sigil | Heredoc | Identifier
-            | Alias | True | False | Nil | LParen | LBracket | LCurly | LBitstring | Percent
-            | Fn => true,
-            Unary | At | Capture | Ellipsis | InMatch => true,
-            _ => false,
-        }
+        can_start_expr_kind(self.kind())
     }
 
     fn can_start_call_arg(&self) -> bool {
@@ -1775,6 +1913,52 @@ end
             !names.contains(&"inner"),
             "a definition inside a quoted body is a phantom: {names:?}"
         );
+    }
+
+    #[test]
+    fn quote_with_parenthesized_options_and_a_do_block_is_a_quote_node() {
+        let src = "quote(unquote: false) do 1 end";
+        let parse = parse_str(src);
+        assert!(parse.diagnostics.is_empty(), "{:?}", parse.diagnostics);
+        assert_eq!(parse.green.to_string(), src);
+        assert_eq!(
+            parse
+                .syntax
+                .descendants()
+                .filter(|n| n.kind() == Quote)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn quote_do_keyword_in_an_expression_call_is_not_a_quote_block() {
+        for src in [
+            "defmodule M do\n  def f(binding, env), do: Builder.escape_binding(quote(do: query), binding, env)\nend\n",
+            "defmodule M do\n  def f(binding, env), do: Builder.escape_binding(quote(do: query), binding, env)\n  def g do\n    :ok\n  end\nend\n",
+        ] {
+            let parse = parse_str(src);
+            assert!(parse.diagnostics.is_empty(), "{:?}", parse.diagnostics);
+            assert_eq!(parse.green.to_string(), src);
+            assert_eq!(
+                parse
+                    .syntax
+                    .descendants()
+                    .filter(|n| n.kind() == Quote)
+                    .count(),
+                0,
+                "quote(do: query) is a call, not a quote block: {src:?}"
+            );
+            assert!(
+                parse.syntax.descendants().any(|n| {
+                        n.kind() == Call
+                            && n.text()
+                                .to_string()
+                                .contains("escape_binding(quote(do: query), binding, env)")
+                }),
+                "the call arguments after quote(do: query) were swallowed: {src:?}"
+            );
+        }
     }
 
     #[test]
