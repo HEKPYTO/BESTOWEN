@@ -13,6 +13,8 @@ gh api --method PUT "repos/$repo/branches/main/protection" --input - <<'JSON'
       "install (macos-latest)",
       "install (ubuntu-latest)",
       "install (windows-latest)",
+      "oracle (1.20, 28)",
+      "oracle (1.20, 29)",
       "semantic",
       "semantic-full",
       "soak",
