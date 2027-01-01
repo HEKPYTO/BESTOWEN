@@ -10,4 +10,5 @@ name = "bestowen-gates"
 path = "src/main.rs"
 
 [dependencies]
+bestowen-harness = { path = "../harness" }
 serde_json = "1"

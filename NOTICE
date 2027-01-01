@@ -1,0 +1,93 @@
+# Bestowen
+
+Copyright the Bestowen authors
+
+This product includes software developed by the Bestowen authors.
+
+Licensed under the Apache License, Version 2.0. See `LICENSE`.
+
+---
+
+## Third-party attribution
+
+Bestowen links the crates below. Every one is permissive and Apache-2.0
+compatible, so the whole tree ships under Apache-2.0. None requires source
+redistribution or carries a copyleft obligation.
+
+The direct dependencies are `lsp-server`, `rowan`, `salsa`, and `serde_json`.
+Everything else is pulled in transitively by them. There are no dev-dependencies.
+
+| Crate | Version | License |
+|---|---|---|
+| `allocator-api2` | 0.2.22 | MIT OR Apache-2.0 |
+| `autocfg` | 1.5.2 | Apache-2.0 OR MIT |
+| `bitflags` | 2.13.4 | MIT OR Apache-2.0 |
+| `boxcar` | 0.2.14 | MIT |
+| `countme` | 3.0.1 | MIT OR Apache-2.0 |
+| `crossbeam-channel` | 0.5.17 | MIT OR Apache-2.0 |
+| `crossbeam-deque` | 0.8.8 | MIT OR Apache-2.0 |
+| `crossbeam-epoch` | 0.9.21 | MIT OR Apache-2.0 |
+| `crossbeam-queue` | 0.3.14 | MIT OR Apache-2.0 |
+| `crossbeam-utils` | 0.8.23 | MIT OR Apache-2.0 |
+| `either` | 1.19.0 | MIT OR Apache-2.0 |
+| `equivalent` | 1.0.3 | Apache-2.0 OR MIT |
+| `foldhash` | 0.2.0 | Zlib |
+| `hashbrown` | 0.14.5 | MIT OR Apache-2.0 |
+| `hashbrown` | 0.17.2 | MIT OR Apache-2.0 |
+| `hashlink` | 0.12.3 | MIT OR Apache-2.0 |
+| `indexmap` | 2.15.0 | Apache-2.0 OR MIT |
+| `intrusive-collections` | 0.10.3 | MIT OR Apache-2.0 |
+| `inventory` | 0.3.29 | MIT OR Apache-2.0 |
+| `itoa` | 1.0.19 | MIT OR Apache-2.0 |
+| `libc` | 0.2.192 | MIT OR Apache-2.0 |
+| `lock_api` | 0.5.0 | MIT OR Apache-2.0 |
+| `log` | 0.4.35 | MIT OR Apache-2.0 |
+| `lsp-server` | 0.10.0 | MIT OR Apache-2.0 |
+| `memchr` | 2.8.4 | Unlicense OR MIT |
+| `memoffset` | 0.9.1 | MIT |
+| `parking_lot` | 0.13.0 | MIT OR Apache-2.0 |
+| `parking_lot_core` | 0.10.0 | MIT OR Apache-2.0 |
+| `pin-project-lite` | 0.2.19 | Apache-2.0 OR MIT |
+| `portable-atomic` | 1.15.0 | Apache-2.0 OR MIT |
+| `proc-macro2` | 1.0.113 | MIT OR Apache-2.0 |
+| `quote` | 1.0.47 | MIT OR Apache-2.0 |
+| `rayon` | 1.12.0 | MIT OR Apache-2.0 |
+| `rayon-core` | 1.13.0 | MIT OR Apache-2.0 |
+| `redox_syscall` | 0.9.5 | MIT |
+| `rowan` | 0.17.0 | MIT OR Apache-2.0 |
+| `rustc-hash` | 1.1.0 | Apache-2.0/MIT |
+| `rustc-hash` | 2.1.5 | Apache-2.0 OR MIT |
+| `rustversion` | 1.0.23 | MIT OR Apache-2.0 |
+| `salsa` | 0.28.7 | Apache-2.0 OR MIT |
+| `salsa-macro-rules` | 0.28.7 | Apache-2.0 OR MIT |
+| `salsa-macros` | 0.28.7 | Apache-2.0 OR MIT |
+| `scopeguard` | 1.2.0 | MIT OR Apache-2.0 |
+| `serde` | 1.0.230 | MIT OR Apache-2.0 |
+| `serde_core` | 1.0.230 | MIT OR Apache-2.0 |
+| `serde_derive` | 1.0.230 | MIT OR Apache-2.0 |
+| `serde_json` | 1.0.158 | MIT OR Apache-2.0 |
+| `smallvec` | 1.16.7 | MIT OR Apache-2.0 |
+| `syn` | 3.0.14 | MIT OR Apache-2.0 |
+| `text-size` | 1.1.1 | MIT OR Apache-2.0 |
+| `thin-vec` | 0.2.21 | MIT OR Apache-2.0 |
+| `tracing` | 0.1.45 | MIT |
+| `tracing-core` | 0.1.37 | MIT |
+| `unicode-ident` | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 |
+| `windows-link` | 0.2.1 | MIT OR Apache-2.0 |
+| `zmij` | 1.0.23 | MIT |
+
+**No copyleft anywhere in the closure.** Zlib, Unlicense and Unicode-3.0 are
+permissive and Apache-2.0 compatible.
+
+The release check `bestowen-gates notice_check` compares this table with
+`cargo metadata --locked`, including every version and license string.
+
+---
+
+## Reference material, not redistributed
+
+Elixir's `elixir_parser.yrl` grammar and `elixir_tokenizer.erl` (the Elixir
+project, Apache-2.0) were **read** as a specification for the lexer and parser,
+the same way `rust-analyzer` was built from the Rust Reference grammar. **No
+code was copied.** If that ever changes, an Apache-2.0 attribution entry for
+the Elixir project belongs in this file before the change lands.

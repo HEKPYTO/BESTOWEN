@@ -1,6 +1,6 @@
 # Differential harness
 
-Compares Bestowen with a recorded oracle captured from an Elixir language server. Nothing here is a build dependency. The capture needs Elixir, and CI skips it when that tool is absent.
+Compares Bestowen with a recorded oracle captured from pinned `expert` 0.1.11. Nothing here is a build dependency. The capture needs Elixir and the external server; the committed fixture oracle lets the comparison run offline in CI.
 
 ## Layout
 
@@ -8,17 +8,22 @@ Compares Bestowen with a recorded oracle captured from an Elixir language server
 |---|---|
 | `fixture/` | A committed Mix fixture with real Elixir source |
 | `sites.json` | The request sequence: probe positions, definition positions and macro sites |
+| `../../scripts/fetch_expert.sh` | Downloads and SHA-256-verifies pinned `expert` 0.1.11 to `/tmp/expert-bin/expert` |
 | `harness-bench capture` | Drives both servers over that sequence and records both answers |
 | `expert-oracle.json` | The recorded answers. Regenerate it. Do not hand-edit it |
-| `../../tests/differential.rs` | The comparison. It skips when the oracle is absent |
+| `../../tests/differential.rs` | The comparison. Fails when the oracle, corpus root, or sites file is absent instead of skipping |
 
 ## Producing an oracle
 
+Fetch and SHA-256-verify pinned `expert` 0.1.11 first; `scripts/fetch_expert.sh --check` verifies an existing copy without downloading.
+
 ```sh
-cargo build --bins
+cargo build --release --locked --bin bestowen
+scripts/fetch_expert.sh
 cargo run --quiet --manifest-path harness-bench/Cargo.toml -- capture \
-    --expert    /path/to/language-server \
-    --bestowen  target/debug/bestowen \
+    --expert    /tmp/expert-bin/expert \
+    --bestowen  target/release/bestowen \
+    --fixture   tests/differential/fixture \
     --sites     tests/differential/sites.json \
     --out       tests/differential/expert-oracle.json
 ```
@@ -28,29 +33,33 @@ The external server needs a Mix project root, its dependencies present and a cle
 Then compare:
 
 ```sh
-cargo test --test differential -- --nocapture
+cargo test --release --test differential -- --nocapture
 ```
 
 ## Recorded fixture result
 
-On the committed fixture, 26 of 26 probes agree on the full result set, measured on the server path. The root README carries the load and cache conditions. This is a fixture result, not a corpus-scale measurement.
+On the committed fixture, 26 of 26 probes agree on the full result set and 24 of 24 spec-defined probes agree, measured on the server path. The test asserts both exact fixture counts and both figures clear the 95% bar. This is a fixture result, not a corpus-scale measurement.
 
 ## Corpus runs
 
-Use a public Elixir Mix project as the corpus. Generate probes with `examples/sites.rs`, set `BESTOWEN_CORPUS` to a colon-separated list of public roots, and pass them to the harness.
+Use a public Elixir Mix project as the corpus. Generate probes with `examples/sites.rs`, then capture from the pinned external server:
 
 ```sh
-cargo run --release --example sites -- /path/to/public/project --probes 400 --out /tmp/sites.json
+CORPUS="$HOME/.cache/bestowen-public-corpus/phoenixframework/phoenix"
+SITES=/tmp/sites.json
+ORACLE=/tmp/oracle.json
+cargo run --release --example sites -- "$CORPUS" --probes 400 --out "$SITES"
+scripts/fetch_expert.sh
 cargo run --quiet --manifest-path harness-bench/Cargo.toml -- capture \
-    --expert /path/to/language-server \
+    --expert /tmp/expert-bin/expert \
     --bestowen target/release/bestowen \
-    --fixture /path/to/public/project \
-    --sites /tmp/sites.json --out /tmp/oracle.json --tries 60 --timeout 1800
-BESTOWEN_DIFF_ROOT=/path/to/public/project BESTOWEN_DIFF_SITES=/tmp/sites.json \
-    BESTOWEN_DIFF_ORACLE=/tmp/oracle.json cargo test --test differential -- --nocapture
+    --fixture "$CORPUS" \
+    --sites "$SITES" --out "$ORACLE" --tries 60 --timeout 1800
+BESTOWEN_DIFF_ROOT="$CORPUS" BESTOWEN_DIFF_SITES="$SITES" \
+    BESTOWEN_DIFF_ORACLE="$ORACLE" cargo test --release --test differential -- --nocapture
 ```
 
-The `BESTOWEN_DIFF_*` variables default to the committed fixture. `harness-bench capture` checkpoints the oracle after each server so one answer is not lost to a later timeout.
+When none of the three `BESTOWEN_DIFF_*` variables is set, the test uses the committed fixture and asserts exact 26/26 full and 24/24 spec-defined agreement. Set all three together for another corpus; the test fails when required overrides or files are missing instead of silently falling back or skipping. `harness-bench capture` checkpoints the oracle after each server so one answer is not lost to a later timeout.
 
 ## The metric
 
@@ -63,4 +72,4 @@ Before comparison, both sides move an answer to the name token. Macro-generated 
 - No corpus-scale oracle is committed. The fixture result is a smoke test.
 - No expanded code is compared. Macro sites are excluded from the spec-defined figure.
 - No dynamic dispatch or capture is covered by the fixture.
-- The oracle records one external server version. Recapture it when that version changes.
+- The oracle records pinned `expert` 0.1.11. Recapture it when the pin changes.

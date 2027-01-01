@@ -8,8 +8,8 @@
 //!
 //! The oracle is produced by the `capture` subcommand of `harness-bench`, which drives
 //! both servers and needs the `expert` binary and Elixir. CI has neither, so
-//! the file is absent there and this test says so and returns rather than
-//! passing vacuously.
+//! the committed fixture oracle is the offline check; a missing oracle,
+//! corpus root or sites file fails instead of skipping.
 //!
 //! ## What "agree" means
 //!
@@ -49,16 +49,35 @@ type Workspace = Vec<(String, String, Tree)>;
 /// the same thing it always did. The three overrides exist because the
 /// interesting corpus is a checkout that is not in this repository: point
 /// them at it and the identical comparison runs over real code.
-fn corpus_root() -> String {
-    std::env::var("BESTOWEN_DIFF_ROOT").unwrap_or_else(|_| FIXTURE.to_string())
+fn diff_paths() -> (String, String, String) {
+    let root = std::env::var_os("BESTOWEN_DIFF_ROOT");
+    let oracle = std::env::var_os("BESTOWEN_DIFF_ORACLE");
+    let sites = std::env::var_os("BESTOWEN_DIFF_SITES");
+    let set = [&root, &oracle, &sites]
+        .iter()
+        .filter(|value| value.is_some())
+        .count();
+    assert!(
+        set == 0 || set == 3,
+        "BESTOWEN_DIFF_ROOT, BESTOWEN_DIFF_ORACLE, and BESTOWEN_DIFF_SITES must be set together"
+    );
+    let path = |value: Option<std::ffi::OsString>, default: &str| {
+        value
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_else(|| default.to_string())
+    };
+    (
+        path(root, FIXTURE),
+        path(oracle, ORACLE),
+        path(sites, SITES),
+    )
 }
 
-fn oracle_path() -> String {
-    std::env::var("BESTOWEN_DIFF_ORACLE").unwrap_or_else(|_| ORACLE.to_string())
-}
-
-fn sites_path() -> String {
-    std::env::var("BESTOWEN_DIFF_SITES").unwrap_or_else(|_| SITES.to_string())
+fn same_path(left: &str, right: &str) -> bool {
+    match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => left == right,
+    }
 }
 
 const FIXTURE: &str = "tests/differential/fixture";
@@ -66,6 +85,8 @@ const ORACLE: &str = "tests/differential/expert-oracle.json";
 const SITES: &str = "tests/differential/sites.json";
 /// The bar set by the release bar and the testing bar.
 const BAR_PERCENT: f64 = 95.0;
+const FIXTURE_PROBES: usize = 26;
+const FIXTURE_SPEC_PROBES: usize = 24;
 const CATEGORIES: [&str; 7] = [
     "local",
     "cross-module",
@@ -546,24 +567,33 @@ impl Tally {
 }
 
 /// Compares the committed fixture against its committed oracle. All 26 probes
-/// agree, so this runs in the ordinary suite and a regression is visible.
+/// agree and all 24 spec-defined probes agree, so this runs in the ordinary
+/// suite and a regression is visible.
 ///
 /// The three `BESTOWEN_DIFF_*` variables point the same comparison at another
 /// corpus; see `tests/differential/README.md`. Corpus-scale parity is not
 /// measured: no corpus oracle is committed.
 #[test]
 fn references_parity_against_expert() {
-    let oracle_file = oracle_path();
-    if !Path::new(&oracle_file).exists() {
-        eprintln!(
-            "{oracle_file} absent: run the harness-bench capture subcommand against an expert \
-             binary to measure parity. Differential test skipped."
-        );
-        return;
-    }
-    let root_path = corpus_root();
+    let (root_path, oracle_file, sites_file) = diff_paths();
+    assert!(
+        Path::new(&oracle_file).is_file(),
+        "{oracle_file} absent: run the harness-bench capture subcommand against an expert binary \
+         to measure parity"
+    );
     let root = Path::new(&root_path);
-    let sites = json(&sites_path());
+    assert!(
+        root.is_dir(),
+        "corpus root {root_path} is absent or not a directory"
+    );
+    assert!(
+        Path::new(&sites_file).is_file(),
+        "sites file {sites_file} is absent"
+    );
+    let fixture_mode = same_path(&root_path, FIXTURE)
+        && same_path(&oracle_file, ORACLE)
+        && same_path(&sites_file, SITES);
+    let sites = json(&sites_file);
     let oracle = json(&oracle_file);
     let files = workspace(root);
     let engine = Engine::new(&files);
@@ -794,6 +824,28 @@ fn references_parity_against_expert() {
          ({spec_agree}/{spec_measured}), below the {BAR_PERCENT}% bar.\n{}",
         disagree.join("\n")
     );
+    if fixture_mode {
+        assert_eq!(
+            measured, FIXTURE_PROBES,
+            "the committed fixture must hold {FIXTURE_PROBES} probes"
+        );
+        assert_eq!(
+            agree,
+            measured,
+            "fixture full parity must be exact ({agree}/{measured}):\n{}",
+            disagree.join("\n")
+        );
+        assert_eq!(
+            spec_measured, FIXTURE_SPEC_PROBES,
+            "the committed fixture must hold {FIXTURE_SPEC_PROBES} spec-defined probes"
+        );
+        assert_eq!(
+            spec_agree,
+            spec_measured,
+            "fixture spec-defined parity must be exact ({spec_agree}/{spec_measured}):\n{}",
+            disagree.join("\n")
+        );
+    }
 }
 
 /// Why the testing bar puts this probe outside the headline, or `None` if it counts.

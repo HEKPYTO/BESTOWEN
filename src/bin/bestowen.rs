@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use lsp_server::{Connection, Message, Notification, Request, RequestId, Response};
@@ -47,26 +47,37 @@ impl View {
     }
 }
 
+struct RegisteredRoot {
+    caller: PathBuf,
+    canonical: PathBuf,
+}
+
 struct Server {
     db: salsa::DatabaseImpl,
     files: BTreeMap<String, SourceFile>,
     view: std::cell::RefCell<Option<View>>,
     diag: std::cell::RefCell<Option<DiagCache>>,
-    unpublished: std::cell::Cell<bool>,
+    open_docs: BTreeSet<String>,
     pending_edit: std::cell::RefCell<BTreeSet<String>>,
     dependencies: BTreeSet<String>,
+    roots: Vec<RegisteredRoot>,
+    dynamic_watched: bool,
+    watched_registered: bool,
 }
 
 impl Server {
-    fn new() -> Self {
+    fn new(dynamic_watched: bool) -> Self {
         Server {
             db: salsa::DatabaseImpl::new(),
             files: BTreeMap::new(),
             view: std::cell::RefCell::new(None),
             diag: std::cell::RefCell::new(None),
-            unpublished: std::cell::Cell::new(false),
+            open_docs: BTreeSet::new(),
             pending_edit: std::cell::RefCell::new(BTreeSet::new()),
             dependencies: BTreeSet::new(),
+            roots: Vec::new(),
+            dynamic_watched,
+            watched_registered: false,
         }
     }
 
@@ -75,6 +86,18 @@ impl Server {
     }
 
     fn load_root(&mut self, root: &Path) {
+        if let Ok(canonical) = root.canonicalize() {
+            if !self
+                .roots
+                .iter()
+                .any(|registered| registered.caller == root)
+            {
+                self.roots.push(RegisteredRoot {
+                    caller: root.to_path_buf(),
+                    canonical,
+                });
+            }
+        }
         let collected = bestowen::collector::collect(root);
         for refused in &collected.refused {
             eprintln!("bestowen: refused to follow {refused}");
@@ -138,13 +161,6 @@ impl Server {
         })
     }
 
-    fn base_diagnostics(&self, path: &str) -> Vec<LocatedDiagnostic> {
-        let Some(source) = self.source_of(path) else {
-            return Vec::new();
-        };
-        self.parse_diagnostics(path, &source)
-    }
-
     fn parse_diagnostics(&self, path: &str, source: &str) -> Vec<LocatedDiagnostic> {
         let Some(input) = self.files.get(path).copied() else {
             return Vec::new();
@@ -152,14 +168,30 @@ impl Server {
         let parsed = parse(&self.db, input);
         features::diagnostics(source, &parsed.diagnostics)
     }
-    fn send(&self, conn: &Connection, view: &View, path: &str, items: &[LocatedDiagnostic]) {
+
+    fn publish_path(&self, conn: &Connection, view: &View, path: &str) {
+        if self.dependencies.contains(path) {
+            return;
+        }
         let Some(source) = view.source_of(path) else {
             return;
         };
         let Some(lines) = view.indexes.lines_of(path) else {
             return;
         };
-        self.send_source(conn, path, source, items, Some(lines));
+        let mut items = self.parse_diagnostics(path, source);
+        if let Some(cache) = self.diag.borrow().as_ref() {
+            if let Some(semantic) = cache.by_file.get(path) {
+                items.extend(semantic.iter().cloned());
+            }
+        }
+        self.send_source(conn, path, source, &items, Some(lines));
+    }
+
+    fn publish_paths(&self, conn: &Connection, view: &View, paths: &[String]) {
+        for path in paths {
+            self.publish_path(conn, view, path);
+        }
     }
 
     fn send_source(
@@ -198,10 +230,16 @@ impl Server {
     }
 
     fn set_opened(&mut self, path: &str, text: String) {
-        self.set_text(path, text);
-        *self.view.borrow_mut() = None;
-        self.pending_edit.borrow_mut().clear();
-        self.unpublished.set(true);
+        let unchanged = self
+            .files
+            .get(path)
+            .is_some_and(|input| input.text(&self.db).as_ref() == text);
+        if !unchanged {
+            self.set_text(path, text);
+            *self.view.borrow_mut() = None;
+            self.pending_edit.borrow_mut().clear();
+        }
+        self.open_docs.insert(path.to_string());
     }
 
     fn set_text_edited(&mut self, path: &str, text: String) {
@@ -209,19 +247,87 @@ impl Server {
         self.pending_edit.borrow_mut().insert(path.to_string());
     }
 
-    fn publish_all(&self, conn: &Connection, view: &View) {
-        let all = self.all_semantic(&view.files, &view.workspace);
-        for (path, source, _) in &view.files {
-            if self.dependencies.contains(path) {
-                continue;
-            }
-            let mut item = self.parse_diagnostics(path, source);
-            item.extend(all.get(path).into_iter().flatten().cloned());
-            let Some(lines) = view.indexes.lines_of(path) else {
+    fn watched_target(&self, path: &Path) -> Option<(String, bool)> {
+        let canonical = canonical_path(path)?;
+        let mut matched: Option<(&RegisteredRoot, PathBuf)> = None;
+        for root in &self.roots {
+            let Ok(relative) = canonical.strip_prefix(&root.canonical) else {
                 continue;
             };
-            self.send_source(conn, path, source, &item, Some(lines));
+            let longer = matched.as_ref().is_none_or(|(best, _)| {
+                root.canonical.as_os_str().len() > best.canonical.as_os_str().len()
+            });
+            if longer {
+                matched = Some((root, relative.to_path_buf()));
+            }
         }
+        let (root, relative) = matched?;
+        let dependency = watched_kind(&relative)?;
+        let reported = root.caller.join(relative);
+        Some((reported.to_string_lossy().into_owned(), dependency))
+    }
+
+    fn apply_watched_changes(&mut self, changes: &[Value]) -> (Vec<String>, Vec<String>) {
+        let mut touched = Vec::new();
+        let mut deleted = Vec::new();
+        for change in changes {
+            let Some(uri) = change.get("uri").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(path) = uri_to_path(uri) else {
+                continue;
+            };
+            let Some((path, dependency)) = self.watched_target(&path) else {
+                continue;
+            };
+            if self.open_docs.contains(&path) {
+                continue;
+            }
+            let kind = change.get("type").and_then(Value::as_u64).unwrap_or(0);
+            match kind {
+                3 => {
+                    if self.files.remove(&path).is_some() {
+                        touched.retain(|other| other != &path);
+                        if !deleted.contains(&path) {
+                            deleted.push(path);
+                        }
+                    }
+                }
+                1 | 2 => match bestowen::collector::read_capped(Path::new(&path)) {
+                    Ok(text) => {
+                        if dependency {
+                            self.dependencies.insert(path.clone());
+                        }
+                        let unchanged = self
+                            .files
+                            .get(&path)
+                            .is_some_and(|input| input.text(&self.db).as_ref() == text);
+                        if unchanged {
+                            continue;
+                        }
+                        self.set_text(&path, text);
+                        deleted.retain(|other| other != &path);
+                        if !touched.contains(&path) {
+                            touched.push(path);
+                        }
+                    }
+                    Err(_) => {
+                        if self.files.remove(&path).is_some() {
+                            touched.retain(|other| other != &path);
+                            if !deleted.contains(&path) {
+                                deleted.push(path);
+                            }
+                        }
+                    }
+                },
+                _ => {}
+            }
+        }
+        if !touched.is_empty() || !deleted.is_empty() {
+            *self.view.borrow_mut() = None;
+            self.pending_edit.borrow_mut().clear();
+        }
+        (touched, deleted)
     }
 
     fn view_of<'a>(&'a self) -> std::cell::Ref<'a, View> {
@@ -245,7 +351,6 @@ impl Server {
     }
 
     fn build_view(&self) -> View {
-        *self.diag.borrow_mut() = None;
         let timing = std::env::var_os("BESTOWEN_TIMING").is_some();
         let mut last = std::time::Instant::now();
         let mut mark = |what: &str| {
@@ -321,33 +426,7 @@ impl Server {
         slot.workspace = Workspace::from_files(&facts);
         slot.facts = facts;
         *self.view.borrow_mut() = Some(slot);
-        *self.diag.borrow_mut() = None;
         true
-    }
-
-    fn all_semantic(
-        &self,
-        files: &[(String, String, rowan::SyntaxNode<Bestowen>)],
-        workspace: &Workspace,
-    ) -> BTreeMap<String, Vec<LocatedDiagnostic>> {
-        if let Some(hit) = self.diag.borrow().as_ref() {
-            return hit.by_file.clone();
-        }
-        let view = self.view.borrow();
-        let indexes: &[bestowen::semantics::ModuleIndex] =
-            view.as_ref().map(|v| v.indexes.all()).unwrap_or_default();
-        let facts = features::WorkspaceFacts::of(indexes);
-        let mut by_file: BTreeMap<String, Vec<LocatedDiagnostic>> = BTreeMap::new();
-        for (path, d) in features::semantic_diagnostics_for(workspace, files, indexes, &facts, None)
-        {
-            by_file.entry(path).or_default().push(d);
-        }
-        *self.diag.borrow_mut() = Some(DiagCache {
-            fingerprint: features::semantic_fingerprint(indexes),
-            facts,
-            by_file: by_file.clone(),
-        });
-        by_file
     }
 
     fn refresh_semantic(
@@ -356,48 +435,115 @@ impl Server {
         files: &[(String, String, rowan::SyntaxNode<Bestowen>)],
         workspace: &Workspace,
         indexes: &[bestowen::semantics::ModuleIndex],
-    ) -> Vec<LocatedDiagnostic> {
+    ) -> Vec<String> {
         let fingerprint = features::semantic_fingerprint(indexes);
         let unchanged = self
             .diag
             .borrow()
             .as_ref()
             .is_some_and(|cached| cached.fingerprint == fingerprint);
-        if !unchanged {
-            let facts = features::WorkspaceFacts::of(indexes);
-            let mut by_file: BTreeMap<String, Vec<LocatedDiagnostic>> = BTreeMap::new();
-            for (p, d) in
-                features::semantic_diagnostics_for(workspace, files, indexes, &facts, None)
-            {
-                by_file.entry(p).or_default().push(d);
+        if unchanged {
+            let mine: Vec<LocatedDiagnostic> = {
+                let cache = self.diag.borrow();
+                let facts = &cache.as_ref().expect("checked above").facts;
+                let only = vec![path.to_string()];
+                features::semantic_diagnostics_for(workspace, files, indexes, facts, Some(&only))
+                    .into_iter()
+                    .filter(|(p, _)| p == path)
+                    .map(|(_, d)| d)
+                    .collect()
+            };
+            let mut slot = self.diag.borrow_mut();
+            let cache = slot.as_mut().expect("checked above");
+            if mine.is_empty() {
+                cache.by_file.remove(path);
+            } else {
+                cache.by_file.insert(path.to_string(), mine);
             }
-            let mine = by_file.get(path).cloned().unwrap_or_default();
-            *self.diag.borrow_mut() = Some(DiagCache {
-                by_file,
-                fingerprint,
-                facts,
-            });
-            return mine;
+            return vec![path.to_string()];
         }
-        let Some(mut cache) = self.diag.borrow_mut().take() else {
-            return Vec::new();
-        };
-        let only = vec![path.to_string()];
-        let mut mine: Vec<LocatedDiagnostic> = features::semantic_diagnostics_for(
-            workspace,
-            files,
-            indexes,
-            &cache.facts,
-            Some(&only),
-        )
-        .into_iter()
-        .filter(|(p, _)| p == path)
-        .map(|(_, d)| d)
-        .collect();
-        mine.sort_by_key(|d| (d.start, d.end));
-        cache.by_file.insert(path.to_string(), mine.clone());
-        *self.diag.borrow_mut() = Some(cache);
-        mine
+        let facts = features::WorkspaceFacts::of(indexes);
+        let mut by_file: BTreeMap<String, Vec<LocatedDiagnostic>> = BTreeMap::new();
+        for (p, d) in features::semantic_diagnostics_for(workspace, files, indexes, &facts, None) {
+            by_file.entry(p).or_default().push(d);
+        }
+        let mut targets: BTreeSet<String> = BTreeSet::new();
+        if let Some(cached) = self.diag.borrow().as_ref() {
+            let paths: BTreeSet<&String> = cached.by_file.keys().chain(by_file.keys()).collect();
+            for p in paths {
+                if cached.by_file.get(p) != by_file.get(p) {
+                    targets.insert(p.clone());
+                }
+            }
+        }
+        targets.extend(self.open_docs.iter().cloned());
+        targets.insert(path.to_string());
+        *self.diag.borrow_mut() = Some(DiagCache {
+            by_file,
+            fingerprint,
+            facts,
+        });
+        targets.into_iter().collect()
+    }
+}
+
+fn canonical_path(path: &Path) -> Option<PathBuf> {
+    if let Ok(canonical) = path.canonicalize() {
+        return Some(canonical);
+    }
+    let mut suffix = Vec::new();
+    let mut current = path;
+    loop {
+        let name = current.file_name()?.to_os_string();
+        suffix.push(name);
+        current = current.parent()?;
+        if let Ok(mut canonical) = current.canonicalize() {
+            for part in suffix.iter().rev() {
+                canonical.push(part);
+            }
+            return Some(canonical);
+        }
+    }
+}
+
+fn skipped_segment(segment: &std::ffi::OsStr) -> bool {
+    let text = segment.to_string_lossy();
+    text.starts_with('.') || matches!(text.as_ref(), "deps" | "_build" | "node_modules")
+}
+
+fn watched_kind(relative: &Path) -> Option<bool> {
+    if !relative
+        .extension()
+        .is_some_and(|extension| extension == "ex" || extension == "exs")
+    {
+        return None;
+    }
+    let names: Vec<&std::ffi::OsStr> = relative
+        .components()
+        .map(|component| match component {
+            Component::Normal(name) => Some(name),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let dependency = names
+        .first()
+        .is_some_and(|name| name.to_string_lossy() == "deps");
+    if dependency {
+        if names.len() < 4 || names[2].to_string_lossy() != "lib" {
+            return None;
+        }
+        if skipped_segment(names[1]) {
+            return None;
+        }
+        if names[3..].iter().any(|name| skipped_segment(name)) {
+            return None;
+        }
+        Some(true)
+    } else {
+        if names.iter().any(|name| skipped_segment(name)) {
+            return None;
+        }
+        Some(false)
     }
 }
 
@@ -413,6 +559,11 @@ fn send_notification(conn: &Connection, method: &str, params: Value) {
     let _ = conn
         .sender
         .send(Notification::new(method.to_string(), params).into());
+}
+
+fn send_request(conn: &Connection, id: RequestId, method: &str, params: Value) {
+    let request = Request::new(id, method.to_string(), params);
+    let _ = conn.sender.send(request.into());
 }
 
 fn reply(conn: &Connection, id: RequestId, value: Value) {
@@ -460,10 +611,18 @@ fn main() {
         eprintln!("bestowen: initialize failed: {e}");
         std::process::exit(1);
     });
+    let dynamic_watched = params
+        .pointer("/capabilities/workspace/didChangeWatchedFiles/dynamicRegistration")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     if params.is_object() {
         let initialize_data = json!({"capabilities": capabilities});
-        if let Err(e) = conn.initialize_finish(id, initialize_data) {
-            eprintln!("bestowen: initialize failed: {e}");
+        if conn
+            .sender
+            .send(Response::new_ok(id, initialize_data).into())
+            .is_err()
+        {
+            eprintln!("bestowen: initialize failed: connection closed");
             std::process::exit(1);
         }
     } else {
@@ -489,12 +648,8 @@ fn main() {
         std::process::exit(1);
     }
 
-    let mut server = Server::new();
-    if let Some(root) = params
-        .pointer("/rootUri")
-        .and_then(Value::as_str)
-        .and_then(uri_to_path)
-    {
+    let mut server = Server::new(dynamic_watched);
+    for root in workspace_roots(&params) {
         server.load_root(&root);
     }
     eprintln!("bestowen: indexed {} files", server.file_count());
@@ -503,7 +658,19 @@ fn main() {
     let mut spent: std::collections::BTreeMap<String, (usize, f64)> =
         std::collections::BTreeMap::new();
     let mut shutdown_received = false;
+    let mut initialized = false;
     for message in &conn.receiver {
+        if !initialized {
+            match &message {
+                Message::Notification(note) if note.method == "initialized" => {
+                    initialized = true;
+                }
+                _ => {
+                    eprintln!("bestowen: initialize failed: expected initialized notification");
+                    std::process::exit(1);
+                }
+            }
+        }
         match message {
             Message::Request(request) => {
                 if conn.handle_shutdown(&request).unwrap_or(false) {
@@ -583,6 +750,28 @@ fn handle_notification(conn: &Connection, server: &mut Server, note: Notificatio
         .unwrap_or_default();
 
     match method {
+        "initialized" => {
+            if server.dynamic_watched && !server.watched_registered {
+                server.watched_registered = true;
+                send_request(
+                    conn,
+                    RequestId::from("bestowen-watched-files".to_string()),
+                    "client/registerCapability",
+                    json!({
+                        "registrations": [{
+                            "id": "bestowen-watched-files",
+                            "method": "workspace/didChangeWatchedFiles",
+                            "registerOptions": {
+                                "watchers": [
+                                    {"globPattern": "**/*.ex", "kind": 7},
+                                    {"globPattern": "**/*.exs", "kind": 7}
+                                ]
+                            }
+                        }]
+                    }),
+                );
+            }
+        }
         "textDocument/didOpen" => {
             let Some(path) = uri_to_path(uri) else { return };
             let text = params
@@ -590,12 +779,12 @@ fn handle_notification(conn: &Connection, server: &mut Server, note: Notificatio
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
-            server.set_opened(&path.to_string_lossy(), text);
             let opened = path.to_string_lossy().to_string();
-            let source = server.source_of(&opened).unwrap_or_default();
-            let items = server.parse_diagnostics(&opened, &source);
-            let lines = (!items.is_empty()).then(|| LineIndex::new(&source));
-            server.send_source(conn, &opened, &source, &items, lines.as_ref());
+            server.set_opened(&opened, text);
+            let view = server.view_of();
+            let targets =
+                server.refresh_semantic(&opened, &view.files, &view.workspace, view.indexes.all());
+            server.publish_paths(conn, &view, &targets);
         }
         "textDocument/didChange" => {
             let Some(path) = uri_to_path(uri) else { return };
@@ -614,14 +803,9 @@ fn handle_notification(conn: &Connection, server: &mut Server, note: Notificatio
             let path = path.to_string_lossy().to_string();
             server.set_text_edited(&path, text);
             let view = server.view_of();
-            let mut item = server.base_diagnostics(&path);
-            item.extend(server.refresh_semantic(
-                &path,
-                &view.files,
-                &view.workspace,
-                view.indexes.all(),
-            ));
-            server.send(conn, &view, &path, &item);
+            let targets =
+                server.refresh_semantic(&path, &view.files, &view.workspace, view.indexes.all());
+            server.publish_paths(conn, &view, &targets);
         }
         "textDocument/didSave" => {
             let Some(path) = uri_to_path(uri) else { return };
@@ -629,22 +813,57 @@ fn handle_notification(conn: &Connection, server: &mut Server, note: Notificatio
                 let path = path.to_string_lossy().to_string();
                 server.set_text_edited(&path, text);
                 let view = server.view_of();
-                let mut item = server.base_diagnostics(&path);
-                item.extend(server.refresh_semantic(
+                let targets = server.refresh_semantic(
                     &path,
                     &view.files,
                     &view.workspace,
                     view.indexes.all(),
-                ));
-                server.send(conn, &view, &path, &item);
+                );
+                server.publish_paths(conn, &view, &targets);
             }
         }
         "textDocument/didClose" => {
+            if let Some(path) = uri_to_path(uri) {
+                server.open_docs.remove(&path.to_string_lossy().to_string());
+            }
             send_notification(
                 conn,
                 "textDocument/publishDiagnostics",
                 json!({"uri": uri, "diagnostics": []}),
             );
+        }
+        "workspace/didChangeWatchedFiles" => {
+            let Some(changes) = params.get("changes").and_then(Value::as_array) else {
+                return;
+            };
+            let (touched, deleted) = server.apply_watched_changes(changes);
+            if touched.is_empty() && deleted.is_empty() {
+                return;
+            }
+            let view = server.view_of();
+            let mut targets: BTreeSet<String> = BTreeSet::new();
+            for path in touched.iter().chain(deleted.iter()) {
+                targets.extend(server.refresh_semantic(
+                    path,
+                    &view.files,
+                    &view.workspace,
+                    view.indexes.all(),
+                ));
+            }
+            for path in &targets {
+                if !deleted.contains(path) {
+                    server.publish_path(conn, &view, path);
+                }
+            }
+            for path in &deleted {
+                if !server.dependencies.contains(path) {
+                    send_notification(
+                        conn,
+                        "textDocument/publishDiagnostics",
+                        json!({"uri": path_to_uri(path), "diagnostics": []}),
+                    );
+                }
+            }
         }
         _ => {}
     }
@@ -656,7 +875,6 @@ fn handle_request(conn: &Connection, server: &Server, request: Request) {
     let params = request.params.clone();
 
     let view = server.view_of();
-    let should_publish = server.unpublished.get();
 
     match answer(method, &params, &view) {
         Ok(value) => reply(conn, id, value),
@@ -665,17 +883,6 @@ fn handle_request(conn: &Connection, server: &Server, request: Request) {
                 .sender
                 .send(Response::new_err(id, refusal.code, refusal.message).into());
         }
-    }
-    server.unpublished.set(false);
-
-    if should_publish
-        && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            server.publish_all(conn, &view)
-        }))
-        .is_err()
-    {
-        eprintln!("bestowen: publishing diagnostics panicked");
-        server.unpublished.set(true);
     }
 }
 
@@ -770,11 +977,15 @@ fn request_target(
     let line = u32::try_from(line)
         .ok()
         .and_then(|line| line.checked_add(1))
-        .expect("position line overflows u32");
+        .ok_or_else(|| Refusal::invalid(format!("invalid request: line {line} is too large")))?;
     let character = u32::try_from(character)
         .ok()
         .and_then(|character| character.checked_add(1))
-        .expect("position character overflows u32");
+        .ok_or_else(|| {
+            Refusal::invalid(format!(
+                "invalid request: character {character} is too large"
+            ))
+        })?;
     Ok((path, line, character))
 }
 
@@ -905,6 +1116,41 @@ fn location_json(view: &View, location: &features::Location) -> Value {
     })
 }
 
+fn workspace_roots(params: &Value) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(folders) = params.get("workspaceFolders").and_then(Value::as_array) {
+        for folder in folders {
+            if let Some(path) = folder
+                .get("uri")
+                .and_then(Value::as_str)
+                .and_then(uri_to_path)
+            {
+                if !roots.contains(&path) {
+                    roots.push(path);
+                }
+            }
+        }
+    }
+    if roots.is_empty() {
+        if let Some(path) = params
+            .get("rootUri")
+            .and_then(Value::as_str)
+            .and_then(uri_to_path)
+        {
+            roots.push(path);
+        }
+    }
+    if roots.is_empty() {
+        if let Some(path) = params.get("rootPath").and_then(Value::as_str) {
+            let path = PathBuf::from(path);
+            if !path.as_os_str().is_empty() {
+                roots.push(path);
+            }
+        }
+    }
+    roots
+}
+
 fn uri_to_path(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
     let rest = match rest.find('/') {
@@ -987,7 +1233,7 @@ mod tests {
     }
     #[test]
     fn two_pending_edits_survive_until_the_next_view() {
-        let mut server = Server::new();
+        let mut server = Server::new(false);
         let old_a = "defmodule A do\n  def old_a, do: 1\nend\n";
         let old_b = "defmodule B do\n  def old_b, do: 1\nend\n";
         server.set_opened("a.ex", old_a.to_string());
@@ -1013,7 +1259,7 @@ mod tests {
     }
     #[test]
     fn a_fold_invalidates_cached_semantic_diagnostics() {
-        let mut server = Server::new();
+        let mut server = Server::new(false);
         server.set_opened(
             "helper.ex",
             "defmodule Helper do\n  def walk(x), do: x\nend\n".to_string(),
@@ -1023,11 +1269,25 @@ mod tests {
             "defmodule Caller do\n  alias Helper\n  def go(v), do: Helper.missing(v)\nend\n"
                 .to_string(),
         );
-        let before = {
+        {
             let view = server.view_of();
-            server.all_semantic(&view.files, &view.workspace)
-        };
-        let before = before.get("caller.ex").cloned().unwrap_or_default();
+            let targets = server.refresh_semantic(
+                "caller.ex",
+                &view.files,
+                &view.workspace,
+                view.indexes.all(),
+            );
+            assert!(
+                targets.iter().any(|p| p == "caller.ex"),
+                "the opened file must be republished: {targets:?}"
+            );
+        }
+        let before = server
+            .diag
+            .borrow()
+            .as_ref()
+            .and_then(|cache| cache.by_file.get("caller.ex").cloned())
+            .unwrap_or_default();
         assert!(
             before.iter().any(|d| d.message.contains("missing/1")),
             "pre-fold diagnostics should report the undefined call: {before:?}"
@@ -1037,14 +1297,44 @@ mod tests {
             "defmodule Caller do\n  alias Helper\n  def go(v), do: Helper.walk(v)\nend\n"
                 .to_string(),
         );
-        let after = {
+        {
             let view = server.view_of();
-            server.all_semantic(&view.files, &view.workspace)
-        };
-        let after = after.get("caller.ex").cloned().unwrap_or_default();
+            let targets = server.refresh_semantic(
+                "caller.ex",
+                &view.files,
+                &view.workspace,
+                view.indexes.all(),
+            );
+            assert_eq!(targets, vec!["caller.ex".to_string()]);
+        }
+        let after = server
+            .diag
+            .borrow()
+            .as_ref()
+            .and_then(|cache| cache.by_file.get("caller.ex").cloned())
+            .unwrap_or_default();
         assert!(
             !after.iter().any(|d| d.message.contains("missing/1")),
             "a publish after a fold must not reuse pre-fold diagnostics: {after:?}"
+        );
+    }
+
+    #[test]
+    fn reopening_unchanged_text_keeps_the_cached_view() {
+        let mut server = Server::new(false);
+        let source = "defmodule A do\n  def f, do: 1\nend\n";
+        server.set_opened("a.ex", source.to_string());
+        let _ = server.view_of();
+        assert!(server.view.borrow().is_some());
+        server.set_opened("a.ex", source.to_string());
+        assert!(
+            server.view.borrow().is_some(),
+            "reopening unchanged text must not invalidate the cached view"
+        );
+        server.set_opened("a.ex", "defmodule A do\n  def f, do: 2\nend\n".to_string());
+        assert!(
+            server.view.borrow().is_none(),
+            "reopening changed text must invalidate the cached view"
         );
     }
 }

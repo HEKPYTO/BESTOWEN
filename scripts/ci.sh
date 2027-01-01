@@ -3,9 +3,9 @@
 #
 #   scripts/ci.sh
 #
-# There is a PR gate and no local runner for it, which means "CI is green" is a
-# claim nobody can check without pushing -- and this project has pushed nothing.
-# This is that runner.
+# There is a PR gate and no local runner for it, so "CI is green" otherwise
+# needs a push to check. The v0.1.0 release is public and HEAD is one unpushed
+# commit. This is that local runner.
 #
 # The *commands* here are the ones `.github/workflows/ci.yml` runs, and a
 # command added to one and not the other is a bug in one of them. The step
@@ -41,6 +41,10 @@ if ! command -v jq >/dev/null 2>&1; then
     sudo apt-get update && sudo apt-get install -y jq || true
   fi
   command -v jq >/dev/null 2>&1 || { echo "jq is required by scripts/ci.sh but is not installed" >&2; exit 2; }
+fi
+if ! command -v cargo-audit >/dev/null 2>&1; then
+  echo "cargo-audit is required by scripts/ci.sh; install with: cargo install cargo-audit --locked --version 0.23.0" >&2
+  exit 2
 fi
 
 # Defaulted once, here, rather than per step. Under `set -u` every later
@@ -86,16 +90,18 @@ step() {
 }
 
 step "toolchain"           rustup show active-toolchain
+step "audit (root)"        cargo audit --file Cargo.lock
+step "audit (fuzz)"        bash -c 'test -f fuzz/Cargo.lock && cargo audit --file fuzz/Cargo.lock'
 step "format"              cargo fmt --all -- --check
-step "clippy"              cargo clippy --all-targets --locked -- -D warnings
-step "test (committed fixture)" env -u BESTOWEN_CORPUS cargo test --locked
+step "clippy"              cargo clippy --workspace --all-targets --locked -- -D warnings
+step "test (committed fixture)" env -u BESTOWEN_CORPUS cargo test --workspace --locked
 # Both binaries, deliberately. Four of the checkers drive the *server* over
 # stdio and would otherwise rely on `cargo test` having built it as a side
 # effect -- and a checker that skips when its binary is missing would then be a
 # green step comparing nothing.
 step "build (for the checkers)" cargo build --release --bin bestowen-cli --bin bestowen
 step "build (for the gates)" cargo build --quiet --manifest-path harness-gates/Cargo.toml
-step "package"              cargo package --allow-dirty
+step "package smoke"        ./scripts/package-smoke.sh
 
 # The collector walk over every root, with each root's file count printed
 # beside its name. The walk is the one rule both binaries carry, so a root

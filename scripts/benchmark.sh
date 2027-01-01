@@ -51,7 +51,7 @@ export HEX_OFFLINE="${HEX_OFFLINE:-1}"
 RUN_PARITY=yes
 ARTIFACTS=${ARTIFACTS:-/tmp/bestowen-benchmark}
 TIMEOUT=${TIMEOUT:-600}
-CORES=$(sysctl -n hw.ncpu 2>/dev/null || echo '?')
+CORES=$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo '?')
 
 CORPORA=("tests/differential/fixture")
 USABLE=()
@@ -76,7 +76,13 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-load1() { sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | awk '{print $1}'; }
+load1() {
+    if [ -r /proc/loadavg ]; then
+        awk '{print $1}' /proc/loadavg
+    else
+        sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | awk '{print $1}'
+    fi
+}
 now_ms() { perl -MTime::HiRes=gettimeofday -e 'printf "%d\n", gettimeofday()*1000' 2>/dev/null || echo $(( $(date +%s) * 1000 )); }
 ex_files() { find "$1" -name '*.ex' -not -path '*/_build/*' -not -path '*/deps/*' \
                  -not -path '*/.git/*' 2>/dev/null | wc -l | tr -d ' '; }
@@ -133,15 +139,15 @@ echo "bestowen vs expert"
 echo "  date        $(date '+%Y-%m-%d %H:%M:%S %Z')"
 echo "  repo        $(git rev-parse --short HEAD 2>/dev/null || echo 'not a git checkout') \
 ($(git status --porcelain 2>/dev/null | wc -l | tr -d ' ') uncommitted change(s))"
-echo "  cpu         $(sysctl -n hw.model 2>/dev/null || echo '?') x$CORES"
-echo "  memory      $(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1073741824 )) GiB"
-echo "  os          $(sw_vers -productName 2>/dev/null) $(sw_vers -productVersion 2>/dev/null)"
+echo "  cpu         $(sysctl -n hw.model 2>/dev/null || uname -m) x$CORES"
+echo "  memory      $(( $(sysctl -n hw.memsize 2>/dev/null || awk '/MemTotal/{print $2 * 1024}' /proc/meminfo 2>/dev/null || echo 0) / 1073741824 )) GiB"
+echo "  os          $(sw_vers -productName 2>/dev/null || uname -s) $(sw_vers -productVersion 2>/dev/null || uname -r)"
 echo "  rustc       $RUSTC"
 echo "  elixir      $ELIXIR"
 echo "  expert      $EXPERT_VERSION  ($EXPERT)"
 echo "  bestowen    $BESTOWEN"
 echo "  cli         $CLI"
-echo "  engine cache $( [ -d "$HOME/Library/Caches/expert" ] && echo present || echo ABSENT ) \
+echo "  engine cache $( { [ -d "$HOME/Library/Caches/expert" ] || [ -d "${XDG_CACHE_HOME:-$HOME/.cache}/expert" ]; } && echo present || echo ABSENT ) \
 (an absent cache means expert's first run also builds its ElixirSense engine)"
 LOAD=$(load1)
 echo "  repeats     $COLD_N cold starts per tool per corpus, $REPEATS warm"
@@ -149,9 +155,9 @@ echo "              passes of the probe sequence, $PROBES probe positions"
 echo "  deadline    $TIMEOUT s per tool per corpus"
 echo "  concurrent  $CONC_CLIENTS clients, $CONC_REPEATS probe-sequence passes per client, identical probes, after warm"
 echo "  load 1min   $LOAD on $CORES CPUs"
-awk -v load="$LOAD" -v cores="$CORES" 'BEGIN {
-    if (cores != "?" && load + 0 > 2 * cores + 0)
-        printf "  WARNING     load average %s exceeds 2x %s cores. This box is shared and\n             saturated; absolute milliseconds below are contaminated by other\n             work. Both tools ran under the same load, so compare rows to rows.\n", load, cores
+awk -v load_avg="$LOAD" -v cores="$CORES" 'BEGIN {
+    if (cores != "?" && load_avg + 0 > 2 * cores + 0)
+        printf "  WARNING     load average %s exceeds 2x %s cores. This box is shared and\n             saturated; absolute milliseconds below are contaminated by other\n             work. Both tools ran under the same load, so compare rows to rows.\n", load_avg, cores
 }'
 echo "=============================================================="
 

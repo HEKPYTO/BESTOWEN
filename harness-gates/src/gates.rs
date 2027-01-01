@@ -8,6 +8,8 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+type ReferencesCache = HashMap<String, (Vec<String>, Vec<char>, Vec<usize>)>;
+
 fn legal_arity(target: &Target, got: i64) -> bool {
     (target.min_arity..=target.arity).contains(&got)
 }
@@ -653,7 +655,7 @@ pub fn verify_references_main(args: &[String]) -> i32 {
     } else {
         Vec::new()
     };
-    let mut cache: HashMap<String, (Vec<String>, Vec<char>, Vec<usize>)> = HashMap::new();
+    let mut cache: ReferencesCache = HashMap::new();
     let mut probes_checked: i64 = 0;
     let mut unprobed: i64 = 0;
     let mut bad: i64 = 0;

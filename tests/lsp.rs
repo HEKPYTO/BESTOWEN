@@ -76,21 +76,31 @@ impl Session {
         self.stdin.flush().expect("flushing");
     }
 
+    fn answer_server_request(&mut self, message: &Value) -> bool {
+        if message.get("method").is_none() || message.get("id").is_none() {
+            return false;
+        }
+        let response = json!({"jsonrpc": "2.0", "id": message["id"].clone(), "result": null});
+        self.send(response);
+        true
+    }
+
     /// Send a request and read until the matching response arrives.
     fn request(&mut self, id: i64, method: &str, params: Value) -> Value {
         self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
-        if let Some(at) = self
-            .pending
-            .iter()
-            .position(|m| m.get("id").and_then(Value::as_i64) == Some(id))
-        {
+        if let Some(at) = self.pending.iter().position(|m| {
+            m.get("method").is_none() && m.get("id").and_then(Value::as_i64) == Some(id)
+        }) {
             return self.pending.remove(at);
         }
         loop {
             let message = read_message(&mut self.reader);
-            if message.get("id").and_then(Value::as_i64) == Some(id) {
+            if message.get("method").is_none()
+                && message.get("id").and_then(Value::as_i64) == Some(id)
+            {
                 return message;
             }
+            self.answer_server_request(&message);
             self.pending.push(message);
         }
     }
@@ -104,6 +114,32 @@ impl Session {
         loop {
             let message = read_message(&mut self.reader);
             if message.get("method").and_then(Value::as_str) == Some(method) {
+                return message;
+            }
+            self.answer_server_request(&message);
+        }
+    }
+
+    fn wait_for_diagnostics_where<F>(&mut self, uri: &str, pred: F) -> Value
+    where
+        F: Fn(&[Value]) -> bool,
+    {
+        loop {
+            let message = read_message(&mut self.reader);
+            if message.get("method").and_then(Value::as_str)
+                != Some("textDocument/publishDiagnostics")
+            {
+                self.answer_server_request(&message);
+                continue;
+            }
+            if message["params"]["uri"].as_str() != Some(uri) {
+                continue;
+            }
+            let items = message["params"]["diagnostics"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            if pred(items) {
                 return message;
             }
         }
@@ -125,6 +161,7 @@ impl Session {
         while seen < messages {
             let message = read_message(&mut self.reader);
             seen += 1;
+            self.answer_server_request(&message);
             if let Some(uri) = message["params"]["uri"].as_str() {
                 let items = message["params"]["diagnostics"]
                     .as_array()
@@ -579,6 +616,8 @@ fn a_malformed_request_gets_the_protocol_error() {
     let mut session = Session::start();
     session.initialize(&root);
     let caller = path_to_uri(&root.join("lib/caller.ex").to_string_lossy());
+    let max_position = u64::MAX;
+    let missing = path_to_uri(&root.join("lib/missing.ex").to_string_lossy());
 
     for (what, method, params) in [
         (
@@ -604,6 +643,18 @@ fn a_malformed_request_gets_the_protocol_error() {
             "textDocument/definition",
             json!({"textDocument": {"uri": caller},
                    "position": {"line": 9999, "character": 0}}),
+        ),
+        (
+            "a request whose line overflows the position type",
+            "textDocument/definition",
+            json!({"textDocument": {"uri": missing},
+                   "position": {"line": max_position, "character": 0}}),
+        ),
+        (
+            "a request whose character overflows the position type",
+            "textDocument/definition",
+            json!({"textDocument": {"uri": caller},
+                   "position": {"line": 2, "character": max_position}}),
         ),
         (
             "a request with null params",
@@ -1075,7 +1126,7 @@ fn a_didopen_rederives_diagnostics_for_the_new_workspace() {
         "textDocument/documentSymbol",
         json!({"textDocument": {"uri": caller_uri}}),
     );
-    let before = session.published_diagnostics(4);
+    let before = session.published_diagnostics(1);
     let before = before
         .get(&caller_uri)
         .map(Vec::as_slice)
@@ -1103,7 +1154,7 @@ fn a_didopen_rederives_diagnostics_for_the_new_workspace() {
         "textDocument/documentSymbol",
         json!({"textDocument": {"uri": caller_uri}}),
     );
-    let after = session.published_diagnostics(6);
+    let after = session.published_diagnostics(3);
     let opened = after
         .get(&newcomer_uri)
         .map(Vec::as_slice)
@@ -1129,7 +1180,668 @@ fn a_didopen_rederives_diagnostics_for_the_new_workspace() {
 }
 
 #[test]
-fn a_panicking_request_returns_an_error_and_the_server_lives() {
+fn didopen_publishes_semantic_diagnostics_without_a_request() {
+    let root = fixture("semantic-on-open");
+    let caller = root.join("lib/caller.ex");
+    let text = "defmodule Caller do\n  alias Helper\n  def go(v), do: Helper.missing(v)\nend\n";
+    std::fs::write(&caller, text).expect("writing caller.ex");
+    let uri = path_to_uri(&caller.to_string_lossy());
+    let mut session = Session::start();
+    session.initialize(&root);
+    session.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": uri,
+                "languageId": "elixir",
+                "version": 1,
+                "text": text,
+            }
+        }),
+    );
+    let published = session.wait_for_diagnostics_where(&uri, |items| {
+        items.iter().any(|d| {
+            d["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("missing/1"))
+        })
+    });
+    let diagnostics = published["params"]["diagnostics"]
+        .as_array()
+        .expect("diagnostics");
+    assert!(
+        diagnostics.iter().any(|d| {
+            d["source"] == json!("bestowen")
+                && d["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("missing/1"))
+        }),
+        "didOpen must publish the semantic diagnostic immediately: {diagnostics:?}"
+    );
+    session.request(2, "shutdown", json!(null));
+    session.notify("exit", json!(null));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn editing_a_helper_republishes_changed_caller_diagnostics() {
+    let root = fixture("changed-other");
+    let helper = root.join("lib/helper.ex");
+    let caller = root.join("lib/caller.ex");
+    let helper_text = "defmodule Helper do\n  def walk(x), do: x\nend\n";
+    let caller_text = "defmodule Caller do\n  alias Helper\n  def go(v), do: Helper.walk(v)\nend\n";
+    std::fs::write(&helper, helper_text).expect("writing helper.ex");
+    std::fs::write(&caller, caller_text).expect("writing caller.ex");
+    let helper_uri = path_to_uri(&helper.to_string_lossy());
+    let caller_uri = path_to_uri(&caller.to_string_lossy());
+    let mut session = Session::start();
+    session.initialize(&root);
+    session.notify(
+        "textDocument/didOpen",
+        json!({"textDocument": {"uri": helper_uri, "languageId": "elixir", "version": 1, "text": helper_text}}),
+    );
+    session.wait_for_diagnostics_where(&helper_uri, |_| true);
+    session.notify(
+        "textDocument/didOpen",
+        json!({"textDocument": {"uri": caller_uri, "languageId": "elixir", "version": 1, "text": caller_text}}),
+    );
+    let clean = session.wait_for_diagnostics_where(&caller_uri, |items| items.is_empty());
+    assert!(clean["params"]["diagnostics"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    let edited_helper = "defmodule Helper do\n  def run(x), do: x\nend\n";
+    session.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": helper_uri, "version": 2},
+            "contentChanges": [{"text": edited_helper}],
+        }),
+    );
+    let published = session.wait_for_diagnostics_where(&caller_uri, |items| {
+        items
+            .iter()
+            .any(|d| d["message"].as_str().is_some_and(|m| m.contains("walk/1")))
+    });
+    let diagnostics = published["params"]["diagnostics"]
+        .as_array()
+        .expect("diagnostics");
+    assert!(
+        diagnostics.iter().any(|d| {
+            d["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("does not define walk/1"))
+        }),
+        "a caller must receive the new diagnostic after another file changes: {diagnostics:?}"
+    );
+    session.request(2, "shutdown", json!(null));
+    session.notify("exit", json!(null));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_watched_file_change_reloads_definitions_and_diagnostics() {
+    let root = fixture("watched");
+    let helper = root.join("lib/helper.ex");
+    let caller = root.join("lib/caller.ex");
+    let extra = root.join("lib/extra.ex");
+    let helper_uri = path_to_uri(&helper.to_string_lossy());
+    let caller_uri = path_to_uri(&caller.to_string_lossy());
+    let extra_uri = path_to_uri(&extra.to_string_lossy());
+    let caller_text = "defmodule Caller do\n  alias Helper\n  def go(v), do: Helper.run(v)\nend\n";
+    std::fs::write(&caller, caller_text).expect("writing caller.ex");
+
+    let mut session = Session::start();
+    session.initialize(&root);
+    let position = json!({"line": 2, "character": 24});
+    let before = session.request(
+        2,
+        "textDocument/definition",
+        json!({"textDocument": {"uri": caller_uri}, "position": position}),
+    );
+    assert_eq!(before["result"]["uri"], json!(helper_uri));
+
+    session.notify(
+        "textDocument/didOpen",
+        json!({"textDocument": {"uri": caller_uri, "languageId": "elixir", "version": 1,
+                                "text": caller_text}}),
+    );
+    session.wait_for_diagnostics_where(&caller_uri, |items| items.is_empty());
+
+    std::fs::write(&helper, "defmodule Helper do\n  def walk(x), do: x\nend\n")
+        .expect("rewriting helper.ex");
+    session.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [{"uri": helper_uri, "type": 2}]}),
+    );
+    let published = session.wait_for_diagnostics_where(&caller_uri, |items| {
+        items.iter().any(|d| {
+            d["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("does not define run/1"))
+        })
+    });
+    assert!(
+        published["params"]["diagnostics"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty()),
+        "a changed helper must refresh caller diagnostics: {published}"
+    );
+    let after = session.request(
+        3,
+        "textDocument/definition",
+        json!({"textDocument": {"uri": caller_uri}, "position": position}),
+    );
+    assert!(
+        after["result"].is_null(),
+        "the old definition must disappear after a watched file change: {after}"
+    );
+
+    std::fs::remove_file(&helper).expect("removing helper.ex");
+    session.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [{"uri": helper_uri, "type": 3}]}),
+    );
+    let removed = session.request(
+        4,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": helper_uri}}),
+    );
+    assert!(
+        removed["result"].is_null(),
+        "a deleted file must leave the workspace view: {removed}"
+    );
+
+    std::fs::write(&extra, "defmodule Extra do\n  def ping(x), do: x\nend\n")
+        .expect("creating extra.ex");
+    session.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [{"uri": extra_uri, "type": 1}]}),
+    );
+    let created = session.request(
+        5,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": extra_uri}}),
+    );
+    assert!(
+        created["result"].is_array(),
+        "a created file must enter the workspace view: {created}"
+    );
+    assert!(
+        created["result"].to_string().contains("ping"),
+        "the created file's symbols must be served: {created}"
+    );
+    session.request(6, "shutdown", json!(null));
+    session.notify("exit", json!(null));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn dynamic_registration_requests_watched_files_after_initialized() {
+    let root = fixture("register-watch");
+    let mut session = Session::start();
+    let init = session.request(
+        1,
+        "initialize",
+        json!({
+            "processId": null,
+            "rootUri": path_to_uri(&root.to_string_lossy()),
+            "capabilities": {
+                "workspace": {
+                    "didChangeWatchedFiles": {"dynamicRegistration": true}
+                }
+            },
+        }),
+    );
+    assert!(init.get("error").is_none(), "{init}");
+    assert!(
+        session.pending.is_empty(),
+        "initialize must be answered before registration: {:?}",
+        session.pending
+    );
+    session.notify("initialized", json!({}));
+    let registration = session.wait_for("client/registerCapability");
+    assert!(
+        registration.get("id").is_some(),
+        "dynamic registration must be a request with an id: {registration}"
+    );
+    assert_eq!(
+        registration["params"]["registrations"][0]["method"],
+        json!("workspace/didChangeWatchedFiles")
+    );
+    assert_eq!(
+        registration["params"]["registrations"][0]["registerOptions"],
+        json!({
+            "watchers": [
+                {"globPattern": "**/*.ex", "kind": 7},
+                {"globPattern": "**/*.exs", "kind": 7}
+            ]
+        })
+    );
+    session.notify("initialized", json!({}));
+    let caller = path_to_uri(&root.join("lib/caller.ex").to_string_lossy());
+    let symbols = session.request(
+        2,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": caller}}),
+    );
+    assert!(symbols["result"].is_array(), "{symbols}");
+    assert!(
+        !session
+            .pending
+            .iter()
+            .any(|message| message["method"] == json!("client/registerCapability")),
+        "duplicate initialized must not resend the registration: {:?}",
+        session.pending
+    );
+    let shutdown = session.request(3, "shutdown", json!(null));
+    assert!(
+        shutdown.get("error").is_none(),
+        "an unanswered registration must not block shutdown: {shutdown}"
+    );
+    session.notify("exit", json!(null));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn dynamic_registration_false_receives_no_registration_request() {
+    let root = fixture("no-register-watch");
+    let mut session = Session::start();
+    let init = session.request(
+        1,
+        "initialize",
+        json!({
+            "processId": null,
+            "rootUri": path_to_uri(&root.to_string_lossy()),
+            "capabilities": {
+                "workspace": {
+                    "didChangeWatchedFiles": {"dynamicRegistration": false}
+                }
+            },
+        }),
+    );
+    assert!(init.get("error").is_none(), "{init}");
+    session.notify("initialized", json!({}));
+    let caller = path_to_uri(&root.join("lib/caller.ex").to_string_lossy());
+    let symbols = session.request(
+        2,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": caller}}),
+    );
+    assert!(symbols["result"].is_array(), "{symbols}");
+    assert!(
+        !session
+            .pending
+            .iter()
+            .any(|message| message["method"] == json!("client/registerCapability")),
+        "a client without dynamic registration must not receive a registration request: {:?}",
+        session.pending
+    );
+    session.request(3, "shutdown", json!(null));
+    session.notify("exit", json!(null));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn watched_changes_apply_in_order_and_last_event_wins() {
+    let root = fixture("watched-order");
+    let helper = root.join("lib/helper.ex");
+    let helper_uri = path_to_uri(&helper.to_string_lossy());
+    let mut session = Session::start();
+    session.initialize(&root);
+    std::fs::write(
+        &helper,
+        "defmodule Helper do\n  def fresh(x), do: x\n  def broken(\nend\n",
+    )
+    .expect("rewriting helper.ex");
+    session.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [
+            {"uri": helper_uri, "type": 3},
+            {"uri": helper_uri, "type": 1}
+        ]}),
+    );
+    let symbols = session.request(
+        2,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": helper_uri}}),
+    );
+    assert!(
+        symbols["result"].to_string().contains("fresh"),
+        "the recreated file must be reloaded: {symbols}"
+    );
+    assert!(
+        session.pending.iter().any(|message| {
+            message["method"] == json!("textDocument/publishDiagnostics")
+                && message["params"]["uri"] == json!(helper_uri)
+                && message["params"]["diagnostics"]
+                    .as_array()
+                    .is_some_and(|items| !items.is_empty())
+        }),
+        "deleted then created must republish the reloaded file: {:?}",
+        session.pending
+    );
+
+    let extra = root.join("lib/extra.ex");
+    let extra_uri = path_to_uri(&extra.to_string_lossy());
+    std::fs::write(&extra, "defmodule Extra do\nend\n").expect("writing extra.ex");
+    session.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [
+            {"uri": extra_uri, "type": 1},
+            {"uri": extra_uri, "type": 3}
+        ]}),
+    );
+    let removed = session.request(
+        3,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": extra_uri}}),
+    );
+    assert!(
+        removed["result"].is_null(),
+        "created then deleted must remove the file: {removed}"
+    );
+    session.request(4, "shutdown", json!(null));
+    session.notify("exit", json!(null));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn watched_changes_do_not_overwrite_open_documents() {
+    let root = fixture("watched-open");
+    let helper = root.join("lib/helper.ex");
+    let helper_uri = path_to_uri(&helper.to_string_lossy());
+    let open_text = "defmodule Helper do\n  def buffer_only(x), do: x\nend\n";
+    let mut session = Session::start();
+    session.initialize(&root);
+    session.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": helper_uri,
+                "languageId": "elixir",
+                "version": 1,
+                "text": open_text,
+            }
+        }),
+    );
+    std::fs::write(
+        &helper,
+        "defmodule Helper do\n  def disk_only(x), do: x\nend\n",
+    )
+    .expect("rewriting helper.ex");
+    session.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [{"uri": helper_uri, "type": 2}]}),
+    );
+    let changed = session.request(
+        2,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": helper_uri}}),
+    );
+    assert!(
+        changed["result"].to_string().contains("buffer_only"),
+        "a watched change must not overwrite an open buffer: {changed}"
+    );
+    std::fs::remove_file(&helper).expect("removing helper.ex");
+    session.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [{"uri": helper_uri, "type": 3}]}),
+    );
+    let deleted = session.request(
+        3,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": helper_uri}}),
+    );
+    assert!(
+        deleted["result"].to_string().contains("buffer_only"),
+        "a watched delete must not remove an open buffer: {deleted}"
+    );
+    session.request(4, "shutdown", json!(null));
+    session.notify("exit", json!(null));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn watched_changes_ignore_excluded_and_outside_paths() {
+    let root = fixture("watched-excluded");
+    let outside_dir = std::env::temp_dir().join(format!(
+        "bestowen-lsp-outside-{}-{}",
+        std::process::id(),
+        root.file_name().expect("a fixture name").to_string_lossy()
+    ));
+    let _ = std::fs::remove_dir_all(&outside_dir);
+    std::fs::create_dir_all(&outside_dir).expect("creating outside directory");
+    let outside = outside_dir.join("outside.ex");
+    std::fs::write(&outside, "defmodule Outside do\nend\n").expect("writing outside.ex");
+    let hidden = root.join(".hidden/secret.ex");
+    let build = root.join("_build/lib/build.ex");
+    let modules = root.join("node_modules/pkg/module.ex");
+    let dep_test = root.join("deps/dep/test/dep_test.exs");
+    for path in [&hidden, &build, &modules, &dep_test] {
+        std::fs::create_dir_all(path.parent().expect("a parent"))
+            .expect("creating excluded directory");
+        std::fs::write(path, "defmodule Excluded do\nend\n").expect("writing excluded file");
+    }
+    let hidden_uri = path_to_uri(&hidden.to_string_lossy());
+    let build_uri = path_to_uri(&build.to_string_lossy());
+    let modules_uri = path_to_uri(&modules.to_string_lossy());
+    let dep_test_uri = path_to_uri(&dep_test.to_string_lossy());
+    let outside_uri = path_to_uri(&outside.to_string_lossy());
+    let mut session = Session::start();
+    session.initialize(&root);
+    session.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [
+            {"uri": hidden_uri, "type": 1},
+            {"uri": build_uri, "type": 1},
+            {"uri": modules_uri, "type": 1},
+            {"uri": dep_test_uri, "type": 1},
+            {"uri": outside_uri, "type": 1}
+        ]}),
+    );
+    let hidden_symbols = session.request(
+        2,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": hidden_uri}}),
+    );
+    assert!(hidden_symbols["result"].is_null(), "{hidden_symbols}");
+    let build_symbols = session.request(
+        3,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": build_uri}}),
+    );
+    assert!(build_symbols["result"].is_null(), "{build_symbols}");
+    let modules_symbols = session.request(
+        4,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": modules_uri}}),
+    );
+    assert!(modules_symbols["result"].is_null(), "{modules_symbols}");
+    let dep_test_symbols = session.request(
+        5,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": dep_test_uri}}),
+    );
+    assert!(dep_test_symbols["result"].is_null(), "{dep_test_symbols}");
+    let outside_symbols = session.request(
+        6,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": outside_uri}}),
+    );
+    assert!(outside_symbols["result"].is_null(), "{outside_symbols}");
+    session.request(7, "shutdown", json!(null));
+    session.notify("exit", json!(null));
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&outside_dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn watched_changes_reject_symlink_escapes() {
+    let root = fixture("watched-symlink");
+    let outside_dir = std::env::temp_dir().join(format!(
+        "bestowen-lsp-outside-link-{}-{}",
+        std::process::id(),
+        root.file_name().expect("a fixture name").to_string_lossy()
+    ));
+    let _ = std::fs::remove_dir_all(&outside_dir);
+    std::fs::create_dir_all(&outside_dir).expect("creating outside directory");
+    let outside = outside_dir.join("escaped.ex");
+    std::fs::write(&outside, "defmodule Escaped do\nend\n").expect("writing escaped.ex");
+    let mut session = Session::start();
+    session.initialize(&root);
+    let link = root.join("lib/escaped");
+    std::os::unix::fs::symlink(&outside_dir, &link).expect("making the symlink");
+    let escaped_uri = path_to_uri(&link.join("escaped.ex").to_string_lossy());
+    session.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [{"uri": escaped_uri, "type": 1}]}),
+    );
+    let symbols = session.request(
+        2,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": escaped_uri}}),
+    );
+    assert!(
+        symbols["result"].is_null(),
+        "a symlink escape must not be indexed: {symbols}"
+    );
+    session.request(3, "shutdown", json!(null));
+    session.notify("exit", json!(null));
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&outside_dir);
+}
+
+#[test]
+fn watched_dependency_changes_are_indexed_without_publishing_diagnostics() {
+    let root = fixture("watched-dep");
+    let app = root.join("lib/app.ex");
+    let app_text = "defmodule App do\n  def go, do: Dep.run()\nend\n";
+    std::fs::write(&app, app_text).expect("writing app.ex");
+    let app_uri = path_to_uri(&app.to_string_lossy());
+    let dep = root.join("deps/dep/lib/dep.ex");
+    let dep_uri = path_to_uri(&dep.to_string_lossy());
+    let mut session = Session::start();
+    session.initialize(&root);
+    session.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": app_uri,
+                "languageId": "elixir",
+                "version": 1,
+                "text": app_text,
+            }
+        }),
+    );
+    session.wait_for_diagnostics_where(&app_uri, |_| true);
+    std::fs::create_dir_all(dep.parent().expect("a parent")).expect("creating dep lib");
+    std::fs::write(&dep, "defmodule Dep do\n  def run, do: :ok\nend\n").expect("writing dep.ex");
+    session.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [{"uri": dep_uri, "type": 1}]}),
+    );
+    let definition = session.request(
+        2,
+        "textDocument/definition",
+        json!({
+            "textDocument": {"uri": app_uri},
+            "position": {"line": 1, "character": 20},
+        }),
+    );
+    assert_eq!(
+        definition["result"]["uri"],
+        json!(dep_uri),
+        "a watched dependency must be indexed for navigation: {definition}"
+    );
+    assert!(
+        !session.pending.iter().any(|message| {
+            message["method"] == json!("textDocument/publishDiagnostics")
+                && message["params"]["uri"] == json!(dep_uri)
+        }),
+        "a watched dependency must not receive normal diagnostics: {:?}",
+        session.pending
+    );
+    session.request(3, "shutdown", json!(null));
+    session.notify("exit", json!(null));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn initialize_reads_workspace_folders_and_root_path() {
+    let root_a = fixture("folders-a");
+    let root_b = fixture("folders-b");
+    let caller_a = path_to_uri(&root_a.join("lib/caller.ex").to_string_lossy());
+    let caller_b = path_to_uri(&root_b.join("lib/caller.ex").to_string_lossy());
+
+    let mut session = Session::start();
+    let init = session.request(
+        1,
+        "initialize",
+        json!({
+            "processId": null,
+            "workspaceFolders": [
+                {"uri": path_to_uri(&root_a.to_string_lossy()), "name": "a"},
+                {"uri": path_to_uri(&root_b.to_string_lossy()), "name": "b"},
+            ],
+            "capabilities": {},
+        }),
+    );
+    session.notify("initialized", json!({}));
+    assert!(init.get("error").is_none(), "{init}");
+    let symbols_a = session.request(
+        2,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": caller_a}}),
+    );
+    let symbols_b = session.request(
+        3,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": caller_b}}),
+    );
+    assert_eq!(
+        symbols_a["result"][0]["name"],
+        json!("Caller"),
+        "{symbols_a}"
+    );
+    assert_eq!(
+        symbols_b["result"][0]["name"],
+        json!("Caller"),
+        "{symbols_b}"
+    );
+    session.request(4, "shutdown", json!(null));
+    session.notify("exit", json!(null));
+
+    let root = fixture("rootpath");
+    let caller = path_to_uri(&root.join("lib/caller.ex").to_string_lossy());
+    let mut session = Session::start();
+    let init = session.request(
+        1,
+        "initialize",
+        json!({
+            "processId": null,
+            "rootPath": root.to_string_lossy().to_string(),
+            "capabilities": {},
+        }),
+    );
+    session.notify("initialized", json!({}));
+    assert!(init.get("error").is_none(), "{init}");
+    let symbols = session.request(
+        2,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": caller}}),
+    );
+    assert_eq!(symbols["result"][0]["name"], json!("Caller"), "{symbols}");
+    session.request(3, "shutdown", json!(null));
+    session.notify("exit", json!(null));
+    let _ = std::fs::remove_dir_all(&root_a);
+    let _ = std::fs::remove_dir_all(&root_b);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_overflowing_position_is_refused_and_the_server_lives() {
     let root = fixture("panic");
     let mut session = Session::start();
     session.initialize(&root);
@@ -1144,7 +1856,7 @@ fn a_panicking_request_returns_an_error_and_the_server_lives() {
     let error = reply
         .get("error")
         .unwrap_or_else(|| panic!("the server died: {reply}"));
-    assert_eq!(error["code"].as_i64(), Some(-32603), "{reply}");
+    assert_eq!(error["code"].as_i64(), Some(-32600), "{reply}");
     assert!(reply.get("result").is_none(), "{reply}");
 
     let next = session.request(

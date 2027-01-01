@@ -27,9 +27,9 @@ stage="dist/bestowen-$version-$target"
 archive="$stage.tar.gz"
 rm -rf "$stage"
 mkdir -p "$stage"
-cp target/release/bestowen target/release/bestowen-cli README.md LICENSE "$stage/"
+cp target/release/bestowen target/release/bestowen-cli README.md LICENSE NOTICE "$stage/"
 chmod 755 "$stage/bestowen" "$stage/bestowen-cli"
-chmod 644 "$stage/README.md" "$stage/LICENSE"
+chmod 644 "$stage/README.md" "$stage/LICENSE" "$stage/NOTICE"
 find "$stage" -exec touch -t 200001010000 {} +
 
 tmp_archive="$archive.tmp.$$"
@@ -38,7 +38,8 @@ trap 'rm -f "$tmp_archive"' EXIT
     "${stage#dist/}/bestowen" \
     "${stage#dist/}/bestowen-cli" \
     "${stage#dist/}/README.md" \
-    "${stage#dist/}/LICENSE") | gzip -n > "$tmp_archive"
+    "${stage#dist/}/LICENSE" \
+    "${stage#dist/}/NOTICE") | gzip -n > "$tmp_archive"
 mv "$tmp_archive" "$archive"
 trap - EXIT
 

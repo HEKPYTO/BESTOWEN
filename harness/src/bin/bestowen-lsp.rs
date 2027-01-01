@@ -1,4 +1,4 @@
-use bestowen_harness::{conformance, fake, measure, protocol, soak, windows_check};
+use bestowen_harness::{conformance, fake, protocol, soak, windows_check};
 
 fn print_usage() {
     println!("usage: bestowen-lsp COMMAND [options]");
@@ -7,7 +7,6 @@ fn print_usage() {
     println!("  conformance [CORPUS] [options] [--selftest]");
     println!("  protocol [--selftest]");
     println!("  windows-check [--binary PATH] [--timeout SECONDS]");
-    println!("  measure CORPUS [options]");
 }
 
 fn main() {
@@ -29,7 +28,6 @@ fn run() -> i32 {
         "conformance" => conformance::main(rest),
         "protocol" => protocol::main(rest),
         "windows-check" => windows_check::main(rest),
-        "measure" => measure::main(rest),
         "--help" | "-h" | "help" => {
             print_usage();
             0

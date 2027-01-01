@@ -23,6 +23,7 @@ use std::time::Instant;
 use bestowen::features::structural_problems;
 use bestowen::features::LocatedDiagnostic;
 use bestowen::semantics::module_index;
+use bestowen::syntax::kind::Bestowen;
 use bestowen::syntax::LineIndex;
 use bestowen::syntax::{parse_str, SyntaxKind};
 
@@ -103,7 +104,8 @@ fn declares_def(line: &str) -> bool {
     // `for {{n, a}, defs} <- specs, def <- defs do` names a generator `def`.
     // The keyword opens a match, not a definition, so counting it here let the
     // tree invent the same phantom definition and the two agreed on a lie.
-    !t[keyword.len()..].trim_start().starts_with("<-")
+    let rest = t[keyword.len()..].trim_start();
+    !rest.starts_with("<-") && !rest.starts_with('=')
 }
 
 /// The oracle is the independent check the tree is measured against, so it
@@ -130,6 +132,14 @@ fn the_textual_oracle_distinguishes_a_definition_from_a_generator() {
         );
     }
     assert!(!declares_def("x = 1"), "an assignment declares nothing");
+    assert!(
+        !declares_def("def = quote do\n"),
+        "a variable named `def` is not a definition"
+    );
+    assert!(
+        !declares_def("      defp = {:defp, [], []}"),
+        "a variable named `defp` is not a definition"
+    );
 }
 
 #[test]
@@ -241,6 +251,11 @@ fn parses_the_corpus_without_losing_a_byte() {
             .descendants()
             .filter(|n| n.kind() == SyntaxKind::Def)
             .count();
+        let tree_indexable_defs = parse
+            .syntax
+            .descendants()
+            .filter(|n| n.kind() == SyntaxKind::Def && !is_dynamic_unquote_def(n))
+            .count();
         // Byte ranges whose content is data, not code: a heredoc, a `~S`
         // sigil or a `quote` body. A `defmodule` or `def` written inside one
         // is a fixture or generated source, so the tree correctly holds no node
@@ -329,9 +344,9 @@ fn parses_the_corpus_without_losing_a_byte() {
             indexed_lines.extend(module.struct_lines.iter().copied());
         }
         let indexed_defs = indexed_lines.len();
-        if file_parsed_cleanly && indexed_defs != tree_defs {
+        if file_parsed_cleanly && indexed_defs != tree_indexable_defs {
             index_mismatches.push(format!(
-                "{}: ModuleIndex accounts for {indexed_defs} definitions, the tree has {tree_defs}",
+                "{}: ModuleIndex accounts for {indexed_defs} definitions, the tree has {tree_indexable_defs} indexable ({tree_defs} total)",
                 path.display()
             ));
         }
@@ -963,6 +978,14 @@ fn every_definition_in_the_source_is_indexed() {
                 cover(t.text_range());
             }
         }
+        for n in parse
+            .syntax
+            .descendants()
+            .filter(|n| n.kind() == SyntaxKind::Def && is_dynamic_unquote_def(n))
+        {
+            let (line, _) = lines.line_col(&source, usize::from(n.text_range().start()));
+            skip.insert(line - 1);
+        }
 
         for (n, line) in source.lines().enumerate() {
             let n = n as u32; // `clause_lines` are 0-based, like `DefEntry.line`
@@ -997,6 +1020,27 @@ fn every_definition_in_the_source_is_indexed() {
     );
 }
 
+fn is_dynamic_unquote_def(def: &rowan::SyntaxNode<Bestowen>) -> bool {
+    let keyword = def
+        .children_with_tokens()
+        .filter_map(|c| c.into_token())
+        .find(|t| !t.kind().is_trivia())
+        .map(|t| t.text().to_string());
+    if matches!(keyword.as_deref(), Some("defstruct" | "defexception")) {
+        return false;
+    }
+    def.children_with_tokens()
+        .filter_map(|c| c.into_node())
+        .find(|n| n.kind() == SyntaxKind::FunctionClause)
+        .and_then(|clause| {
+            clause
+                .children_with_tokens()
+                .filter_map(|c| c.into_token())
+                .find(|t| !t.kind().is_trivia())
+        })
+        .is_some_and(|t| matches!(t.text(), "unquote" | "unquote_splicing"))
+}
+
 fn is_definition_keyword(trimmed: &str) -> bool {
     [
         "def ",
@@ -1008,5 +1052,9 @@ fn is_definition_keyword(trimmed: &str) -> bool {
         "defdelegate ",
     ]
     .iter()
-    .any(|k| trimmed.starts_with(k))
+    .any(|k| {
+        trimmed
+            .strip_prefix(k)
+            .is_some_and(|rest| !rest.trim_start().starts_with('='))
+    })
 }

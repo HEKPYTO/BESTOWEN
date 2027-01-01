@@ -376,11 +376,31 @@ fn read_def(def: &SyntaxNode<Bestowen>, lines: &LineIndex, src: &str) -> Vec<Def
         .children_with_tokens()
         .filter_map(|c| c.into_token())
         .filter(|t| !t.kind().is_trivia());
-    let Some(name_token) = clause_tokens.next() else {
-        return Vec::new();
+    let name = match clause_tokens.next() {
+        Some(name_token) => name_token.text().to_string(),
+        None => {
+            let attribute = clause
+                .children_with_tokens()
+                .filter_map(|c| c.into_node())
+                .find(|n| n.kind() == SyntaxKind::Attribute);
+            let Some(attribute) = attribute else {
+                return Vec::new();
+            };
+            let at = attribute
+                .children_with_tokens()
+                .filter_map(|c| c.into_token())
+                .find(|t| !t.kind().is_trivia());
+            if !at.is_some_and(|t| t.text() == "@") {
+                return Vec::new();
+            }
+            "@".to_string()
+        }
     };
-    let name = name_token.text().to_string();
-    let (min_arity, max_arity) = arity_range(&clause);
+    let (min_arity, max_arity) = if name == "@" {
+        (1, 1)
+    } else {
+        arity_range(&clause)
+    };
 
     let range = def.text_range();
     let (line, _) = lines.line_col(src, u32::from(range.start()) as usize);

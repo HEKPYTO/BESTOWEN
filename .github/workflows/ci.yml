@@ -12,6 +12,40 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Ensure rustup
+        shell: bash
+        run: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Install the pinned toolchain
+        shell: bash
+        run: rustup toolchain install
+
+      - name: Install cargo-audit
+        shell: bash
+        run: cargo install cargo-audit --locked --version 0.23.0
+
+      - name: Audit root dependencies
+        shell: bash
+        run: cargo audit --file Cargo.lock
+
+      - name: Audit fuzz dependencies
+        shell: bash
+        run: |
+          test -f fuzz/Cargo.lock
+          cargo audit --file fuzz/Cargo.lock
+
   test:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -21,6 +55,8 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       # The runner images have git and node, not Rust. Bootstrap rustup; the
       # pinned channel and its components are installed by the next step.
@@ -47,18 +83,18 @@ jobs:
 
       - name: Clippy
         shell: bash
-        run: cargo clippy --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       # No BESTOWEN_CORPUS here: the committed fixture is the population (see
       # the note that used to live on this step in the one-job workflow), and
       # the real-corpus gate is the `semantic` job below.
       - name: Test (release)
         shell: bash
-        run: cargo test --release --locked
+        run: cargo test --workspace --release --locked
 
-      - name: Package
+      - name: Package smoke and attribution
         shell: bash
-        run: cargo package --allow-dirty
+        run: bash scripts/package-smoke.sh
 
       - name: SARIF schema validation
         shell: bash
@@ -74,6 +110,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Ensure rustup
         shell: bash
@@ -101,7 +139,7 @@ jobs:
 
       - name: Package
         shell: bash
-        run: cargo package --allow-dirty
+        run: cargo package --locked
 
   # The corpus gate. NOT continue-on-error: this job is a required status
   # check (branch protection is configured in repo settings, not in YAML --
@@ -115,6 +153,8 @@ jobs:
       BESTOWEN_PUBLIC_CORPUS: ${{ github.workspace }}/../public-corpus
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install ripgrep
         shell: bash
@@ -159,6 +199,10 @@ jobs:
         shell: bash
         run: rustup toolchain install
 
+      - name: Install cargo-audit
+        shell: bash
+        run: cargo install cargo-audit --locked --version 0.23.0
+
       - name: Build release binaries
         shell: bash
         run: cargo build --release --locked --bin bestowen --bin bestowen-cli
@@ -201,6 +245,8 @@ jobs:
       BESTOWEN_PUBLIC_CORPUS: ${{ github.workspace }}/../public-corpus
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install ripgrep
         shell: bash
@@ -238,6 +284,10 @@ jobs:
       - name: Install the pinned toolchain
         shell: bash
         run: rustup toolchain install
+
+      - name: Install cargo-audit
+        shell: bash
+        run: cargo install cargo-audit --locked --version 0.23.0
 
       - name: Build release binaries
         shell: bash
@@ -281,6 +331,8 @@ jobs:
       BESTOWEN_PUBLIC_CORPUS: ${{ github.workspace }}/../public-corpus
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Cache the public corpus
         uses: actions/cache@v6
@@ -364,6 +416,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Ensure rustup
         shell: bash
         run: |
@@ -419,6 +473,8 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Ensure rustup
         shell: bash
@@ -434,7 +490,7 @@ jobs:
 
       - name: Build the crate package
         shell: bash
-        run: cargo package --allow-dirty
+        run: cargo package --locked
 
       # Extract the packaged .crate into a clean directory and install from
       # there, so what users receive -- not the checkout -- is what is proved.
@@ -465,6 +521,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Ensure rustup
         shell: bash
         run: |
@@ -535,6 +593,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Ensure rustup
         shell: bash
@@ -550,7 +610,7 @@ jobs:
 
       - name: Build the crate package
         shell: bash
-        run: cargo package --allow-dirty
+        run: cargo package --locked
 
       - name: List the crate and fail on Python or harness files
         shell: bash

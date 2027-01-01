@@ -1007,30 +1007,18 @@ fn index_defects(readme: &str, tracked: &HashSet<String>) -> Vec<String> {
 }
 
 fn package_count(readme: &str) -> Option<i64> {
+    let marker = "Packaging: ";
     let mut from = 0usize;
-    while let Some(rel) = readme[from..].find(" files, ") {
-        let occ = from + rel;
-        let mut start = occ;
-        while start > 0 && readme.as_bytes()[start - 1].is_ascii_digit() {
-            start -= 1;
-        }
-        if start < occ {
-            let rest = &readme[occ + " files, ".len()..];
-            let ok = {
-                let rb = rest.as_bytes();
-                let mut i = 0usize;
-                while i < rb.len() && (rb[i].is_ascii_digit() || rb[i] == b'.') {
-                    i += 1;
-                }
-                i > 0 && rest[i..].starts_with(" MiB (") || i > 0 && rest[i..].starts_with(" KiB (")
-            };
-            if ok {
-                if let Ok(value) = readme[start..occ].parse::<i64>() {
-                    return Some(value);
-                }
+    while let Some(rel) = readme[from..].find(marker) {
+        let start = from + rel + marker.len();
+        let rest = &readme[start..];
+        let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if digits > 0 && rest[digits..].starts_with(" files") {
+            if let Ok(value) = rest[..digits].parse::<i64>() {
+                return Some(value);
             }
         }
-        from = occ + 1;
+        from = start;
     }
     None
 }
@@ -1054,7 +1042,9 @@ fn package_defects(readme: &str) -> Vec<String> {
     }
     let count = stdout.trim().lines().count() as i64;
     match package_count(readme) {
-        None => vec!["the release readiness row no longer quotes a package size".to_string()],
+        None => vec![
+            "the README no longer quotes a package file count as `Packaging: N files`".to_string(),
+        ],
         Some(quoted) => {
             if quoted != count {
                 vec![format!(
@@ -1245,6 +1235,187 @@ pub fn claims_main(args: &[String]) -> i32 {
         return 1;
     }
     println!("  README figures match the full public corpus and the tracked tree");
+    0
+}
+
+fn notice_rows(text: &str) -> Vec<(String, String, String)> {
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if !line.starts_with("| `") {
+            continue;
+        }
+        let cells: Vec<&str> = line.trim_matches('|').split('|').map(str::trim).collect();
+        if cells.len() < 3 {
+            continue;
+        }
+        let name = cells[0].trim_matches('`').to_string();
+        let version = cells[1].to_string();
+        let license = cells[2].to_string();
+        if !name.is_empty() && !version.is_empty() && !license.is_empty() {
+            rows.push((name, version, license));
+        }
+    }
+    rows.sort();
+    rows
+}
+
+fn compare_notice_rows(
+    notice: &[(String, String, String)],
+    metadata: &[(String, String, String)],
+) -> Vec<String> {
+    let mut failures = Vec::new();
+    let notice_set: BTreeSet<&(String, String, String)> = notice.iter().collect();
+    let metadata_set: BTreeSet<&(String, String, String)> = metadata.iter().collect();
+    for row in metadata_set.difference(&notice_set) {
+        failures.push(format!("NOTICE is missing {} {} ({})", row.0, row.1, row.2));
+    }
+    for row in notice_set.difference(&metadata_set) {
+        failures.push(format!(
+            "NOTICE lists {} {} ({}) but metadata does not",
+            row.0, row.1, row.2
+        ));
+    }
+    if notice.len() != notice_set.len() {
+        failures.push("NOTICE contains duplicate package rows".to_string());
+    }
+    failures
+}
+
+fn metadata_notice_rows() -> Result<Vec<(String, String, String)>, String> {
+    let root = repo_root();
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let (code, stdout, stderr) = run_capture(
+        Path::new(&cargo),
+        &[
+            "metadata".to_string(),
+            "--format-version".to_string(),
+            "1".to_string(),
+            "--locked".to_string(),
+        ],
+        Some(&root),
+        &[],
+    )
+    .ok_or_else(|| "cargo metadata could not run".to_string())?;
+    if code != 0 {
+        return Err(format!("cargo metadata failed: {stderr}"));
+    }
+    let value: Value =
+        serde_json::from_str(&stdout).map_err(|e| format!("cargo metadata JSON: {e}"))?;
+    let packages = value["packages"]
+        .as_array()
+        .ok_or_else(|| "cargo metadata has no packages".to_string())?;
+    let root_id = packages
+        .iter()
+        .find(|p| p["name"].as_str() == Some("bestowen"))
+        .and_then(|p| p["id"].as_str())
+        .ok_or_else(|| "cargo metadata has no bestowen package".to_string())?
+        .to_string();
+    let nodes = value["resolve"]["nodes"]
+        .as_array()
+        .ok_or_else(|| "cargo metadata has no resolve nodes".to_string())?;
+    let mut graph: HashMap<String, Vec<String>> = HashMap::new();
+    for node in nodes {
+        let id = node["id"].as_str().unwrap_or_default().to_string();
+        let deps = node["dependencies"]
+            .as_array()
+            .map(|deps| {
+                deps.iter()
+                    .filter_map(|d| d.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        graph.insert(id, deps);
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut frontier = vec![root_id.clone()];
+    while let Some(id) = frontier.pop() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        if let Some(deps) = graph.get(&id) {
+            for dep in deps {
+                if !seen.contains(dep) {
+                    frontier.push(dep.clone());
+                }
+            }
+        }
+    }
+    let mut rows = Vec::new();
+    for pkg in packages {
+        let id = pkg["id"].as_str().unwrap_or_default();
+        if id == root_id || !seen.contains(id) {
+            continue;
+        }
+        let name = pkg["name"].as_str().unwrap_or_default().to_string();
+        let version = pkg["version"].as_str().unwrap_or_default().to_string();
+        let license = pkg["license"]
+            .as_str()
+            .filter(|l| !l.is_empty())
+            .ok_or_else(|| format!("{name} {version} has no license metadata"))?
+            .to_string();
+        rows.push((name, version, license));
+    }
+    rows.sort();
+    Ok(rows)
+}
+
+fn notice_selftest() -> i32 {
+    let good = "| Crate | Version | License |\n|---|---|---|\n| `a` | 1.0.0 | MIT |\n| `b` | 2.0.0 | MIT OR Apache-2.0 |\n";
+    let rows = notice_rows(good);
+    if rows.len() != 2 {
+        eprintln!("notice_selftest: parsed {} rows, want 2", rows.len());
+        return 1;
+    }
+    let meta = rows.clone();
+    if !compare_notice_rows(&rows, &meta).is_empty() {
+        eprintln!("notice_selftest: identical rows reported a failure");
+        return 1;
+    }
+    let mut wrong = meta.clone();
+    wrong[0].1 = "9.9.9".to_string();
+    if compare_notice_rows(&rows, &wrong).is_empty() {
+        eprintln!("notice_selftest: a version mismatch was accepted");
+        return 1;
+    }
+    let mut extra = meta;
+    extra.push(("c".to_string(), "1.0.0".to_string(), "MIT".to_string()));
+    if compare_notice_rows(&rows, &extra).is_empty() {
+        eprintln!("notice_selftest: an extra metadata crate was accepted");
+        return 1;
+    }
+    println!("selftest: notice row parsing and mismatch rejection passed");
+    0
+}
+
+pub fn notice_main(args: &[String]) -> i32 {
+    if args.first().map(|s| s == "--selftest").unwrap_or(false) {
+        return notice_selftest();
+    }
+    let notice_path = repo_root().join("NOTICE");
+    let Ok(notice_text) = std::fs::read_to_string(&notice_path) else {
+        eprintln!("NOTICE could not be read at {}", notice_path.display());
+        return 2;
+    };
+    let notice = notice_rows(&notice_text);
+    let metadata = match metadata_notice_rows() {
+        Ok(rows) => rows,
+        Err(error) => {
+            eprintln!("notice_check: {error}");
+            return 2;
+        }
+    };
+    let failures = compare_notice_rows(&notice, &metadata);
+    for failure in &failures {
+        eprintln!("  MISMATCH {failure}");
+    }
+    if !failures.is_empty() {
+        return 1;
+    }
+    println!(
+        "notice_check: {} crate rows match cargo metadata --locked",
+        notice.len()
+    );
     0
 }
 

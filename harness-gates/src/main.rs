@@ -334,6 +334,7 @@ fn main() {
         "unclosed_brackets" => gates2::unclosed_main(&rest),
         "compare_compiler" => gates3::compare_main(&rest),
         "check_readme_claims" => gates3::claims_main(&rest),
+        "notice_check" => gates3::notice_main(&rest),
         _ => usage(),
     };
     std::process::exit(code);

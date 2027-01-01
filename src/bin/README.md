@@ -8,7 +8,9 @@ Two binaries, thin over `bestowen::` and `bestowen::features`. Neither is a libr
 
 | Method | Answered by |
 |---|---|
-| `initialize`, `shutdown` | Capability table with `referencesProvider`, `hoverProvider` and `documentSymbolProvider` |
+| `initialize`, `shutdown` | Capability table with `textDocumentSync`, `definitionProvider`, `referencesProvider`, `hoverProvider` and `documentSymbolProvider`; workspace roots from `workspaceFolders`, then `rootUri`, then `rootPath` |
+| `initialized` | `client/registerCapability` request for `workspace/didChangeWatchedFiles` when the client advertises dynamic registration |
+| `workspace/didChangeWatchedFiles` | `Server` watched-file handling, then `publishDiagnostics` |
 | `textDocument/didOpen`, `didChange`, `didSave`, `didClose` | `Server` state, then `publishDiagnostics` |
 | `textDocument/references` | `features::references_at`, then the `ReferenceIndex` in the `View` |
 | `textDocument/definition` | `features::goto_definition_in` |
@@ -27,7 +29,7 @@ A broken handshake ends the session. If `initialize` arrives with params that ar
 
 A `View` holds the file snapshot, the `Workspace`, the per-file `ModuleIndex` set, the `ReferenceIndex`, and the source paths of direct Mix dependencies. It is built lazily on the first request after the file set changes. Dependency source under `deps/<name>/lib` is loaded for navigation; diagnostics are not published for those paths.
 
-Opening a file changes the file set, so the view is dropped. Editing a file leaves the set alone, so `fold_edit` applies the change on the next request. Diagnostics are rechecked for the edited file alone, guarded by a fingerprint over definitions and modules reached through `use`. If the fingerprint moves, the whole workspace is rechecked.
+Opening a file changes the file set, so the view is dropped. Editing a file leaves the set alone, so the server folds the edit into the view and publishes diagnostics during notification handling before the next request is read. Diagnostics are rechecked for the edited file alone, guarded by a fingerprint over definitions and modules reached through `use`. If the fingerprint moves, the whole workspace is rechecked.
 
 A bare call resolves through the enclosing module, explicit imports, and `use` bindings. A `use` target is treated as a binding source for source-defined functions and macros; macro expansion is not performed.
 

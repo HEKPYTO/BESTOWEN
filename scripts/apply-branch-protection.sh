@@ -8,6 +8,7 @@ gh api --method PUT "repos/$repo/branches/main/protection" --input - <<'JSON'
   "required_status_checks": {
     "strict": true,
     "contexts": [
+      "audit",
       "editors",
       "install (macos-latest)",
       "install (ubuntu-latest)",

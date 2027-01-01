@@ -16,6 +16,8 @@ jobs:
     timeout-minutes: 260
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       # Same cache/fetch shape as the corpus gate in ci.yml: the cache key
       # is a snapshot pin, and fetch_public_corpus.sh checks repos out at
@@ -52,12 +54,6 @@ jobs:
           cargo build --release --locked --bin bestowen
           cargo build --release --locked --manifest-path harness/Cargo.toml --bin bestowen-lsp
 
-      # Bounds: 512 MiB sampled peak per client. The leak slope bound is
-      # 50 MiB/h: the bounded local proof (2 clients, 120 s, pinned
-      # Phoenix, macOS) measured slopes of 6.5 and 9.2 MiB/h at a peak of
-      # about 98 MiB, so 50 MiB/h is more than 5x the observed worst slope
-      # while still far below the 256 MiB total-growth bound. Tighten it
-      # once longer nightly history exists.
       - name: Run the 8-client 3-hour soak
         shell: bash
         run: |

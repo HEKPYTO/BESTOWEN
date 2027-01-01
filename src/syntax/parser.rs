@@ -668,6 +668,10 @@ impl<'a> Parser<'a> {
             self.parse_module();
             return;
         }
+        if self.quote_depth == 0 && self.at_word("quote") && self.quote_block_follows() {
+            self.parse_quote();
+            return;
+        }
         match self.kind() {
             At => {
                 self.parse_attribute();
@@ -945,11 +949,11 @@ impl<'a> Parser<'a> {
                     break;
                 }
             }
-            p.no_stab = saved;
             if p.at(When) {
                 p.bump();
                 p.parse_expr(0);
             }
+            p.no_stab = saved;
             if p.at(Stab) {
                 p.bump();
             } else {
@@ -1547,6 +1551,36 @@ mod tests {
     }
 
     #[test]
+    fn a_quote_body_in_expression_position_produces_no_definitions() {
+        for src in [
+            "defmodule A do\n  def f do\n    quoted = quote generated: true, unquote: false do\n      def hidden(), do: 1\n    end\n    quoted\n  end\nend\n",
+            "defmodule A do\n  def f do\n    helper(quote do\n      defp hidden(x), do: x\n    end)\n  end\nend\n",
+        ] {
+            let parse = parse_str(src);
+            assert!(
+                parse.diagnostics.is_empty(),
+                "expected no diagnostics for {src:?}: {:?}",
+                parse.diagnostics
+            );
+            assert_eq!(
+                parse
+                    .syntax
+                    .descendants()
+                    .filter(|n| n.kind() == Quote)
+                    .count(),
+                1,
+                "the quote block was not parsed as a quote node: {src:?}"
+            );
+            let defs = parse
+                .syntax
+                .descendants()
+                .filter(|n| n.kind() == Def)
+                .count();
+            assert_eq!(defs, 1, "only the outer def is a definition: {src:?}");
+        }
+    }
+
+    #[test]
     fn a_comprehension_generator_named_def_is_not_a_definition() {
         let parse = parse_str(
             "def fetch(specs) do\n  for {{name, arity}, defs} <- specs,\n      def <- defs do\n    {name, arity, def}\n  end\nend\n",
@@ -1800,6 +1834,27 @@ end
             assert!(
                 names.contains(&"after_the_spec"),
                 "{spec} lost the definition that follows it: {names:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_zero_arity_fn_with_a_guard_parses_clean() {
+        for src in [
+            "defmodule A do\n  def f, do: fn () when true -> true end\nend\n",
+            "defmodule A do\n  def f, do: fn () when node() == :nonode@nohost -> true end\nend\n",
+            "defmodule A do\n  def f, do: fn (x) when is_integer(x) -> x end\nend\n",
+        ] {
+            let parse = parse_str(src);
+            assert_eq!(
+                parse.diagnostics.len(),
+                0,
+                "expected no diagnostics for {src:?}: {:?}",
+                parse
+                    .diagnostics
+                    .iter()
+                    .map(|d| d.message.clone())
+                    .collect::<Vec<_>>()
             );
         }
     }

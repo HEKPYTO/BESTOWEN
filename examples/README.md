@@ -1,6 +1,6 @@
 # `examples`
 
-Run with `cargo run --release --example <name>`. Each example exists to make a published figure reproducible.
+Run with `cargo run --release --example <name>`. Each example supports reproducible verification and benchmark probe generation.
 
 ## `sites`
 
@@ -41,4 +41,3 @@ Positions are 0-based. `macro_sites` keeps macro-generated hits out of the compa
 |---|---|
 | `tests/differential.rs` | The committed `sites.json` or a captured corpus list |
 | `harness-bench capture` | Drives the release server over those positions |
-| `bestowen-lsp measure` | `--sites` for warm-query latency |

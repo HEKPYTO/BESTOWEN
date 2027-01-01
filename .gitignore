@@ -7,6 +7,7 @@
 !/Cargo.lock
 !/Dockerfile
 !/LICENSE
+!/NOTICE
 !/README.md
 !/rust-toolchain.toml
 !/.github/dependabot.yml

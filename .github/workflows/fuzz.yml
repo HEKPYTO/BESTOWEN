@@ -37,6 +37,9 @@ on:
     - cron: "37 3 * * *"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   fuzz:
     runs-on: ${{ matrix.os }}
@@ -66,6 +69,8 @@ jobs:
             timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       # Committed seeds are the fallback; the cache adds everything the
       # fuzzer has found since. Restoring over the checkout merges the

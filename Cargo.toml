@@ -1,9 +1,9 @@
 [package]
 name = "bestowen"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.98"
-description = "IDE-grade incremental semantic engine for Elixir"
+description = "Incremental semantic analysis engine and LSP server for Elixir"
 license = "Apache-2.0"
 documentation = "https://docs.rs/bestowen"
 repository = "https://github.com/HEKPYTO/BESTOWEN"
@@ -14,9 +14,14 @@ include = [
     "Cargo.toml",
     "Cargo.lock",
     "/LICENSE",
+    "/NOTICE",
     "/README.md",
     "src/**",
     "tests/*.rs",
+    "tests/differential/fixture/lib/**",
+    "tests/differential/fixture/mix.exs",
+    "tests/differential/expert-oracle.json",
+    "tests/differential/sites.json",
     "examples/**",
     "rust-toolchain.toml",
 ]

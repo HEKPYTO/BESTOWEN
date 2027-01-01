@@ -13,13 +13,17 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ inputs.tag || github.event.release.tag_name || github.ref_name }}
+  cancel-in-progress: false
+
 env:
   TAG: ${{ inputs.tag || github.event.release.tag_name || github.ref_name }}
 
 jobs:
   validate:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -27,6 +31,48 @@ jobs:
         with:
           ref: ${{ env.TAG }}
           persist-credentials: false
+      - name: Ensure rustup
+        shell: bash
+        run: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+      - name: Install the pinned toolchain
+        shell: bash
+        run: rustup toolchain install
+      - name: Install cargo-audit
+        shell: bash
+        run: cargo install cargo-audit --locked --version 0.23.0
+      - name: Audit root dependencies
+        shell: bash
+        run: cargo audit --file Cargo.lock
+      - name: Audit fuzz dependencies
+        shell: bash
+        run: |
+          test -f fuzz/Cargo.lock
+          cargo audit --file fuzz/Cargo.lock
+      - name: Format
+        shell: bash
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        shell: bash
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        shell: bash
+        run: cargo test --workspace --release --locked
+      - name: Package smoke and attribution
+        shell: bash
+        run: bash scripts/package-smoke.sh
+      - name: Resolve tagged revision
+        shell: bash
+        run: echo "TAGGED_REVISION=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+      - name: Build container image (no push)
+        shell: bash
+        run: docker build --label "org.opencontainers.image.revision=$TAGGED_REVISION" -t bestowen:validate .
+      - name: Smoke test container image
+        shell: bash
+        run: docker run --rm bestowen:validate --version
       - name: Validate tag and version
         shell: bash
         env:
@@ -133,7 +179,7 @@ jobs:
           if-no-files-found: error
 
   container:
-    needs: [validate, binaries, crate]
+    needs: publish
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -144,20 +190,59 @@ jobs:
         with:
           ref: ${{ env.TAG }}
           persist-credentials: false
+      - name: Resolve tagged revision
+        shell: bash
+        run: echo "TAGGED_REVISION=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
       - name: Log in to GitHub Container Registry
         shell: bash
         env:
           REGISTRY_TOKEN: ${{ github.token }}
         run: echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-      - name: Build and push container image
+      - name: Check existing image tag
+        id: existing
         shell: bash
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY,,}:${TAG#v}"
-          docker build -t "$image" .
-          docker push "$image"
+          set +e
+          manifest_output="$(docker manifest inspect "$image" 2>&1)"
+          manifest_status=$?
+          set -e
+          manifest_error_lower="${manifest_output,,}"
+          if [[ "$manifest_status" -eq 0 ]]; then
+            docker pull "$image"
+            existing_revision="$(docker image inspect "$image" | jq -r '.[0].Config.Labels["org.opencontainers.image.revision"] // ""')"
+            if [[ "$existing_revision" != "$TAGGED_REVISION" ]]; then
+              echo "image $image already exists with revision '$existing_revision' (expected '$TAGGED_REVISION'); releases are immutable" >&2
+              exit 1
+            fi
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            echo "image $image already published with matching revision $TAGGED_REVISION; skipping push"
+          elif [[ "$manifest_error_lower" == *"manifest unknown"* || "$manifest_error_lower" == *"not found"* || "$manifest_error_lower" == *"name unknown"* ]]; then
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "docker manifest inspect failed for $image: $manifest_output" >&2
+            exit 1
+          fi
+      - name: Build and push container image
+        if: steps.existing.outputs.published != 'true'
+        shell: bash
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:${TAG#v}"
+          docker build --label "org.opencontainers.image.revision=$TAGGED_REVISION" -t "$image" .
+          for attempt in 1 2 3; do
+            if docker push "$image"; then
+              exit 0
+            fi
+            echo "docker push failed (attempt $attempt of 3)" >&2
+            if [[ "$attempt" -lt 3 ]]; then
+              sleep $((attempt * 5))
+            fi
+          done
+          echo "docker push failed after 3 attempts" >&2
+          exit 1
 
   publish:
-    needs: [validate, binaries, crate, container]
+    needs: [validate, binaries, crate]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -167,9 +252,57 @@ jobs:
         with:
           path: release-assets
           merge-multiple: true
-      - name: Upload release assets
+      - name: Upload missing release assets
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release upload "$TAG" release-assets/* --clobber
+        run: |
+          shopt -s nullglob
+          files=(release-assets/*)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "no release assets found to upload" >&2
+            exit 1
+          fi
+          assets="$(gh release view "$TAG" --json assets --jq '.assets[] | [.name, (.digest // "")] | @tsv')"
+          declare -A expected=()
+          declare -A existing=()
+          while IFS=$'\t' read -r name digest; do
+            [ -n "$name" ] || continue
+            existing["$name"]="present:$digest"
+          done <<< "$assets"
+          tmpdir="$(mktemp -d)"
+          trap 'rm -rf "$tmpdir"' EXIT
+          missing=()
+          for file in "${files[@]}"; do
+            name="$(basename "$file")"
+            expected["$name"]=1
+            existing_value="${existing[$name]:-}"
+            if [[ -n "$existing_value" ]]; then
+              existing_digest="${existing_value#present:}"
+              if [[ -z "$existing_digest" ]]; then
+                gh release download "$TAG" --pattern "$name" --dir "$tmpdir"
+                existing_digest="sha256:$(sha256sum "$tmpdir/$name" | awk '{print $1}')"
+                rm -f "$tmpdir/$name"
+              fi
+              local_digest="sha256:$(sha256sum "$file" | awk '{print $1}')"
+              if [[ "$existing_digest" != "$local_digest" ]]; then
+                echo "release asset $name already exists with a different digest; releases are immutable" >&2
+                exit 1
+              fi
+              echo "release asset $name already published (immutable, skipping)"
+            else
+              missing+=("$file")
+            fi
+          done
+          for name in "${!existing[@]}"; do
+            if [[ -z "${expected[$name]:-}" ]]; then
+              echo "release $TAG has an unexpected asset $name; releases are immutable" >&2
+              exit 1
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            gh release upload "$TAG" "${missing[@]}"
+          else
+            echo "all release assets for $TAG are already published"
+          fi

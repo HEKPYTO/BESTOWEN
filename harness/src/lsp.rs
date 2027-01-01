@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 
 pub type Bytes = Vec<u8>;
 
+const MAX_PENDING_NOTIFICATIONS: usize = 4096;
+
 pub fn frame_bytes(body: &[u8]) -> Bytes {
     let mut out = format!("Content-Length: {}\r\n\r\n", body.len()).into_bytes();
     out.extend_from_slice(body);
@@ -277,6 +279,7 @@ pub struct Client {
     process_id: u32,
     writer: Option<mpsc::Sender<WriteJob>>,
     replies: Arc<Mutex<HashMap<String, Value>>>,
+    notifications: Arc<Mutex<Vec<Value>>>,
     stderr_lines: Arc<Mutex<Vec<String>>>,
     stderr_done: Arc<AtomicBool>,
     pub next_id: i64,
@@ -331,6 +334,8 @@ impl Client {
         });
         let replies: Arc<Mutex<HashMap<String, Value>>> = Arc::new(Mutex::new(HashMap::new()));
         let reader_replies = replies.clone();
+        let notifications: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let reader_notifications = notifications.clone();
         thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             loop {
@@ -369,6 +374,13 @@ impl Client {
                     if let Ok(mut map) = reader_replies.lock() {
                         map.insert(id_key(id), message);
                     }
+                } else if message.get("method").is_some() {
+                    if let Ok(mut queue) = reader_notifications.lock() {
+                        if queue.len() >= MAX_PENDING_NOTIFICATIONS {
+                            queue.remove(0);
+                        }
+                        queue.push(message);
+                    }
                 }
             }
         });
@@ -399,6 +411,7 @@ impl Client {
             process_id,
             writer: Some(writer_tx),
             replies,
+            notifications,
             stderr_lines,
             stderr_done,
             next_id: 0,
@@ -495,6 +508,8 @@ impl Client {
         loop {
             if let Ok(mut map) = self.replies.lock() {
                 if let Some(reply) = map.remove(&key) {
+                    drop(map);
+                    let _ = self.take_notifications();
                     return Ok(reply);
                 }
             }
@@ -562,6 +577,13 @@ impl Client {
             .and_then(|mut map| map.remove(&key))
     }
 
+    pub fn take_notifications(&self) -> Vec<Value> {
+        self.notifications
+            .lock()
+            .map(|mut queue| std::mem::take(&mut *queue))
+            .unwrap_or_default()
+    }
+
     pub fn initialize(&mut self, root: &Path) -> Result<Value, String> {
         let params =
             serde_json::json!({"processId": null, "rootUri": path_uri(root), "capabilities": {}});
@@ -620,5 +642,41 @@ impl Client {
             Ok(lines) => lines.join("\n"),
             Err(_) => String::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn awaiting_a_reply_drops_queued_notifications() {
+        let notification = frame_value(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/publishDiagnostics",
+            "params": {"uri": "file:///a.ex", "diagnostics": []},
+        }));
+        let reply = frame_value(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": null,
+        }));
+        let argv = vec![
+            "sh".to_string(),
+            "-c".to_string(),
+            "printf '%s' \"$1\"; printf '%s' \"$2\"; cat >/dev/null".to_string(),
+            "sh".to_string(),
+            String::from_utf8(notification).expect("notification frame"),
+            String::from_utf8(reply).expect("reply frame"),
+        ];
+        let mut client = Client::spawn(&argv, Duration::from_secs(5)).expect("fake server");
+        let response = client.request_envelope("test", serde_json::json!({}));
+        assert!(response.is_ok(), "a framed reply must arrive: {response:?}");
+        assert!(
+            client.take_notifications().is_empty(),
+            "awaiting a reply must drain queued notifications"
+        );
+        client.cleanup();
     }
 }
